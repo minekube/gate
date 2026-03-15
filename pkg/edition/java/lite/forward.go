@@ -39,7 +39,7 @@ func IsConnectionRefused(err error) bool {
 // Forward forwards a client connection to a matching backend route.
 func Forward(
 	dialTimeout time.Duration,
-	routes []config.Route,
+	cfg *config.Config,
 	log logr.Logger,
 	client netmc.MinecraftConn,
 	handshake *packet.Handshake,
@@ -49,7 +49,7 @@ func Forward(
 	defer func() { _ = client.Close() }()
 	observation, observed := connectiontelemetry.FromContext(client.Context())
 
-	log, src, route, routeHost, nextBackend, err := findRoute(routes, log, client, handshake, strategyManager)
+	log, src, route, routeHost, nextBackend, err := findRoute(cfg.Routes, log, client, handshake, strategyManager)
 	if err != nil {
 		if observed {
 			observation.Observe(client.Context(), connectiontelemetry.BackendStage, connectiontelemetry.BackendFailed)
@@ -58,6 +58,15 @@ func Forward(
 		// the default verbosity: it is always an operator-actionable misconfiguration,
 		// unlike the status pings that findRoute marks as debug-only.
 		log.Info("failed to find route", "error", err)
+		reason := cfg.NoRouteMessage
+		if reason == nil {
+			reason = config.DefaultConfig.NoRouteMessage
+		}
+		_ = client.WritePacket(packet.NewDisconnect(
+			reason.T(),
+			client.Protocol(),
+			client.State().State,
+		))
 		return
 	}
 
@@ -73,6 +82,19 @@ func Forward(
 		if observed {
 			observation.Observe(client.Context(), connectiontelemetry.BackendStage, connectiontelemetry.BackendFailed)
 		}
+		errs.V(log, err).Info("failed to connect to any backend", "error", err)
+		reason := route.NoBackendMessage
+		if reason == nil {
+			reason = cfg.NoBackendMessage
+		}
+		if reason == nil {
+			reason = config.DefaultConfig.NoBackendMessage
+		}
+		_ = client.WritePacket(packet.NewDisconnect(
+			reason.T(),
+			client.Protocol(),
+			client.State().State,
+		))
 		return
 	}
 	defer func() { _ = dst.Close() }()
