@@ -401,6 +401,15 @@ log:
       A deterministic dial/teardown regression verifies EOF without a backend handshake,
       ErrClosedConn, no published connection, and released player registration. This is a
       Gate lifecycle correction, not an upstream commit port; the verified point is unchanged.
+      Legacy Forge mod-list payload preservation: dev/3.0.0 still resolves to the last
+      reviewed head and the same 11 previously reviewed commits; their prior decisions
+      remain unchanged, with no new upstream commits. At this head,
+      LegacyForgeUtil.readModList reads message.content().slice(), preserving the original
+      packet reader position and payload. Gate's ReadMods instead replaced message.Data
+      with the unread remainder, forwarding an empty FML|HS packet after a valid mod list.
+      Removing that assignment restores the existing upstream behavior; no new commit was
+      ported and the verified sync point is unchanged. Regression fixtures cover populated,
+      empty, trailing-byte and malformed mod lists without mutating the forwarded payload.
 
 ```
 
