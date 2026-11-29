@@ -96,6 +96,12 @@ func (d *Decoder) SetState(newState *state.Registry) {
 	d.registry.Store(state.FromDirection(d.direction, newState, protocol))
 }
 
+// State returns the protocol state the decoder currently decodes in.
+// Safe to call concurrently with SetState/Decode.
+func (d *Decoder) State() *state.Registry {
+	return d.state.Load()
+}
+
 // SetProtocol changes the decoder's protocol version.
 // Safe to call concurrently with Decode.
 func (d *Decoder) SetProtocol(protocol proto.Protocol) {

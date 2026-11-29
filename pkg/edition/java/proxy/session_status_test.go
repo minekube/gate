@@ -154,7 +154,7 @@ func TestStatusResponseClosedPeerIsDebug(t *testing.T) {
 
 		server, client := net.Pipe()
 		ctx := logr.NewContext(context.Background(), logr.Discard())
-		conn, _ := netmc.NewMinecraftConn(ctx, server, proto.ServerBound, time.Second, time.Second, -1, nil)
+		conn, _ := netmc.NewMinecraftConn(ctx, server, proto.ServerBound, time.Second, 0, time.Second, -1, nil)
 		conn.SetState(state.Status)
 		t.Cleanup(func() { _ = conn.Close() })
 		_ = client.Close()

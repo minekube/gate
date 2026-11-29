@@ -276,6 +276,28 @@ log:
       slot instead of issuing a second synchronous Disconnect. The supersede rule itself is a
       Gate-side addition for Gate's synchronous CloseWith, not a port of an upstream commit, so the
       verified sync point is unchanged.
+  - date: 2026-11-29
+    kind: review
+    upstream_range: a7581821fb72a3eb5011f725d8876c91aa7843e1..843a47e2a38325309cd66133149fc9a984f76bb8
+    upstream_commit_count: 11
+    ported: none
+    summary: >-
+      Upstream check for the Gate change that stops the CONFIGURATION state being reaped at the
+      configured read timeout (a player reading Paper's Code of Conduct screen was closed at 30.019s
+      on the backend leg, reported as "could not connect player to server", and the initial-join
+      failover moved them to the next server in try:). PaperMC/Velocity@dev/3.0.0 still resolves to
+      843a47e2 - the same head and the same 11 commits as the review entries above (Adventure 5 and
+      its revert/reapply, release-please and dependency work, bounded backend DNS resolution) - so
+      there was no new upstream work to assess. The comparison this change needed, read at
+      843a47e2: upstream installs a netty ReadTimeoutHandler(readTimeout) on the player channel
+      (ServerChannelInitializer) and on the backend channel (BackendChannelInitializer) with no
+      awareness of the protocol state, and MinecraftConnection.handleDisconnect maps a
+      ReadTimeoutException to a disconnect, so upstream reaps a player who is still reading the
+      configuration screen in exactly the same way. PaperMC/Velocity#1731 ("Players are kicked after
+      a minute when on the Code of Conduct screen") is still open with no fix, so upstream has no
+      behavior to port here. Gate's split - netmc's reader arms readTimeout everywhere except the
+      CONFIGURATION state, which arms the new config.configReadTimeout - is a Gate-side addition for
+      a liveness budget upstream has not separated, so the verified sync point is unchanged.
 
 ```
 

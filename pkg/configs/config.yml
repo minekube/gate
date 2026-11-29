@@ -121,6 +121,19 @@ config:
   # The time Gate waits to receive data from a server before timing out.
   # If you use Forge, you may need to increase this setting.
   readTimeout: 30s
+  # The time Gate waits to receive data from a client or server while that
+  # connection is in the configuration state (Minecraft 1.20.2+).
+  #
+  # That phase is driven by the player: a Code of Conduct screen, a
+  # resource-pack download and config dialogs all pause the backend's
+  # configuration task chain for as long as the player takes, and neither side
+  # sends anything while it waits. Using readTimeout there would reap a player
+  # who is still reading the screen and hand them to the next server in try:
+  # (the same failure as PaperMC/Velocity#1731), so the configuration state
+  # uses this budget instead. A peer that really died in that state is still
+  # closed, just after this budget; a peer that stopped reading is still closed
+  # by writeTimeout. Set to 0 to use readTimeout in the configuration state too.
+  configReadTimeout: 5m
   # How long a single flush to a backend server or client may fail to drain
   # before the connection is closed.
   #

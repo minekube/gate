@@ -56,7 +56,7 @@ func TestPlayerDisconnectOnWriteBudgetReportsItsCloseKind(t *testing.T) {
 
 	ctx := logr.NewContext(context.Background(), logger)
 	mc, _ := netmc.NewMinecraftConn(ctx, playerDeadlineIgnoringConn{proxySide},
-		proto.ServerBound, 0, writeBudget, -1, nil)
+		proto.ServerBound, 0, 0, writeBudget, -1, nil)
 	mc.SetProtocol(version.Minecraft_1_21_9.Protocol)
 	mc.Writer().SetState(state.Play)
 

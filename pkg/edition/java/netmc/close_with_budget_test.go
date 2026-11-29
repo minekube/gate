@@ -56,7 +56,7 @@ func TestCloseWithBoundsFarewellWriteWhenConnIgnoresDeadlines(t *testing.T) {
 
 	conn := deadlineIgnoringConn{proxySide}
 	mc, _ := NewMinecraftConn(context.Background(), conn, proto.ServerBound,
-		0, writeBudget, -1, nil)
+		0, 0, writeBudget, -1, nil)
 	mc.SetProtocol(version.Minecraft_1_21_9.Protocol)
 	mc.Writer().SetState(state.Login)
 
@@ -125,7 +125,7 @@ func TestCloseWithBudgetReportsThroughAnEmbeddingWrapper(t *testing.T) {
 	defer peerSide.Close()
 
 	inner, _ := NewMinecraftConn(context.Background(), deadlineIgnoringConn{proxySide},
-		proto.ServerBound, 0, writeBudget, -1, nil)
+		proto.ServerBound, 0, 0, writeBudget, -1, nil)
 	inner.SetProtocol(version.Minecraft_1_21_9.Protocol)
 	inner.Writer().SetState(state.Login)
 
@@ -166,7 +166,7 @@ func TestCloseWithBudgetBoundsAWrapperThatCannotReport(t *testing.T) {
 	defer peerSide.Close()
 
 	inner, _ := NewMinecraftConn(context.Background(), deadlineIgnoringConn{proxySide},
-		proto.ServerBound, 0, budget, -1, nil)
+		proto.ServerBound, 0, 0, budget, -1, nil)
 	inner.SetProtocol(version.Minecraft_1_21_9.Protocol)
 	inner.Writer().SetState(state.Login)
 

@@ -22,6 +22,7 @@ func TestSetOutboundStateReleasesPlayPacketQueue(t *testing.T) {
 		base,
 		proto.ServerBound,
 		time.Second,
+		0,
 		time.Second,
 		-1,
 		nil,

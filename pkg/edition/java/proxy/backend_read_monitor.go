@@ -100,7 +100,7 @@ func (s *serverConnection) backendStallSnapshot() (backendStall, bool) {
 		stage:       stage,
 		bytesRead:   monitor.read,
 		err:         monitor.err,
-		readTimeout: s.backendReadTimeout(),
+		readTimeout: s.backendReadTimeout(stage),
 	}
 	lastRead := monitor.lastReadAt
 	if lastRead.IsZero() {
@@ -110,15 +110,21 @@ func (s *serverConnection) backendStallSnapshot() (backendStall, bool) {
 	return stall, true
 }
 
-// backendReadTimeout is the read timeout an operator configured, and the
-// deadline the connection layer installs on the backend connection: the two are
-// the same value, so the diagnostics below report what the operator configured
-// and what was actually enforced.
-func (s *serverConnection) backendReadTimeout() time.Duration {
+// backendReadTimeout is the idle read budget the connection layer installed on
+// this backend connection at the given stage: the stage decides which budget
+// was in force, so the stall diagnostic below reports what was actually
+// enforced rather than what an operator might expect from the name readTimeout.
+// In the CONFIGURATION state that is configReadTimeout (the player-paced
+// budget), everywhere else readTimeout.
+func (s *serverConnection) backendReadTimeout(stage string) time.Duration {
 	if s == nil || s.player == nil {
 		return 0
 	}
-	return time.Duration(s.config().ReadTimeout)
+	cfg := s.config()
+	if stage == backendStageConfiguration && cfg.ConfigReadTimeout > 0 {
+		return time.Duration(cfg.ConfigReadTimeout)
+	}
+	return time.Duration(cfg.ReadTimeout)
 }
 
 // reportStalledBackend logs why a backend connection ended before the backend

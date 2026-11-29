@@ -495,7 +495,7 @@ func TestBackendWriteDeadlineCloseShowsItsOwnMessage(t *testing.T) {
 
 	backendConn, _ := netmc.NewMinecraftConn(
 		context.Background(), proxySide, proto.ClientBound,
-		30*time.Second, writeTimeout, -1, nil,
+		30*time.Second, 0, writeTimeout, -1, nil,
 	)
 	backendConn.SetActiveSessionHandler(state.Play, nopSessionHandler{})
 	if err := backendConn.Flush(); err != nil { // seed the write deadline
@@ -558,7 +558,7 @@ func TestBackendReadDeadlineCloseShowsItsOwnMessage(t *testing.T) {
 
 	backendConn, readLoop := netmc.NewMinecraftConn(
 		context.Background(), proxySide, proto.ClientBound,
-		readTimeout, 30*time.Second, -1, nil,
+		readTimeout, 0, 30*time.Second, -1, nil,
 	)
 	backendConn.SetActiveSessionHandler(state.Play, nopSessionHandler{})
 	go readLoop()

@@ -141,3 +141,41 @@ Go extensions that embed Gate can override the result for a single session with 
 only, `e.SetBrand("MyServer")` brands the endpoint), which is how a proxy serving several endpoints
 applies a per-endpoint policy.
 
+
+## Timeouts
+
+Four budgets decide when Gate gives up on a connection. All of them are optional, and all accept a Go
+duration (`30s`, `5m`, `300ms`):
+
+```yaml
+config:
+  # Joining a backend: the dial, the backend login and a /server switch.
+  connectionTimeout: 5s
+  # How long a client or server may be silent before Gate closes it.
+  readTimeout: 30s
+  # How long a client or server may be silent while the connection is in the
+  # configuration state (Minecraft 1.20.2+).
+  configReadTimeout: 5m
+  # How long a single flush may fail to drain because the peer stopped reading.
+  writeTimeout: 10s
+```
+
+- **`connectionTimeout`** bounds one join: dialling the backend, its login, and a `/server` switch.
+  It is not a response-time budget for the whole session.
+- **`readTimeout`** is the silence budget. In play both sides keep the session alive with keep-alives,
+  so this much silence means the peer is gone and Gate closes it.
+- **`configReadTimeout`** is used instead of `readTimeout` while the connection is in the configuration
+  state (Minecraft 1.20.2 and newer) - the phase before play, where the backend sends the registry, the
+  resource pack prompt and Paper's Code of Conduct screen. That phase is driven by the player: the
+  backend's configuration task chain waits for an accept or a download that arrives at human speed, and
+  neither side sends anything while it waits. With only `readTimeout`, a join that is working exactly as
+  intended was closed mid-screen and the player was handed to the next server in `try:` (their limbo);
+  the same failure is still open in Velocity as PaperMC/Velocity#1731. A peer that really did die in
+  that state is still closed, after this budget; a peer that stopped *reading* is still closed by
+  `writeTimeout`. Set it to `0` to use `readTimeout` in the configuration state too.
+- **`writeTimeout`** bounds a single flush that cannot drain because the peer stopped reading. It is
+  deliberately separate from `connectionTimeout`: a backend that is slow to answer a join is not the
+  same failure as a backend that stopped accepting what Gate sends it.
+
+Play-state reaping is unaffected by `configReadTimeout`: a silent client or backend in play is still
+closed after `readTimeout`.

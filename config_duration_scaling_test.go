@@ -22,7 +22,7 @@ import (
 // effectively no timeout at all, which is what let a stalled join wait forever.
 //
 // Add new configutil.Duration fields here so the guard keeps covering them.
-var configDurationFields = regexp.MustCompile(`(ConnectionTimeout|ReadTimeout|WriteTimeout|Interval|CachePingTTL)`)
+var configDurationFields = regexp.MustCompile(`(ConnectionTimeout|ConfigReadTimeout|ReadTimeout|WriteTimeout|Interval|CachePingTTL)`)
 
 // scalingOperand matches the multiplying side of such a bug: a configured
 // duration (optionally wrapped in a conversion) times a time unit.

@@ -508,6 +508,7 @@ func (s *serverConnection) connect(ctx context.Context) (result *connectionResul
 	serverMc, readLoop := netmc.NewMinecraftConn(
 		logCtx, conn, proto.ClientBound,
 		time.Duration(s.config().ReadTimeout),
+		time.Duration(s.config().ConfigReadTimeout),
 		time.Duration(s.config().WriteTimeout),
 		s.config().Compression.Level,
 		nil, // backend connections are trusted; no serverbound rate limit

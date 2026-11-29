@@ -80,7 +80,7 @@ func TestReaderReportsBoundedTerminalIOClass(t *testing.T) {
 				_ = remote.Close()
 			}()
 
-			_, err := NewReader(observed, proto.ClientBound, time.Second, logr.Discard()).ReadPacket()
+			_, err := NewReader(observed, proto.ClientBound, time.Second, 0, logr.Discard()).ReadPacket()
 			require.Error(t, err)
 			require.Equal(t, []terminalIOObservation{{
 				direction: "read",
@@ -108,7 +108,7 @@ func TestProtocol758FrameBoundaryReportsOverLimit(t *testing.T) {
 		_ = remote.Close()
 	}()
 
-	_, err := NewReader(observed, proto.ServerBound, time.Second, logr.Discard()).ReadPacket()
+	_, err := NewReader(observed, proto.ServerBound, time.Second, 0, logr.Discard()).ReadPacket()
 	require.Error(t, err)
 	require.Equal(t, []terminalIOObservation{{
 		direction: "read",
@@ -121,7 +121,7 @@ func TestProtocol758FrameBoundaryReportsOverLimit(t *testing.T) {
 func TestWriterReportsBoundedTerminalIOClassWithoutRawError(t *testing.T) {
 	raw := errors.New("write to private.example (203.0.113.8) failed")
 	base := &terminalObservingConn{Conn: &writeFailConn{err: raw}}
-	conn, _ := NewMinecraftConn(context.Background(), base, proto.ClientBound, time.Second, time.Second, -1, nil)
+	conn, _ := NewMinecraftConn(context.Background(), base, proto.ClientBound, time.Second, 0, time.Second, -1, nil)
 
 	err := conn.Write([]byte{0})
 	require.ErrorIs(t, err, raw)

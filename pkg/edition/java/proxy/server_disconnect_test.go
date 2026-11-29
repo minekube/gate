@@ -40,7 +40,7 @@ func TestServerConnectionDisconnectReleasesLockBeforeHandlerTeardown(t *testing.
 	proxySide, backendSide := net.Pipe()
 	defer backendSide.Close()
 
-	mc, _ := netmc.NewMinecraftConn(context.Background(), proxySide, proto.ClientBound, 0, 0, 0, nil)
+	mc, _ := netmc.NewMinecraftConn(context.Background(), proxySide, proto.ClientBound, 0, 0, 0, 0, nil)
 
 	h := &serverStateReadingHandler{disconnected: make(chan struct{})}
 	s := &serverConnection{connection: mc}

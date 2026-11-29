@@ -33,7 +33,7 @@ func TestReadLoopClosesConnectionOnPacketFlood(t *testing.T) {
 	limiter := packetlimiter.New(1, -1, time.Second)
 	conn, startReadLoop := NewMinecraftConn(
 		context.Background(), server, proto.ServerBound,
-		5*time.Second, 5*time.Second, 0, limiter,
+		5*time.Second, 0, 5*time.Second, 0, limiter,
 	)
 	conn.SetActiveSessionHandler(state.Handshake, noopSessionHandler{})
 
@@ -75,7 +75,7 @@ func TestReadLoopKeepsConnectionWithoutLimiter(t *testing.T) {
 
 	conn, startReadLoop := NewMinecraftConn(
 		context.Background(), server, proto.ServerBound,
-		5*time.Second, 5*time.Second, 0, nil, // no limiter
+		5*time.Second, 0, 5*time.Second, 0, nil, // no limiter
 	)
 	conn.SetActiveSessionHandler(state.Handshake, noopSessionHandler{})
 

@@ -73,6 +73,7 @@ func TestWriteDeadlineCloseIsLoggedAtProductionVerbosity(t *testing.T) {
 		logr.NewContext(context.Background(), log),
 		proxySide, proto.ClientBound,
 		30*time.Second, // readTimeout: not the deadline under test
+		0,              // configReadTimeout: not the deadline under test
 		writeTimeout,
 		-1, nil,
 	)
@@ -115,7 +116,7 @@ func TestOrdinaryWriteErrorIsNotReportedAsADeadline(t *testing.T) {
 	conn, _ := NewMinecraftConn(
 		logr.NewContext(context.Background(), log),
 		proxySide, proto.ClientBound,
-		30*time.Second, 10*time.Second, -1, nil,
+		30*time.Second, 0, 10*time.Second, -1, nil,
 	)
 	conn.SetActiveSessionHandler(state.Play, nopSessionHandler{})
 
@@ -158,7 +159,7 @@ func TestReadDeadlineCloseIsLoggedAtProductionVerbosity(t *testing.T) {
 	conn, readLoop := NewMinecraftConn(
 		logr.NewContext(context.Background(), log),
 		proxySide, proto.ClientBound,
-		readTimeout, 30*time.Second, -1, nil,
+		readTimeout, 0, 30*time.Second, -1, nil,
 	)
 	conn.SetActiveSessionHandler(state.Play, nopSessionHandler{})
 	go readLoop()

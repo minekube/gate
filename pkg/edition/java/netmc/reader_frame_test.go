@@ -44,7 +44,7 @@ func readOversizedFrame(t *testing.T, direction proto.Direction) []string {
 		_, _ = remote.Write(frame.Bytes())
 	}()
 
-	_, err := NewReader(local, direction, time.Second, log).ReadPacket()
+	_, err := NewReader(local, direction, time.Second, 0, log).ReadPacket()
 	require.Error(t, err, "an oversized frame must fail the read and close the connection")
 
 	mu.Lock()

@@ -319,3 +319,61 @@ func startSilentBackend(t *testing.T) (net.Listener, <-chan struct{}) {
 	})
 	return ln, contacted
 }
+
+// TestBackendStallNamesTheBudgetOfTheStage pins the diagnostic to the budget
+// that was actually enforced. The configuration state is bounded by
+// configReadTimeout (the player-paced budget), everywhere else by readTimeout,
+// so a stall report that always named readTimeout would send the next
+// investigation to the wrong knob - and, worse, suggest that a 30s default still
+// bounds a join that now waits 5m.
+func TestBackendStallNamesTheBudgetOfTheStage(t *testing.T) {
+	cfg := config.DefaultConfig
+	cfg.ReadTimeout = configutil.Duration(30 * time.Second)
+	cfg.ConfigReadTimeout = configutil.Duration(5 * time.Minute)
+
+	proxy := &Proxy{cfg: &cfg}
+	player := &connectedPlayer{
+		MinecraftConn:      &testMinecraftConn{},
+		sessionHandlerDeps: &sessionHandlerDeps{proxy: proxy, configProvider: proxy},
+	}
+	server := &registeredServer{info: NewServerInfo("lobby", mustParseAddr("127.0.0.1:25566"))}
+
+	peer, monitorSide := net.Pipe()
+	defer peer.Close()
+	defer monitorSide.Close()
+
+	for _, tc := range []struct {
+		name  string
+		stage string
+		want  string
+	}{
+		{name: "configuration stage is bounded by configReadTimeout", stage: backendStageConfiguration, want: `"readTimeout"="5m0s"`},
+		{name: "login stage is still bounded by readTimeout", stage: backendStageLogin, want: `"readTimeout"="30s"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := &logCapture{}
+			log := funcr.New(logs.log, funcr.Options{Verbosity: 1})
+			s := &serverConnection{
+				server:             server,
+				player:             player,
+				log:                log,
+				backendRead:        &backendReadMonitor{Conn: monitorSide},
+				backendStage:       tc.stage,
+				backendConnectedAt: time.Now(),
+			}
+			stall, ok := s.backendStallSnapshot()
+			if !ok {
+				t.Fatal("no stall snapshot for a connection with an observed backend socket")
+			}
+			logStalledBackend(log, stall)
+
+			line := logs.waitFor(t, "never answered", time.Second)
+			if !strings.Contains(line, tc.want) {
+				t.Fatalf("stall diagnostic must name the enforced budget %s:\n%s", tc.want, line)
+			}
+			if !strings.Contains(line, `"stage"="`+tc.stage+`"`) {
+				t.Fatalf("stall diagnostic must name the stage %q:\n%s", tc.stage, line)
+			}
+		})
+	}
+}

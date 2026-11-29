@@ -855,6 +855,7 @@ func (p *Proxy) handleConn(ctx context.Context, raw net.Conn) {
 	conn, readLoop := netmc.NewMinecraftConn(
 		ctx, raw, proto.ServerBound,
 		time.Duration(p.config().ReadTimeout),
+		time.Duration(p.config().ConfigReadTimeout),
 		time.Duration(p.config().WriteTimeout),
 		p.config().Compression.Level,
 		limiter,

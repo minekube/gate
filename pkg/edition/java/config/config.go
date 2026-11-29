@@ -57,6 +57,7 @@ var DefaultConfig = Config{
 	FailoverOnUnexpectedServerDisconnect: true,
 	ConnectionTimeout:                    configutil.Duration(5000 * time.Millisecond),
 	ReadTimeout:                          configutil.Duration(30000 * time.Millisecond),
+	ConfigReadTimeout:                    configutil.Duration(5 * time.Minute),
 	WriteTimeout:                         configutil.Duration(10000 * time.Millisecond),
 	Quota: Quota{
 		Connections: QuotaSettings{
@@ -209,6 +210,14 @@ type Config struct { // TODO use https://github.com/projectdiscovery/yamldoc-go 
 	ConnectionTimeout configutil.Duration `yaml:"connectionTimeout,omitempty" json:"connectionTimeout,omitempty"`
 	// ReadTimeout is how long a connection may be silent before Gate closes it.
 	ReadTimeout configutil.Duration `yaml:"readTimeout,omitempty" json:"readTimeout,omitempty"`
+	// ConfigReadTimeout is how long a client or backend connection may be silent
+	// while it is in the CONFIGURATION state (Minecraft 1.20.2+). That phase is
+	// progressed by the player - the Code of Conduct screen, a resource-pack
+	// download, a config dialog - and both legs are legitimately silent while a
+	// human decides, so silence there is not evidence of a dead peer. It is the
+	// budget used instead of ReadTimeout in that state; play-state reaping is
+	// unchanged. Zero or negative falls back to ReadTimeout.
+	ConfigReadTimeout configutil.Duration `yaml:"configReadTimeout,omitempty" json:"configReadTimeout,omitempty"`
 	// WriteTimeout is how long a single flush may fail to drain before the
 	// connection is closed. It applies to every connection Gate writes to
 	// (backend and client) and is deliberately separate from

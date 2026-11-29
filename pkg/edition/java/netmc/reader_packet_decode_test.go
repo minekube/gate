@@ -67,7 +67,7 @@ func readTruncatedKnownPacket(
 		_, _ = remote.Write(frame)
 	}()
 
-	r := NewReader(local, direction, time.Second, log)
+	r := NewReader(local, direction, time.Second, 0, log)
 	r.SetState(registry)
 	r.SetProtocol(protocol)
 	_, err := r.ReadPacket()

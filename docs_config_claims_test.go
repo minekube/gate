@@ -169,3 +169,26 @@ func TestGeyserLiteBedrockCurrencyDocumented(t *testing.T) {
 		"v0.75.10",
 	})
 }
+
+// TestConfigReadTimeoutDocumented is the operator-facing contract for the
+// configuration-phase idle budget. A player on Paper's Code of Conduct screen
+// used to be closed at readTimeout and handed to the next server in try:
+// (PaperMC/Velocity#1731 is the same still-open failure in Velocity), and the
+// fix is only useful to an operator if the guide teaches the key, the reason it
+// exists and the opt-out.
+func TestConfigReadTimeoutDocumented(t *testing.T) {
+	requireDocContains(t, guideConfigDoc, []string{
+		"## Timeouts",
+		"configReadTimeout: 5m",
+		// The two facts an operator needs: which state it covers, and that it is
+		// the budget used INSTEAD of readTimeout there.
+		"used instead of `readTimeout` while the connection is in the configuration",
+		"Set it to `0` to use `readTimeout` in the configuration state too",
+		// The liveness guarantee that must not be traded away for the exemption.
+		"Play-state reaping is unaffected by `configReadTimeout`",
+		"PaperMC/Velocity#1731",
+	})
+
+	requireDocContains(t, rootConfigTemplate, []string{"configReadTimeout:"})
+	requireDocContains(t, embeddedConfigTemplate, []string{"configReadTimeout:"})
+}

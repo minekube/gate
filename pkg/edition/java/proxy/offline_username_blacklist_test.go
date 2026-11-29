@@ -146,12 +146,12 @@ func TestConnectTunnelIngressUsesAdapterMarker(t *testing.T) {
 	directServer, directClient := net.Pipe()
 	t.Cleanup(func() { _ = directServer.Close() })
 	t.Cleanup(func() { _ = directClient.Close() })
-	direct, _ := netmc.NewMinecraftConn(context.Background(), directServer, proto.ServerBound, time.Second, time.Second, -1, nil)
+	direct, _ := netmc.NewMinecraftConn(context.Background(), directServer, proto.ServerBound, time.Second, 0, time.Second, -1, nil)
 	require.False(t, connectTunnelIngress(direct), "a direct socket has no Connect provenance")
 
 	tunnelServer, tunnelClient := net.Pipe()
 	t.Cleanup(func() { _ = tunnelServer.Close() })
 	t.Cleanup(func() { _ = tunnelClient.Close() })
-	tunnel, _ := netmc.NewMinecraftConn(context.Background(), markedConnectTunnelConn{tunnelServer}, proto.ServerBound, time.Second, time.Second, -1, nil)
+	tunnel, _ := netmc.NewMinecraftConn(context.Background(), markedConnectTunnelConn{tunnelServer}, proto.ServerBound, time.Second, 0, time.Second, -1, nil)
 	require.True(t, connectTunnelIngress(tunnel), "only a trusted adapter marker reaches login through netmc")
 }

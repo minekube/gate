@@ -63,7 +63,7 @@ func TestReaderKeepsSessionOnUndecodableCommandTree(t *testing.T) {
 		lines = append(lines, prefix+" "+args)
 	}, funcr.Options{Verbosity: 0})
 
-	r := NewReader(local, proto.ClientBound, time.Second, log)
+	r := NewReader(local, proto.ClientBound, time.Second, 0, log)
 	r.SetState(state.Play)
 	r.SetProtocol(version.Minecraft_1_20.Protocol)
 

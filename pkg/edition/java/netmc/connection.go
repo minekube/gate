@@ -142,11 +142,18 @@ type SessionHandler interface {
 }
 
 // NewMinecraftConn returns a new MinecraftConn and the func to start the blocking read-loop.
+//
+// readTimeout is the general idle read budget; configReadTimeout replaces it
+// while the connection is in the CONFIGURATION state, where both legs are
+// legitimately silent because the player is deciding (Code of Conduct screen,
+// resource-pack download). See reader.idleTimeout. A non-positive
+// configReadTimeout falls back to readTimeout.
 func NewMinecraftConn(
 	ctx context.Context,
 	base net.Conn,
 	direction proto.Direction,
 	readTimeout time.Duration,
+	configReadTimeout time.Duration,
 	writeTimeout time.Duration,
 	compressionLevel int,
 	packetLimiter *packetlimiter.Limiter,
@@ -171,7 +178,7 @@ func NewMinecraftConn(
 		cancelCtx:     cancel,
 		readTimeout:   readTimeout,
 		writeTimeout:  writeTimeout,
-		rd:            NewReaderWithContext(ctx, base, in, readTimeout, log),
+		rd:            NewReaderWithContext(ctx, base, in, readTimeout, configReadTimeout, log),
 		wr:            NewWriter(base, out, writeTimeout, compressionLevel, log),
 		state:         state.Handshake,
 		protocol:      version.Minecraft_1_7_2.Protocol,
@@ -258,7 +265,7 @@ func (c *minecraftConn) startReadLoop() {
 				return true
 			}
 			if isDeadlineExceeded(err) {
-				c.RecordDeadlineClose(DeadlineRead, c.readTimeout)
+				c.RecordDeadlineClose(DeadlineRead, c.armedReadTimeout())
 			}
 			return false
 		}
@@ -323,6 +330,16 @@ func (c *minecraftConn) Writer() Writer { return c.wr }
 // connection. netmc.CloseWith uses it to bound a farewell write even when the
 // underlying socket ignores SetWriteDeadline.
 func (c *minecraftConn) WriteTimeout() time.Duration { return c.writeTimeout }
+
+// armedReadTimeout is the read budget the reader actually installed for the
+// read that failed: the configured readTimeout, or the configuration-phase
+// budget while the connection was in the CONFIGURATION state.
+func (c *minecraftConn) armedReadTimeout() time.Duration {
+	if b := c.rd.ArmedReadTimeout(); b > 0 {
+		return b
+	}
+	return c.readTimeout
+}
 
 func (c *minecraftConn) SetAutoReading(enabled bool) {
 	c.log.V(1).Info("update auto reading", "enabled", enabled)

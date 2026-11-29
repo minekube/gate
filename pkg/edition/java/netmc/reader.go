@@ -8,11 +8,13 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/go-logr/logr"
 	"go.minekube.com/gate/pkg/edition/java/proto/codec"
+	"go.minekube.com/gate/pkg/edition/java/proto/state/states"
 	"go.minekube.com/gate/pkg/gate/proto"
 	connectiontelemetry "go.minekube.com/gate/pkg/telemetry/connection"
 	"go.minekube.com/gate/pkg/util/errs"
@@ -27,6 +29,12 @@ type Reader interface {
 	// ReadBuffered reads the remaining buffered bytes from the reader.
 	// This is useful for emptying the Reader when it is not needed anymore.
 	ReadBuffered() ([]byte, error)
+	// ArmedReadTimeout returns the idle read budget the reader installed for its
+	// most recent read: the one that fires if the peer stays silent. It is the
+	// configured readTimeout, except while the connection is in the
+	// CONFIGURATION state, where the configuration-phase budget applies (see
+	// idleTimeout).
+	ArmedReadTimeout() time.Duration
 	StateChanger
 }
 
@@ -35,29 +43,40 @@ var ErrReadPacketRetry = errors.New("error reading packet, retry")
 
 // NewReader returns a new packet reader. Callers that own a connection
 // lifecycle can use NewReaderWithContext to expose a bounded timeout outcome.
-func NewReader(conn net.Conn, direction proto.Direction, readTimeout time.Duration, log logr.Logger) Reader {
-	return NewReaderWithContext(context.Background(), conn, direction, readTimeout, log)
+//
+// readTimeout is the general idle budget and configReadTimeout the one that
+// applies while the connection is in the CONFIGURATION state; see idleTimeout
+// for why the configuration state needs its own. A non-positive
+// configReadTimeout falls back to readTimeout.
+func NewReader(conn net.Conn, direction proto.Direction, readTimeout, configReadTimeout time.Duration, log logr.Logger) Reader {
+	return NewReaderWithContext(context.Background(), conn, direction, readTimeout, configReadTimeout, log)
 }
 
 // NewReaderWithContext returns a new packet reader associated with ctx.
-func NewReaderWithContext(ctx context.Context, conn net.Conn, direction proto.Direction, readTimeout time.Duration, log logr.Logger) Reader {
+func NewReaderWithContext(ctx context.Context, conn net.Conn, direction proto.Direction, readTimeout, configReadTimeout time.Duration, log logr.Logger) Reader {
 	readBuf := bufio.NewReader(conn)
 	return &reader{
-		c:           conn,
-		ctx:         ctx,
-		direction:   direction,
-		readTimeout: readTimeout,
-		log:         log.WithName("reader"),
-		readBuf:     readBuf,
-		Decoder:     codec.NewDecoder(readBuf, direction, log.V(2)),
+		c:                 conn,
+		ctx:               ctx,
+		direction:         direction,
+		readTimeout:       readTimeout,
+		configReadTimeout: configReadTimeout,
+		log:               log.WithName("reader"),
+		readBuf:           readBuf,
+		Decoder:           codec.NewDecoder(readBuf, direction, log.V(2)),
 	}
 }
 
 type reader struct {
-	log         logr.Logger
-	ctx         context.Context
-	readTimeout time.Duration
-	c           net.Conn // underlying connection
+	log               logr.Logger
+	ctx               context.Context
+	readTimeout       time.Duration
+	configReadTimeout time.Duration
+	// armedReadTimeout is the budget the most recent read installed, kept so a
+	// deadline close can name the budget that actually fired (the configuration
+	// state uses a different one than the rest of the session).
+	armedReadTimeout atomic.Int64
+	c                net.Conn // underlying connection
 	// direction of the packets being read: ClientBound means this reader reads
 	// from a backend server, ServerBound means it reads from a client.
 	direction proto.Direction
@@ -65,9 +84,38 @@ type reader struct {
 	*codec.Decoder
 }
 
+// idleTimeout is the idle budget the next read is armed with.
+//
+// readTimeout is the "the peer went silent" budget, and it is only evidence of
+// a dead peer where the protocol has a liveness contract: in PLAY both sides
+// keep the session alive with keep-alives, so silence there means the peer is
+// gone. The CONFIGURATION state has no such contract - that phase is progressed
+// by the player (Paper's Code of Conduct screen, a resource-pack download, a
+// config dialog) and BOTH legs are legitimately silent while a human makes up
+// their mind. Arming readTimeout there reaps a join that is working exactly as
+// intended, which is what sends players to the next server in try:
+// (PaperMC/Velocity#1731 is the same failure in Velocity, still open). So the
+// configuration state gets its own, more generous budget instead of no budget
+// at all: a peer that really died there is still reaped, just later.
+func (r *reader) idleTimeout() time.Duration {
+	if r.configReadTimeout > 0 {
+		if st := r.Decoder.State(); st != nil && st.State == states.ConfigState {
+			return r.configReadTimeout
+		}
+	}
+	return r.readTimeout
+}
+
+// ArmedReadTimeout returns the budget the most recent read installed.
+func (r *reader) ArmedReadTimeout() time.Duration {
+	return time.Duration(r.armedReadTimeout.Load())
+}
+
 func (r *reader) ReadPacket() (*proto.PacketContext, error) {
 	// Set read timeout to wait for client to send a packet
-	_ = r.c.SetReadDeadline(time.Now().Add(r.readTimeout))
+	budget := r.idleTimeout()
+	r.armedReadTimeout.Store(int64(budget))
+	_ = r.c.SetReadDeadline(time.Now().Add(budget))
 
 	packetCtx, err := r.Decode()
 	if err != nil && !errors.Is(err, proto.ErrDecoderLeftBytes) { // Ignore this error.
@@ -183,8 +231,20 @@ func (r *reader) handleReadErr(err error) (recoverable bool) {
 
 // deadlineAttrs names the budget that ended this connection, for the line that
 // makes a silence close countable in production.
+//
+// The budget reported is the one the reader armed (which is the configuration
+// state's budget while the connection was in it), not the configured
+// readTimeout: a line that named a budget the connection never had would make
+// the next investigation start from the wrong knob.
 func (r *reader) deadlineAttrs() []any {
-	attrs := []any{"closeKind", string(DeadlineRead), "readTimeout", r.readTimeout}
+	budget := r.ArmedReadTimeout()
+	if budget <= 0 {
+		budget = r.readTimeout
+	}
+	attrs := []any{"closeKind", string(DeadlineRead), "readTimeout", budget}
+	if st := r.Decoder.State(); st != nil {
+		attrs = append(attrs, "state", st.String())
+	}
 	if addr := r.c.RemoteAddr(); addr != nil {
 		attrs = append(attrs, "peer", addr.String())
 	}
