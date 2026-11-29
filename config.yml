@@ -378,6 +378,15 @@ config:
     #  allowedServers:
     #    - lobby
     #    - survival
+    #
+    #  # Which backend identity an UNLINKED Bedrock player gets when
+    #  # backendFloodgate is on and forwarding.mode is velocity.
+    #  # "gate" (default) uses Gate's XUID-derived UUIDv5, the identity Connect
+    #  # also derives; a backend Floodgate cannot resolve it.
+    #  # "floodgate" uses Floodgate's own UUID for the XUID, so backend plugins
+    #  # that call the Floodgate API resolve unlinked players - at the cost of
+    #  # a different backend UUID than "gate" deployments use for the same player.
+    #  #unlinkedIdentity: gate
 
     # Managed Geyser mode: Gate automatically handles the Geyser process.
     # This is the recommended setup for most users.
