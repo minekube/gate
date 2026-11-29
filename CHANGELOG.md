@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.83.0](https://github.com/minekube/gate/compare/v0.82.3...v0.83.0) (2026-11-29)
+
+
+### Features
+
+* **bedrock:** opt-in backend identity a backend Floodgate can resolve ([5fc466a](https://github.com/minekube/gate/commit/5fc466a0cb8445023c6796f70606ee6da2821991))
+* **bedrock:** opt-in backend identity a backend Floodgate can resolve ([fd41aaa](https://github.com/minekube/gate/commit/fd41aaae9817f444a88835bd2589c7053b12ffde)), closes [#1389](https://github.com/minekube/gate/issues/1389)
+* **bedrock:** opt-in backend identity a backend Floodgate can resolve ([#1391](https://github.com/minekube/gate/issues/1391)) ([5fc466a](https://github.com/minekube/gate/commit/5fc466a0cb8445023c6796f70606ee6da2821991))
+
 ## [0.82.3](https://github.com/minekube/gate/compare/v0.82.2...v0.82.3) (2026-11-22)
 
 
