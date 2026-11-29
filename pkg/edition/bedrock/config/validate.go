@@ -58,6 +58,18 @@ func (c *Config) Validate() (warns []error, errs []error) {
 		}
 	}
 
+	// Validate the optional unlinked-player identity. An explicit value is
+	// checked even when backendFloodgate is disabled: a typo there would
+	// otherwise surface only after the operator enables the feature.
+	if v := c.BackendFloodgate.UnlinkedIdentity; v != "" {
+		switch v {
+		case UnlinkedIdentityGate, UnlinkedIdentityFloodgate:
+		default:
+			e("Invalid backendFloodgate.unlinkedIdentity %q, use %q or %q",
+				v, UnlinkedIdentityGate, UnlinkedIdentityFloodgate)
+		}
+	}
+
 	// Validate managed mode options
 	if managed.Enabled {
 		switch managed.Engine {

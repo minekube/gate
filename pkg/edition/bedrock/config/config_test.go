@@ -677,3 +677,73 @@ func TestDefaultConfiguration_NetworkBinding(t *testing.T) {
 		t.Error("Default configuration should use localhost for same-machine setups (use 0.0.0.0 when needed for Docker/remote)")
 	}
 }
+
+func TestBedrockConfig_BackendFloodgateUnlinkedIdentity(t *testing.T) {
+	yamlConfig := `
+enabled: true
+floodgateKeyPath: floodgate.pem
+backendFloodgate:
+  enabled: true
+  allowedServers:
+    - lobby
+  unlinkedIdentity: floodgate
+`
+
+	var cfg BedrockConfig
+	if err := yaml.Unmarshal([]byte(yamlConfig), &cfg); err != nil {
+		t.Fatalf("yaml.Unmarshal() error = %v", err)
+	}
+	if got := cfg.BackendFloodgate.UnlinkedIdentity; got != UnlinkedIdentityFloodgate {
+		t.Fatalf("BackendFloodgate.UnlinkedIdentity = %q, want %q", got, UnlinkedIdentityFloodgate)
+	}
+
+	resolved := cfg.ToConfig()
+	if got := resolved.BackendFloodgate.UnlinkedBackendIdentity(); got != UnlinkedIdentityFloodgate {
+		t.Fatalf("resolved UnlinkedBackendIdentity() = %q, want %q", got, UnlinkedIdentityFloodgate)
+	}
+}
+
+func TestBackendFloodgateUnlinkedIdentityDefaultsToGate(t *testing.T) {
+	var cfg BedrockConfig
+	if err := yaml.Unmarshal([]byte("enabled: true\n"), &cfg); err != nil {
+		t.Fatalf("yaml.Unmarshal() error = %v", err)
+	}
+	if got := cfg.BackendFloodgate.UnlinkedIdentity; got != "" {
+		t.Fatalf("BackendFloodgate.UnlinkedIdentity = %q, want empty (unset)", got)
+	}
+	if got := cfg.BackendFloodgate.UnlinkedBackendIdentity(); got != UnlinkedIdentityGate {
+		t.Fatalf("UnlinkedBackendIdentity() = %q, want %q", got, UnlinkedIdentityGate)
+	}
+	if got := (BackendFloodgate{UnlinkedIdentity: UnlinkedIdentityFloodgate}).UnlinkedBackendIdentity(); got != UnlinkedIdentityFloodgate {
+		t.Fatalf("explicit UnlinkedBackendIdentity() = %q, want %q", got, UnlinkedIdentityFloodgate)
+	}
+}
+
+func TestBackendFloodgateUnlinkedIdentityValidation(t *testing.T) {
+	valid := []string{"", UnlinkedIdentityGate, UnlinkedIdentityFloodgate}
+	for _, value := range valid {
+		cfg := Config{
+			GeyserListenAddr: "localhost:25567",
+			UsernameFormat:   "_%s",
+			BackendFloodgate: BackendFloodgate{
+				Enabled:          true,
+				AllowedServers:   []string{"lobby"},
+				UnlinkedIdentity: value,
+			},
+		}
+		if _, errs := cfg.Validate(); len(errs) != 0 {
+			t.Fatalf("unlinkedIdentity %q: unexpected errors %v", value, errs)
+		}
+	}
+
+	// An explicit value is checked even when the feature is disabled, so a typo
+	// cannot hide until the operator turns backendFloodgate on.
+	cfg := Config{
+		GeyserListenAddr: "localhost:25567",
+		UsernameFormat:   "_%s",
+		BackendFloodgate: BackendFloodgate{UnlinkedIdentity: "floodgat"},
+	}
+	if _, errs := cfg.Validate(); len(errs) == 0 {
+		t.Fatal("expected a validation error for an unknown unlinkedIdentity value")
+	}
+}

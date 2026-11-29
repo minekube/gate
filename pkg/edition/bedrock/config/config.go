@@ -79,6 +79,40 @@ type Config struct {
 type BackendFloodgate struct {
 	Enabled        bool     `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	AllowedServers []string `yaml:"allowedServers,omitempty" json:"allowedServers,omitempty"`
+
+	// UnlinkedIdentity selects the backend profile UUID Gate sends for a
+	// Bedrock player with no linked Java account, while backendFloodgate is
+	// enabled and forwarding.mode is velocity.
+	//
+	// "gate" (default, and what an empty value means) keeps Gate's
+	// XUID-derived UUIDv5 - the identity Connect derives for the same XUID.
+	// A backend Floodgate never derives it, so FloodgateApi#getPlayer(uuid)
+	// and isFloodgatePlayer(uuid) miss for every unlinked player.
+	//
+	// "floodgate" uses Floodgate's own new UUID(0, xuid), so a backend
+	// Floodgate resolves unlinked players and third-party plugins work
+	// unchanged. The cost is identity parity: the same player then has a
+	// different backend UUID than on any "gate"-identity deployment, and
+	// different from the UUID Connect derives.
+	UnlinkedIdentity string `yaml:"unlinkedIdentity,omitempty" json:"unlinkedIdentity,omitempty"`
+}
+
+const (
+	// UnlinkedIdentityGate keeps Gate's XUID-derived UUIDv5 for unlinked
+	// Bedrock players. This is the default and the identity Connect derives.
+	UnlinkedIdentityGate = "gate"
+	// UnlinkedIdentityFloodgate uses Floodgate's own new UUID(0, xuid) for
+	// unlinked Bedrock players, so a backend Floodgate resolves them.
+	UnlinkedIdentityFloodgate = "floodgate"
+)
+
+// UnlinkedBackendIdentity returns the configured identity for unlinked
+// Bedrock players, normalizing the empty value to UnlinkedIdentityGate.
+func (b BackendFloodgate) UnlinkedBackendIdentity() string {
+	if b.UnlinkedIdentity == "" {
+		return UnlinkedIdentityGate
+	}
+	return b.UnlinkedIdentity
 }
 
 // ManagedGeyser configures automatic Geyser management.

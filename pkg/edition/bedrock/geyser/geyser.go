@@ -19,6 +19,7 @@ import (
 	"go.minekube.com/gate/pkg/edition/bedrock/config"
 	"go.minekube.com/gate/pkg/edition/bedrock/geyser/floodgate"
 	"go.minekube.com/gate/pkg/edition/bedrock/geyser/managed"
+	javaconfig "go.minekube.com/gate/pkg/edition/java/config"
 	"go.minekube.com/gate/pkg/edition/java/lite"
 	"go.minekube.com/gate/pkg/edition/java/profile"
 	"go.minekube.com/gate/pkg/edition/java/proxy"
@@ -410,6 +411,11 @@ func (i *Integration) onGameProfile(e *proxy.GameProfileRequestEvent) {
 		geyserConn.Close()
 		return
 	}
+	// Opt-in: hand an unlinked player the identity Floodgate derives itself,
+	// so a backend Floodgate can resolve the session (see
+	// config.BackendFloodgate.UnlinkedIdentity). Linked players are unaffected;
+	// their identity is applied below and overrides this.
+	uid = i.unlinkedBackendIdentity(bedrockData, uid)
 
 	// Format username to avoid conflicts with Java players
 	formattedName := bedrockData.Username
@@ -465,6 +471,38 @@ func (i *Integration) onGameProfile(e *proxy.GameProfileRequestEvent) {
 	}
 
 	e.SetGameProfile(gameProfile)
+}
+
+// unlinkedBackendIdentity returns the profile UUID Gate should forward for an
+// unlinked Bedrock player.
+//
+// The default keeps Gate's XUID-derived UUIDv5 (the identity Connect derives
+// for the same XUID). With bedrock.backendFloodgate.unlinkedIdentity set to
+// "floodgate", Gate forwards Floodgate's own new UUID(0, xuid) instead - the key
+// a backend Floodgate registers an unlinked session under, so
+// FloodgateApi#getPlayer(uuid) and every plugin built on it resolve the player.
+//
+// Two gates keep the opt-in inert where it cannot help:
+//   - backendFloodgate must be enabled, because only a backend Floodgate that
+//     Gate explicitly feeds can use the identity;
+//   - forwarding must be velocity, because otherwise the backend Floodgate
+//     assigns the UUID itself and changing Gate's own would only split
+//     UUID-keyed data for no gain.
+//
+// The choice is proxy-wide by construction: the profile is fixed at login,
+// before a target server is known, so it cannot be scoped by allowedServers.
+func (i *Integration) unlinkedBackendIdentity(d *floodgate.BedrockData, xuidDerived uuid.UUID) uuid.UUID {
+	if d == nil || i.config == nil || !i.config.BackendFloodgate.Enabled {
+		return xuidDerived
+	}
+	if i.config.BackendFloodgate.UnlinkedBackendIdentity() != config.UnlinkedIdentityFloodgate {
+		return xuidDerived
+	}
+	if i.proxy == nil || i.proxy.Config().Forwarding.Mode != javaconfig.VelocityForwardingMode {
+		return xuidDerived
+	}
+	i.log.V(1).Info("backend floodgate: unlinked identity", "identity", config.UnlinkedIdentityFloodgate)
+	return d.FloodgateJavaUuid()
 }
 
 // backendFloodgateDecision is the outcome of the opt-in linked-identity
