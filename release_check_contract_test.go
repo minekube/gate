@@ -45,8 +45,8 @@ import (
 // never satisfy them, because there is no executed run behind them on the
 // release branch: requiring one leaves every release PR permanently
 // unsatisfied, the auto-merge step in release-please.yml (`gh pr merge
-// --merge`, deliberately no `--admin`) fails, `trigger-release` and
-// `dispatch-moxy-bump` are skipped and the release silently never publishes —
+// --merge`, deliberately no `--admin`) fails, `trigger-release` is skipped
+// and the release silently never publishes -
 // the same stall shape as the v0.74.21 payload bug. master today carries no
 // required status checks at all (branch protection reads 404), so the trap is
 // latent, not live.

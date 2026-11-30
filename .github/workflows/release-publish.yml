@@ -39,23 +39,32 @@ jobs:
         run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
 
       # Same wrapper as ci.yml's lint job (see the note there): this job gates
-      # every publish job for a tag, so a linter that never loads the package
-      # graph does not just red a check here, it skips release-build,
-      # publish-images and publish-release — the silent no-release that left tag
-      # v0.79.1 with zero assets on 2026-11-13 (run 43448561385, job
-      # 131964515714). The wrapper retries only the loader class and fails
-      # closed on findings.
+      # the container images for a tag, so a linter that never loads the
+      # package graph does not just red a check here, it skips publish-images.
+      # Before release-build verified the tag itself it also skipped the
+      # binaries - the silent no-release that left tag v0.79.1 with zero assets
+      # on 2026-11-13 (run 43448561385, job 131964515714). The wrapper retries
+      # only the loader class and fails closed on findings.
       - name: Self-test the linter wrapper
         run: .github/scripts/run-golangci-lint.sh --self-test
 
       - name: golangci-lint
         run: .github/scripts/run-golangci-lint.sh
 
+  # No macOS leg here, on purpose. This job gates the Linux container images
+  # only, and every darwin binary is cross-compiled on ubuntu by release-build,
+  # so a macOS runner adds nothing the published artifacts depend on. It did
+  # cost releases: on 2026-11-30 GitHub could not acquire a hosted macOS runner
+  # ("not acquired by Runner of type hosted even after multiple attempts") and
+  # v0.83.1, v0.83.2 and v0.83.3 published a release with no assets, no images
+  # and no downstream handoff (minekube/gate#1404). ci.yml still runs the macOS
+  # leg on every PR and master push. TestReleasePublishersNeverWaitOnMacOSRunner
+  # pins this.
   test:
     strategy:
       fail-fast: false
       matrix:
-        platform: [ubuntu-latest, macos-latest, windows-latest]
+        platform: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.platform }}
     permissions:
       contents: read
@@ -267,8 +276,14 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # release-build needs no other job: a tag's downloadable release is attempted
+  # even when lint, a platform test, Docker smoke, image-build or runner
+  # capacity for any of them fails (TestReleaseRunsIndependentlyOfCIJobs walks
+  # the transitive needs). It therefore establishes the tag identity itself
+  # instead of inheriting image-build's. Both build jobs verify the tag
+  # independently, and verify-release-tag and publish-images still require
+  # every observation to name the same commit before anything is published.
   release-build:
-    needs: image-build
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -280,20 +295,23 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ needs.image-build.outputs.tag_sha }}
+          ref: ${{ inputs.release_tag }}
 
       - name: Confirm the release build commit
         id: verify-release
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
-          TAG_SHA: ${{ needs.image-build.outputs.tag_sha }}
         run: |
           set -euo pipefail
 
+          if [[ ! "$RELEASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::Invalid release tag: $RELEASE_TAG"
+            exit 1
+          fi
           HEAD_SHA=$(git rev-parse HEAD)
-          CURRENT_TAG_SHA=$(git rev-parse -q --verify "refs/tags/${RELEASE_TAG}^{commit}" || true)
-          if [ "$HEAD_SHA" != "$TAG_SHA" ] || [ "$CURRENT_TAG_SHA" != "$TAG_SHA" ]; then
-            echo "::error::Release build commit ($HEAD_SHA) no longer matches $RELEASE_TAG ($CURRENT_TAG_SHA) or the verified commit ($TAG_SHA)."
+          TAG_SHA=$(git rev-parse -q --verify "refs/tags/${RELEASE_TAG}^{commit}" || true)
+          if [ -z "$TAG_SHA" ] || [ "$TAG_SHA" != "$HEAD_SHA" ]; then
+            echo "::error::Release build commit ($HEAD_SHA) is not release tag $RELEASE_TAG ($TAG_SHA)."
             exit 1
           fi
           echo "tag_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
@@ -495,6 +513,8 @@ jobs:
               exit 1
             fi
           done
+          # image-build and release-build each resolved the tag on their own;
+          # all three observations must name one commit.
           if [ "$IMAGE_TAG_SHA" != "$RELEASE_TAG_SHA" ] || [ "$RELEASE_TAG_SHA" != "$VERIFIED_TAG_SHA" ]; then
             echo "::error::Image and release artifacts came from different tag commits."
             exit 1

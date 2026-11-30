@@ -65,8 +65,9 @@ type flakeWorkflowStep struct {
 
 type flakeWorkflow struct {
 	Concurrency struct {
-		Group            string `yaml:"group"`
-		CancelInProgress *bool  `yaml:"cancel-in-progress"`
+		Group string `yaml:"group"`
+		// A string, not a bool: ci.yml's value is an expression.
+		CancelInProgress *string `yaml:"cancel-in-progress"`
 	} `yaml:"concurrency"`
 	Jobs map[string]struct {
 		Needs any                 `yaml:"needs"`
@@ -245,7 +246,7 @@ func TestReleasePleaseSerialisesItsRuns(t *testing.T) {
 	if workflow.Concurrency.CancelInProgress == nil {
 		t.Fatal("concurrency.cancel-in-progress must be set explicitly to false")
 	}
-	if *workflow.Concurrency.CancelInProgress {
+	if *workflow.Concurrency.CancelInProgress != "false" {
 		t.Fatal("concurrency.cancel-in-progress must be false: cancelling a release-please run between the release-PR merge and its rerun dispatch leaves the chain half-done")
 	}
 }
