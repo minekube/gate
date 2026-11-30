@@ -9,6 +9,12 @@ name: Release Please
 #   suppress it. A release hold must first be implemented in this workflow and
 #   protected by matching regression coverage.
 
+# Downstream: this workflow dispatches nothing to moxy. Actions is disabled
+# there (its CI is Argo), so the former `dispatch-moxy-bump` job only queued
+# bump-gate.yml runs that could never start (minekube/gate#1404). moxy takes a
+# Gate release through its Renovate `go.minekube.com/gate` rule or a manual
+# bump.
+#
 # Renovate can now auto-merge geyserlite bumps with a fix(deps): commit.
 # This workflow turns those conventional commits on master into normal Gate
 # GitHub releases. The release-please tag is created with GITHUB_TOKEN, so it
@@ -110,24 +116,3 @@ jobs:
       packages: write
     with:
       release_tag: ${{ needs.release-please.outputs.tag_name }}
-
-  dispatch-moxy-bump:
-    # Sequence the downstream handoff after the release is durably
-    # published: moxy must only consume a Gate release that release-publish
-    # has verified, never one that is still building or that failed.
-    needs: [release-please, trigger-release]
-    if: needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true' && needs.trigger-release.result == 'success'
-    uses: minekube/actions/.github/workflows/dispatch-workflow.yml@d4feba8071a6decbf86dfef0da4b4ab1a2a5d730
-    permissions:
-      contents: read
-    with:
-      target-repository: moxy
-      target-workflow: bump-gate.yml
-      target-ref: main
-      inputs-json: |
-        {
-          "version": "${{ needs.release-please.outputs.tag_name }}",
-          "source_repository": "${{ github.repository }}",
-          "source_release_url": "${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.release-please.outputs.tag_name }}"
-        }
-    secrets: inherit

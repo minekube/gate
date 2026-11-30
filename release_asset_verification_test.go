@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 
@@ -23,8 +25,10 @@ type assetWorkflow struct {
 }
 
 type assetWorkflowJob struct {
-	Needs assetWorkflowNeeds  `yaml:"needs"`
-	Steps []assetWorkflowStep `yaml:"steps"`
+	Needs    assetWorkflowNeeds  `yaml:"needs"`
+	RunsOn   yaml.Node           `yaml:"runs-on"`
+	Strategy yaml.Node           `yaml:"strategy"`
+	Steps    []assetWorkflowStep `yaml:"steps"`
 }
 
 type assetWorkflowNeeds []string
@@ -68,12 +72,10 @@ type assetWorkflowStep struct {
 	Run  string `yaml:"run"`
 }
 
-func readReleaseJob(t *testing.T) assetWorkflowJob {
+func readReleasePublishWorkflow(t *testing.T) assetWorkflow {
 	t.Helper()
 
-	const workflowPath = ".github/workflows/release-publish.yml"
-
-	workflowBytes, err := os.ReadFile(workflowPath)
+	workflowBytes, err := os.ReadFile(".github/workflows/release-publish.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,8 +84,13 @@ func readReleaseJob(t *testing.T) assetWorkflowJob {
 	if err := yaml.Unmarshal(workflowBytes, &workflow); err != nil {
 		t.Fatal(err)
 	}
+	return workflow
+}
 
-	release, ok := workflow.Jobs["publish-release"]
+func readReleaseJob(t *testing.T) assetWorkflowJob {
+	t.Helper()
+
+	release, ok := readReleasePublishWorkflow(t).Jobs["publish-release"]
 	if !ok {
 		t.Fatal("publish-release job is missing")
 	}
@@ -109,17 +116,80 @@ func stepIndex(steps []assetWorkflowStep, name string) int {
 	return -1
 }
 
+// transitiveNeeds returns every job that must finish before job can start,
+// following needs chains to the roots. A dependency counts no matter how deep:
+// release-build needing image-build, which needs the platform tests, blocked
+// the binaries of v0.83.1 to v0.83.3 although publish-release itself only
+// named release-build (minekube/gate#1404).
+func transitiveNeeds(t *testing.T, workflow assetWorkflow, job string) map[string]bool {
+	t.Helper()
+
+	seen := map[string]bool{}
+	var walk func(string)
+	walk = func(name string) {
+		current, ok := workflow.Jobs[name]
+		if !ok {
+			t.Fatalf("job %q is needed but not defined", name)
+		}
+		for _, need := range current.Needs {
+			if !seen[need] {
+				seen[need] = true
+				walk(need)
+			}
+		}
+	}
+	walk(job)
+	return seen
+}
+
+func sortedJobNames(jobs map[string]bool) []string {
+	names := make([]string, 0, len(jobs))
+	for name := range jobs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // TestReleaseRunsIndependentlyOfCIJobs pins the release job's scheduling
 // boundary. A tag's downloadable release must still be attempted when an
-// unrelated lint, platform-test, Docker smoke or image-build job flakes.
+// unrelated lint, platform-test, Docker smoke or image-build job flakes, or
+// when GitHub cannot acquire a runner for one of them. Only the transitive
+// needs prove that: a direct-needs check passed while release-build waited on
+// image-build and, through it, on every platform test.
 func TestReleaseRunsIndependentlyOfCIJobs(t *testing.T) {
-	release := readReleaseJob(t)
+	workflow := readReleasePublishWorkflow(t)
 
-	if len(release.Needs) != 2 ||
-		release.Needs[0] != "release-build" ||
-		release.Needs[1] != "verify-release-tag" {
-		t.Fatalf("releaser depends on %q; it must only await its verified release chain",
-			release.Needs)
+	want := []string{"release-build", "verify-release-tag"}
+	if got := sortedJobNames(transitiveNeeds(t, workflow, "publish-release")); !reflect.DeepEqual(got, want) {
+		t.Fatalf("publish-release transitively waits on %q; it must only await its verified release chain %q",
+			got, want)
+	}
+}
+
+// TestReleasePublishersNeverWaitOnMacOSRunner pins the runner-capacity half of
+// minekube/gate#1404. Every darwin binary is cross-compiled on ubuntu, so no
+// published binary or image depends on a macOS runner, and GitHub's hosted
+// macOS capacity must not decide whether a release ships.
+func TestReleasePublishersNeverWaitOnMacOSRunner(t *testing.T) {
+	workflow := readReleasePublishWorkflow(t)
+
+	for _, publisher := range []string{"publish-release", "publish-images"} {
+		jobs := transitiveNeeds(t, workflow, publisher)
+		jobs[publisher] = true
+		for _, name := range sortedJobNames(jobs) {
+			job := workflow.Jobs[name]
+			for field, node := range map[string]*yaml.Node{"runs-on": &job.RunsOn, "strategy": &job.Strategy} {
+				raw, err := yaml.Marshal(node)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(strings.ToLower(string(raw)), "macos") {
+					t.Errorf("%s waits on job %q, whose %s selects a macOS runner:\n%s",
+						publisher, name, field, raw)
+				}
+			}
+		}
 	}
 }
 

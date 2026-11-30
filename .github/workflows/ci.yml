@@ -32,7 +32,7 @@ name: ci
 # success on the release branch. Requiring one makes every release PR
 # permanently unsatisfied — the auto-merge step in release-please.yml
 # (`gh pr merge --merge`, deliberately without `--admin`) fails, `trigger-release`
-# and `dispatch-moxy-bump` are skipped and the release silently never publishes.
+# is skipped and the release silently never publishes.
 # That is the stall shape of the v0.74.21 payload bug. master carries no required
 # status checks at all today (branch protection reads 404), so the trap is
 # latent, not live.
@@ -53,6 +53,17 @@ env:
   REGISTRY: ghcr.io
 
 permissions: {}
+
+# A newer push to the same branch supersedes the running `ci`. Every release
+# moves master, Renovate rebases its open PRs, and without this each rebase
+# left its superseded run queued for a macOS runner: about 18 of them between
+# 18:20Z and 18:31Z on 2026-11-30, competing with the release (minekube/gate#1404).
+# Each master run gets a group of its own (its run id): a shared group would
+# still cancel a pending master run when a third one queues, even with
+# cancel-in-progress false, so every master commit keeps a complete run.
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:

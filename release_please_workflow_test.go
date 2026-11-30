@@ -3,14 +3,11 @@ package main
 import (
 	"os"
 	"reflect"
-	"regexp"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 )
-
-const approvedDispatchWorkflow = "minekube/actions/.github/workflows/dispatch-workflow.yml@d4feba8071a6decbf86dfef0da4b4ab1a2a5d730"
 
 const mergeToReleasePolicy = `# Merge-to-release policy (authoritative):
 # - Every push to master runs Release Please. When it finds a release-eligible
@@ -20,8 +17,6 @@ const mergeToReleasePolicy = `# Merge-to-release policy (authoritative):
 #   PR text, labels, and task-local instructions such as "do not release" do not
 #   suppress it. A release hold must first be implemented in this workflow and
 #   protected by matching regression coverage.`
-
-var immutableWorkflowRef = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func normalizeWorkflowLineEndings(contents string) string {
 	return strings.ReplaceAll(contents, "\r\n", "\n")
@@ -115,68 +110,41 @@ func TestReleasePleaseMergeToReleasePolicy(t *testing.T) {
 	}
 }
 
-func TestReleasePleaseMoxyDispatchWorkflowContract(t *testing.T) {
+// TestReleasePleaseDispatchesNothingToMoxy pins the removal of the moxy
+// handoff. Actions is disabled on minekube/moxy (its CI is Argo; it takes Gate
+// through its Renovate go.minekube.com/gate rule or a manual bump), so every
+// dispatched bump-gate.yml run stayed queued forever: 87 of them by
+// 2026-11-30 (minekube/gate#1404). No job may dispatch a workflow there again.
+func TestReleasePleaseDispatchesNothingToMoxy(t *testing.T) {
 	workflowBytes, err := os.ReadFile(".github/workflows/release-please.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	workflowBytes = []byte(normalizeWorkflowLineEndings(string(workflowBytes)))
 
 	var workflow struct {
 		Jobs map[string]struct {
-			Needs       any               `yaml:"needs"`
-			If          string            `yaml:"if"`
-			Uses        string            `yaml:"uses"`
-			Permissions map[string]string `yaml:"permissions"`
-			With        map[string]string `yaml:"with"`
-			Secrets     string            `yaml:"secrets"`
+			Uses  string         `yaml:"uses"`
+			With  map[string]any `yaml:"with"`
+			Steps []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(workflowBytes, &workflow); err != nil {
 		t.Fatal(err)
 	}
 
-	dispatch, ok := workflow.Jobs["dispatch-moxy-bump"]
-	if !ok {
-		t.Fatal("dispatch-moxy-bump job is missing")
-	}
-	if dispatch.Uses != approvedDispatchWorkflow {
-		t.Fatalf("dispatch workflow = %q, want %q", dispatch.Uses, approvedDispatchWorkflow)
-	}
-	// The moxy bump must be sequenced AFTER the release is published and
-	// verified: it may only run once release-publish (trigger-release) has
-	// concluded successfully, so moxy never consumes a release that is still
-	// building or that failed its verification.
-	if !reflect.DeepEqual(dispatch.Needs, []any{"release-please", "trigger-release"}) {
-		t.Fatalf("dispatch needs = %#v, want [release-please trigger-release]", dispatch.Needs)
-	}
-	if dispatch.If != "needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true' && needs.trigger-release.result == 'success'" {
-		t.Fatalf("dispatch release gate = if %q", dispatch.If)
-	}
-	if !reflect.DeepEqual(dispatch.Permissions, map[string]string{"contents": "read"}) {
-		t.Fatalf("dispatch permissions = %#v, want only contents: read (no id-token: the shared workflow runs on GH-hosted runners now)", dispatch.Permissions)
-	}
-	if dispatch.Secrets != "inherit" {
-		t.Fatalf("dispatch secrets = %q, want inherit", dispatch.Secrets)
-	}
-
-	_, ref, ok := strings.Cut(dispatch.Uses, "@")
-	if !ok || !immutableWorkflowRef.MatchString(ref) {
-		t.Fatalf("dispatch workflow ref = %q, want a 40-character lowercase commit SHA", ref)
-	}
-
-	wantInputs := map[string]string{
-		"target-repository": "moxy",
-		"target-workflow":   "bump-gate.yml",
-		"target-ref":        "main",
-		"inputs-json": `{
-  "version": "${{ needs.release-please.outputs.tag_name }}",
-  "source_repository": "${{ github.repository }}",
-  "source_release_url": "${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.release-please.outputs.tag_name }}"
-}
-`,
-	}
-	if !reflect.DeepEqual(dispatch.With, wantInputs) {
-		t.Fatalf("dispatch inputs = %#v, want %#v", dispatch.With, wantInputs)
+	for name, job := range workflow.Jobs {
+		if strings.Contains(job.Uses, "dispatch-workflow.yml") {
+			t.Errorf("job %q dispatches a workflow in another repository (%s)", name, job.Uses)
+		}
+		if target, ok := job.With["target-repository"]; ok {
+			t.Errorf("job %q targets repository %v", name, target)
+		}
+		for _, step := range job.Steps {
+			if strings.Contains(step.Run, "moxy") {
+				t.Errorf("job %q runs a step that addresses moxy:\n%s", name, step.Run)
+			}
+		}
 	}
 }

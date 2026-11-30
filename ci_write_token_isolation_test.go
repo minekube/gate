@@ -188,7 +188,14 @@ func TestReleaseBuildUsesVerifiedTagCommit(t *testing.T) {
 		t.Fatalf("image-build tag_sha output is %q; it must propagate the verified tag commit", got)
 	}
 
+	// release-build verifies the tag on its own instead of inheriting
+	// image-build's identity, so no test or image job can hold back the
+	// binaries (minekube/gate#1404, TestReleaseRunsIndependentlyOfCIJobs).
+	// The two independent observations are reconciled in publish-images.
 	releaseBuild := ciIsolationJob(t, workflow, "release-build")
+	if len(releaseBuild.Needs) != 0 {
+		t.Errorf("release-build needs %v; it must establish the tag identity itself", releaseBuild.Needs)
+	}
 	if got := releaseBuild.Outputs["tag_sha"]; got != "${{ steps.verify-release.outputs.tag_sha }}" {
 		t.Fatalf("release-build tag_sha output is %q; it must propagate the revalidated release identity", got)
 	}
@@ -196,12 +203,43 @@ func TestReleaseBuildUsesVerifiedTagCommit(t *testing.T) {
 	if checkoutAt < 0 {
 		t.Fatal("release-build has no tag checkout")
 	}
-	if got := fmt.Sprint(releaseBuild.Steps[checkoutAt].With["ref"]); got != "${{ needs.image-build.outputs.tag_sha }}" {
-		t.Errorf("release-build checkout ref is %q; it must use the verified tag commit", got)
+	if got := fmt.Sprint(releaseBuild.Steps[checkoutAt].With["ref"]); got != "refs/tags/${{ inputs.release_tag }}" {
+		t.Errorf("release-build checkout ref is %q; it must check out the fully qualified release tag", got)
 	}
 	verifyAt := ciIsolationStepIndex(releaseBuild.Steps, "Confirm the release build commit")
-	if verifyAt < 0 || !strings.Contains(releaseBuild.Steps[verifyAt].Run, "refs/tags/") {
-		t.Error("release-build must revalidate the tag points at the verified commit")
+	if verifyAt < checkoutAt {
+		t.Fatal("release-build must confirm the checked-out commit after its checkout")
+	}
+	verify := releaseBuild.Steps[verifyAt].Run
+	for _, want := range []string{
+		`refs/tags/${RELEASE_TAG}^{commit}`,
+		"git rev-parse HEAD",
+		`[ "$TAG_SHA" != "$HEAD_SHA" ]`,
+		"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
+		`tag_sha=$HEAD_SHA`,
+	} {
+		if !strings.Contains(verify, want) {
+			t.Errorf("release-build tag confirmation does not contain %q", want)
+		}
+	}
+
+	publish := ciIsolationJob(t, workflow, "publish-images")
+	publishAt := ciIsolationStepIndex(publish.Steps, "Publish staged container images")
+	if publishAt < 0 {
+		t.Fatal("publish-images has no \"Publish staged container images\" step")
+	}
+	step := publish.Steps[publishAt]
+	for name, want := range map[string]string{
+		"IMAGE_TAG_SHA":    "${{ needs.image-build.outputs.tag_sha }}",
+		"RELEASE_TAG_SHA":  "${{ needs.release-build.outputs.tag_sha }}",
+		"VERIFIED_TAG_SHA": "${{ needs.verify-release-tag.outputs.tag_sha }}",
+	} {
+		if got := step.Env[name]; got != want {
+			t.Errorf("publish-images %s is %q, want %q", name, got, want)
+		}
+	}
+	if !strings.Contains(step.Run, `[ "$IMAGE_TAG_SHA" != "$RELEASE_TAG_SHA" ] || [ "$RELEASE_TAG_SHA" != "$VERIFIED_TAG_SHA" ]`) {
+		t.Error("publish-images does not require the independent tag identities to name one commit")
 	}
 }
 

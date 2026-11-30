@@ -29,8 +29,9 @@ import (
 // before the top-level index was pushed - the release was published with no
 // image (v0.80.1 has no ghcr tag in either minekube/gate or minekube/gate/jre;
 // both failing manifests exist in the registry today while neither release
-// index b84cb7ccfe9e / b61fec4aadd5 was ever pushed). A red publish-images run
-// also skips dispatch-moxy-bump, so the release is inert for production.
+// index b84cb7ccfe9e / b61fec4aadd5 was ever pushed). The red publish-images run
+// also skipped the moxy handoff that existed then, so the release was inert for
+// production.
 //
 // The step therefore retries ONLY that registry read-after-write class, a
 // bounded number of times (the copy is idempotent), attempts both images, and
