@@ -300,9 +300,12 @@ log:
       on for routing, forced hosts and Bedrock virtual hosts, and modifyVirtualHost replaces only
       the host so the properties reach the backend as sent. Also found: dev/3.0.0, which every
       earlier entry compared, has been frozen at 843a47e2 since 2026-07-11; upstream development
-      moved to the default branch dev/4.0.0, which is 91 commits ahead of the verified sync commit.
-      Those 91 commits were not individually reviewed in this entry. No upstream commit landed in
-      Gate, so the verified sync point is unchanged.
+      moved to the default branch dev/4.0.0. The 80 commits in
+      843a47e2a38325309cd66133149fc9a984f76bb8..189dc72805e269f273874385225d86bdf06b0724 (dev/4.0.0
+      after the dev/3.0.0 freeze) have NOT been reviewed, apart from a check that none changes
+      cleanVhost or handshake host handling; they sit in this entry's history, so the next review must
+      start from 843a47e2, not from 031ddf8a (tracked in gate#1400; full 26.4 port in gate#1401). No upstream commit landed in Gate, so the verified sync
+      point is unchanged.
 
 ```
 
