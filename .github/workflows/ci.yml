@@ -58,10 +58,12 @@ permissions: {}
 # moves master, Renovate rebases its open PRs, and without this each rebase
 # left its superseded run queued for a macOS runner: about 18 of them between
 # 18:20Z and 18:31Z on 2026-11-30, competing with the release (minekube/gate#1404).
-# master is never cancelled, so every master commit keeps a complete run.
+# Each master run gets a group of its own (its run id): a shared group would
+# still cancel a pending master run when a third one queues, even with
+# cancel-in-progress false, so every master commit keeps a complete run.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  group: ci-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:

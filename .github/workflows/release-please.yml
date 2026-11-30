@@ -9,10 +9,11 @@ name: Release Please
 #   suppress it. A release hold must first be implemented in this workflow and
 #   protected by matching regression coverage.
 
-# Downstream: moxy picks up a new Gate release through its own Renovate rule for
-# go.minekube.com/gate and its Argo CI. This workflow dispatches nothing to moxy:
-# Actions is disabled there, so the former `dispatch-moxy-bump` job only queued
-# runs that could never start (minekube/gate#1404).
+# Downstream: this workflow dispatches nothing to moxy. Actions is disabled
+# there (its CI is Argo), so the former `dispatch-moxy-bump` job only queued
+# bump-gate.yml runs that could never start (minekube/gate#1404). moxy takes a
+# Gate release through its Renovate `go.minekube.com/gate` rule or a manual
+# bump.
 #
 # Renovate can now auto-merge geyserlite bumps with a fix(deps): commit.
 # This workflow turns those conventional commits on master into normal Gate

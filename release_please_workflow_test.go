@@ -111,9 +111,9 @@ func TestReleasePleaseMergeToReleasePolicy(t *testing.T) {
 }
 
 // TestReleasePleaseDispatchesNothingToMoxy pins the removal of the moxy
-// handoff. Actions is disabled on minekube/moxy (its CI is Argo, and its own
-// Renovate rule for go.minekube.com/gate picks up each release), so every
-// dispatched bump-gate.yml run stayed queued forever: about 87 of them by
+// handoff. Actions is disabled on minekube/moxy (its CI is Argo; it takes Gate
+// through its Renovate go.minekube.com/gate rule or a manual bump), so every
+// dispatched bump-gate.yml run stayed queued forever: 87 of them by
 // 2026-11-30 (minekube/gate#1404). No job may dispatch a workflow there again.
 func TestReleasePleaseDispatchesNothingToMoxy(t *testing.T) {
 	workflowBytes, err := os.ReadFile(".github/workflows/release-please.yml")
@@ -123,8 +123,11 @@ func TestReleasePleaseDispatchesNothingToMoxy(t *testing.T) {
 
 	var workflow struct {
 		Jobs map[string]struct {
-			Uses string         `yaml:"uses"`
-			With map[string]any `yaml:"with"`
+			Uses  string         `yaml:"uses"`
+			With  map[string]any `yaml:"with"`
+			Steps []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(workflowBytes, &workflow); err != nil {
@@ -137,6 +140,11 @@ func TestReleasePleaseDispatchesNothingToMoxy(t *testing.T) {
 		}
 		if target, ok := job.With["target-repository"]; ok {
 			t.Errorf("job %q targets repository %v", name, target)
+		}
+		for _, step := range job.Steps {
+			if strings.Contains(step.Run, "moxy") {
+				t.Errorf("job %q runs a step that addresses moxy:\n%s", name, step.Run)
+			}
 		}
 	}
 }

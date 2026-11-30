@@ -203,8 +203,8 @@ func TestReleaseBuildUsesVerifiedTagCommit(t *testing.T) {
 	if checkoutAt < 0 {
 		t.Fatal("release-build has no tag checkout")
 	}
-	if got := fmt.Sprint(releaseBuild.Steps[checkoutAt].With["ref"]); got != "${{ inputs.release_tag }}" {
-		t.Errorf("release-build checkout ref is %q; it must check out the release tag", got)
+	if got := fmt.Sprint(releaseBuild.Steps[checkoutAt].With["ref"]); got != "refs/tags/${{ inputs.release_tag }}" {
+		t.Errorf("release-build checkout ref is %q; it must check out the fully qualified release tag", got)
 	}
 	verifyAt := ciIsolationStepIndex(releaseBuild.Steps, "Confirm the release build commit")
 	if verifyAt < checkoutAt {
@@ -224,16 +224,22 @@ func TestReleaseBuildUsesVerifiedTagCommit(t *testing.T) {
 	}
 
 	publish := ciIsolationJob(t, workflow, "publish-images")
-	publishRaw := fmt.Sprint(publish.Steps)
-	for _, want := range []string{
-		"IMAGE_TAG_SHA:${{ needs.image-build.outputs.tag_sha }}",
-		"RELEASE_TAG_SHA:${{ needs.release-build.outputs.tag_sha }}",
-		"VERIFIED_TAG_SHA:${{ needs.verify-release-tag.outputs.tag_sha }}",
-		`[ "$IMAGE_TAG_SHA" != "$RELEASE_TAG_SHA" ] || [ "$RELEASE_TAG_SHA" != "$VERIFIED_TAG_SHA" ]`,
+	publishAt := ciIsolationStepIndex(publish.Steps, "Publish staged container images")
+	if publishAt < 0 {
+		t.Fatal("publish-images has no \"Publish staged container images\" step")
+	}
+	step := publish.Steps[publishAt]
+	for name, want := range map[string]string{
+		"IMAGE_TAG_SHA":    "${{ needs.image-build.outputs.tag_sha }}",
+		"RELEASE_TAG_SHA":  "${{ needs.release-build.outputs.tag_sha }}",
+		"VERIFIED_TAG_SHA": "${{ needs.verify-release-tag.outputs.tag_sha }}",
 	} {
-		if !strings.Contains(publishRaw, want) {
-			t.Errorf("publish-images does not reconcile the independent tag identities: missing %q", want)
+		if got := step.Env[name]; got != want {
+			t.Errorf("publish-images %s is %q, want %q", name, got, want)
 		}
+	}
+	if !strings.Contains(step.Run, `[ "$IMAGE_TAG_SHA" != "$RELEASE_TAG_SHA" ] || [ "$RELEASE_TAG_SHA" != "$VERIFIED_TAG_SHA" ]`) {
+		t.Error("publish-images does not require the independent tag identities to name one commit")
 	}
 }
 
