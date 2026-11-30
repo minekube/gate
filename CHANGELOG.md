@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.83.4](https://github.com/minekube/gate/compare/v0.83.3...v0.83.4) (2026-11-30)
+
+
+### Bug Fixes
+
+* **release:** publish binaries and images without waiting on a macOS runner ([#1405](https://github.com/minekube/gate/issues/1405)) ([2012dc0](https://github.com/minekube/gate/commit/2012dc0fdcf1586105d182cf7c6837714fefb823))
+
 ## [0.83.3](https://github.com/minekube/gate/compare/v0.83.2...v0.83.3) (2026-11-30)
 
 
