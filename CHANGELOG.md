@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.83.2](https://github.com/minekube/gate/compare/v0.83.1...v0.83.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **lite:** route Minecraft 26.4 hosts that carry query properties ([#1399](https://github.com/minekube/gate/issues/1399)) ([73a2fa2](https://github.com/minekube/gate/commit/73a2fa2c13dabb6a714f08aa16adca903f63bcb1))
+
 ## [0.83.1](https://github.com/minekube/gate/compare/v0.83.0...v0.83.1) (2026-11-30)
 
 
