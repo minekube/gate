@@ -10,12 +10,16 @@ import (
 const (
 	forgeSeparator           = "\x00"
 	tcpShieldRealIPSeparator = "///"
+	// Minecraft 26.4+ clients can append query properties to the host
+	// ("host?_o=original:port&_id=..."). A '?' is never part of a hostname.
+	queryPropertiesSeparator = "?"
 )
 
 // ClearVirtualHost cleans the given virtual host.
 func ClearVirtualHost(name string) string {
 	name = strings.Split(name, forgeSeparator)[0]           // Remove forge separator
 	name = strings.Split(name, tcpShieldRealIPSeparator)[0] // Remove real ip separator
+	name = strings.Split(name, queryPropertiesSeparator)[0] // Remove 26.4+ query properties
 	name = strings.Trim(name, ".")
 	return name
 }
