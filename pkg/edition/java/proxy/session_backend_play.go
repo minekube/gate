@@ -139,7 +139,7 @@ func (b *backendPlaySessionHandler) Disconnected() {
 	// instead of reporting an internal error: it is the difference between "the
 	// server stopped responding" and "the proxy broke".
 	var reason component.Component = internalServerConnectionError
-	if kind, budget, ok := netmc.DeadlineClose(b.serverConn.connection); ok {
+	if kind, budget, ok := netmc.DeadlineClose(b.serverConn.conn()); ok {
 		reason = backendDeadlineReason(kind)
 		b.log.Info("backend connection closed on a configured deadline",
 			"closeKind", string(kind), "budget", budget,
@@ -560,13 +560,17 @@ func (b *backendPlaySessionHandler) handleCookieRequest(p *cookie.CookieRequest)
 // since we already have the packet's payload we can simply forward it on,
 // instead of encoding a Packet again each time.
 //
-// This increases throughput & decreases CPU and memory usage
+// This increases throughput & decreases CPU and memory usage.
+//
+// The payload is written coalesced: a backend sends a tick's packets as a
+// burst, and flushing each forwarded packet on its own costs a syscall and a
+// TCP segment per packet, which dominated the CPU of small proxy machines.
 func (b *backendPlaySessionHandler) forwardToPlayer(packetContext *proto.PacketContext, packet proto.Packet) {
 	if packetContext == nil {
 		_ = b.serverConn.player.WritePacket(packet)
 		return
 	}
-	_ = b.serverConn.player.Write(packetContext.Payload)
+	_ = b.serverConn.player.WriteCoalesced(packetContext.Payload)
 }
 
 func (b *backendPlaySessionHandler) proxy() *Proxy {

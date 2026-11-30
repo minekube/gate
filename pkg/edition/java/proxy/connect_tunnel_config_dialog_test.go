@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,8 +162,24 @@ func runConfigDialogRelay(t *testing.T, clickID byte) {
 	cfg.Servers = map[string]string{"lobby": backendAddr}
 	cfg.Try = []string{"lobby"}
 
+	// The proxy's connection goroutines keep logging while they tear down after
+	// the test returned; t.Logf then races with the test's completion. The
+	// mutex orders every log call against the cleanup that ends logging.
+	var (
+		logMu   sync.Mutex
+		logDone bool
+	)
+	t.Cleanup(func() {
+		logMu.Lock()
+		logDone = true
+		logMu.Unlock()
+	})
 	log := funcr.New(func(prefix, args string) {
-		t.Logf("PROXY: %s %s", prefix, args)
+		logMu.Lock()
+		defer logMu.Unlock()
+		if !logDone {
+			t.Logf("PROXY: %s %s", prefix, args)
+		}
 	}, funcr.Options{Verbosity: 1})
 
 	// A real event manager is required: for 1.20.2+ the backend dial runs as the
