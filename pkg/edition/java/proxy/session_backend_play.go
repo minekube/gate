@@ -139,7 +139,7 @@ func (b *backendPlaySessionHandler) Disconnected() {
 	// instead of reporting an internal error: it is the difference between "the
 	// server stopped responding" and "the proxy broke".
 	var reason component.Component = internalServerConnectionError
-	if kind, budget, ok := netmc.DeadlineClose(b.serverConn.connection); ok {
+	if kind, budget, ok := netmc.DeadlineClose(b.serverConn.conn()); ok {
 		reason = backendDeadlineReason(kind)
 		b.log.Info("backend connection closed on a configured deadline",
 			"closeKind", string(kind), "budget", budget,
