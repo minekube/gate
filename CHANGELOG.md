@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.83.1](https://github.com/minekube/gate/compare/v0.83.0...v0.83.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **bedrock:** close the Geyser update temp file before replacing the JAR ([#1396](https://github.com/minekube/gate/issues/1396)) ([02ab7a6](https://github.com/minekube/gate/commit/02ab7a600d3dcbd0d1f645986fd32bf25e85eac5))
+
 ## [0.83.0](https://github.com/minekube/gate/compare/v0.82.3...v0.83.0) (2026-11-29)
 
 
