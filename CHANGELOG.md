@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.83.3](https://github.com/minekube/gate/compare/v0.83.2...v0.83.3) (2026-11-30)
+
+
+### Bug Fixes
+
+* **proxy:** coalesce forwarded backend packets into one socket write per burst ([#1398](https://github.com/minekube/gate/issues/1398)) ([008dde8](https://github.com/minekube/gate/commit/008dde81ff38a1465b3569fcd6dadcab45116101))
+
 ## [0.83.2](https://github.com/minekube/gate/compare/v0.83.1...v0.83.2) (2026-11-30)
 
 
