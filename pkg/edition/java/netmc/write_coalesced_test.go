@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -215,5 +216,62 @@ func TestWriteCoalescedAfterCloseFails(t *testing.T) {
 		t.Fatalf("a closed connection was written to %d times", n)
 	}
 }
+
+// TestWriteCoalescedPendingAtCloseIsNotWrittenAfterClose: a connection closed
+// while a coalesced flush is pending must not be written by the timer, and its
+// teardown runs exactly once.
+func TestWriteCoalescedPendingAtCloseIsNotWrittenAfterClose(t *testing.T) {
+	conn, counting, _ := newCoalescingTestConn(t)
+	var disconnected atomic.Int32
+	conn.SetActiveSessionHandler(state.Play, countingDisconnectHandler{n: &disconnected})
+
+	if err := conn.WriteCoalesced([]byte{0x40, 0x01}); err != nil {
+		t.Fatalf("WriteCoalesced: %v", err)
+	}
+	_ = conn.Close()
+	time.Sleep(3 * coalescedFlushDelay)
+
+	if n := counting.count(); n != 0 {
+		t.Fatalf("the pending flush wrote %d times to a closed connection", n)
+	}
+	if n := disconnected.Load(); n != 1 {
+		t.Fatalf("Disconnected ran %d times, want 1", n)
+	}
+}
+
+// TestWriteCoalescedStalledPeerHitsTheWriteDeadline: the timer's flush to a
+// peer that stopped reading is bounded by the same write budget as an
+// immediate write, and closes the connection as a write-deadline close.
+func TestWriteCoalescedStalledPeerHitsTheWriteDeadline(t *testing.T) {
+	peer, proxySide := net.Pipe() // nobody reads from peer
+	defer peer.Close()
+	conn, _ := NewMinecraftConn(
+		logr.NewContext(context.Background(), logr.Discard()),
+		proxySide, proto.ServerBound,
+		30*time.Second, 50*time.Millisecond, -1, nil,
+	)
+	conn.SetActiveSessionHandler(state.Play, nopSessionHandler{})
+
+	if err := conn.WriteCoalesced([]byte{0x40, 0x01}); err != nil {
+		t.Fatalf("WriteCoalesced: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !Closed(conn) {
+		if time.Now().After(deadline) {
+			t.Fatal("a coalesced flush to a stalled peer never closed the connection")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if kind, _, ok := DeadlineClose(conn); !ok || kind != DeadlineWrite {
+		t.Fatalf("close kind = %v (recorded %v), want %v", kind, ok, DeadlineWrite)
+	}
+}
+
+type countingDisconnectHandler struct {
+	nopSessionHandler
+	n *atomic.Int32
+}
+
+func (h countingDisconnectHandler) Disconnected() { h.n.Add(1) }
 
 var _ io.Writer = (*writeCountingConn)(nil)
