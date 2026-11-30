@@ -358,7 +358,9 @@ func dialRoute(
 		backendHost := netutil.HostStr(backendAddr)
 		if !strings.EqualFold(clearedHost, backendHost) {
 			// Modify the handshake packet to use the backend host as virtual host.
-			handshake.ServerAddress = strings.ReplaceAll(handshake.ServerAddress, clearedHost, backendHost)
+			// Replace only the host itself: 26.4+ query properties after it can
+			// repeat the host (e.g. "_o=<host>%3A25565") and must reach the backend as sent.
+			handshake.ServerAddress = strings.Replace(handshake.ServerAddress, clearedHost, backendHost, 1)
 			forceUpdatePacketContext = true
 		}
 	}

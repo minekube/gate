@@ -276,6 +276,33 @@ log:
       slot instead of issuing a second synchronous Disconnect. The supersede rule itself is a
       Gate-side addition for Gate's synchronous CloseWith, not a port of an upstream commit, so the
       verified sync point is unchanged.
+  - date: 2026-11-30
+    kind: review
+    upstream_range: 189dc72805e269f273874385225d86bdf06b0724..031ddf8ac5600b9dd4850d7fd6631571d4aef937
+    upstream_commit_count: 24
+    ported: >-
+      Virtual-host query-property stripping (from 641892b279c97b6488dcba046655918ee2670d2d,
+      HandshakeSessionHandler.cleanVhost); nothing else.
+    summary: >-
+      Minecraft 26.4 check. Mojang's latest release is still 26.3 (protocol 777, already in Gate
+      since #1139); 26.4 is at 26.4-pre-2 (snapshot protocol 1073742174, the value BungeeCord ships
+      for it). The range is upstream's open 26.4 PR #1913 (branch minecraft-26.4) on top of the
+      dev/4.0.0 head; the PR assigns 778 in advance and is not merged. Its protocol changes (X25519
+      plus HKDF-SHA256 login key exchange with a per-direction AES key and IV, encryption deferred
+      behind ApplyOptions/OptionsApplied, compression switched on around LoginAcknowledged with a
+      LoginSuccess options byte, renumbered play packets and command argument types, varint
+      suggestion providers, JoinGame/Respawn field removals, Transfer properties, a 1024-character
+      handshake host, client mod_list replay) are not ported: Gate's full proxy fails closed on an
+      unknown protocol, and the release protocol number and layouts are not final before Mojang
+      ships 26.4. Ported now is the one version-independent piece: a 26.4 client can append query
+      properties to its handshake host ("host?_o=typed:port&_id=..."), for example after an SRV
+      lookup, and Lite pipes 26.4 clients through, so lite.ClearVirtualHost now strips from the '?'
+      on for routing, forced hosts and Bedrock virtual hosts, and modifyVirtualHost replaces only
+      the host so the properties reach the backend as sent. Also found: dev/3.0.0, which every
+      earlier entry compared, has been frozen at 843a47e2 since 2026-07-11; upstream development
+      moved to the default branch dev/4.0.0, which is 91 commits ahead of the verified sync commit.
+      Those 91 commits were not individually reviewed in this entry. No upstream commit landed in
+      Gate, so the verified sync point is unchanged.
 
 ```
 
@@ -308,8 +335,10 @@ Gate commit should demonstrably implement the upstream commit's behavior, ideall
 
 ### Reviewing an upstream range
 
-`PaperMC/Velocity@dev/3.0.0` is the upstream reference. Compare its resolved head with the last
-reviewed head in the log to identify new work.
+PaperMC/Velocity's default branch is the upstream reference: `dev/4.0.0` since July 2026. `dev/3.0.0`
+is frozen at 843a47e2, so the log entries that compare against it saw no upstream work after that
+commit. Compare the default branch's resolved head with the last reviewed head in the log to identify
+new work.
 
 For new Minecraft Java versions and Velocity-derived Gate changes, follow
 `.agents/skills/velocity-sync/SKILL.md` and record the resolved comparison head, not only a moving
