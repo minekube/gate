@@ -111,6 +111,13 @@ type PacketWriter interface {
 	BufferPacket(packet proto.Packet) (err error)
 	// BufferPayload writes payload (containing packet id + data) to the connection's write buffer.
 	BufferPayload(payload []byte) (err error)
+	// WriteCoalesced writes payload (containing packet id + data) to the
+	// connection's write buffer and makes sure the buffer is flushed within a
+	// short window (coalescedFlushDelay) instead of right away. A burst of
+	// forwarded packets then leaves as one socket write instead of one write
+	// per packet. Any immediate write or flush also sends what is pending, so
+	// packet order is preserved.
+	WriteCoalesced(payload []byte) (err error)
 	// Flush flushes the buffered data to the connection.
 	Flush() error
 }
@@ -212,6 +219,10 @@ type minecraftConn struct {
 	knownDisconnect atomic.Bool // Silences disconnect (any error is known)
 
 	protocol proto.Protocol // Client's protocol version.
+
+	// coalescedFlushPending is set while a flush of WriteCoalesced payloads is
+	// scheduled, so a burst arms a single timer.
+	coalescedFlushPending atomic.Bool
 
 	mu              sync.RWMutex         // Protects following fields
 	state           *state.Registry      // Client state.
@@ -358,6 +369,34 @@ func (c *minecraftConn) Write(payload []byte) (err error) {
 		return err
 	}
 	return c.Flush()
+}
+
+// coalescedFlushDelay bounds how long a WriteCoalesced payload waits in the
+// write buffer. A backend sends a tick's packets as a burst of small writes;
+// flushing each one costs a syscall and a TCP segment (Go sets TCP_NODELAY),
+// which on a small shared-CPU proxy is most of its CPU time. One millisecond
+// collects a burst and stays far below a tick (50ms) and any network RTT.
+const coalescedFlushDelay = time.Millisecond
+
+func (c *minecraftConn) WriteCoalesced(payload []byte) (err error) {
+	if err = c.BufferPayload(payload); err != nil {
+		return err
+	}
+	if c.coalescedFlushPending.CompareAndSwap(false, true) {
+		time.AfterFunc(coalescedFlushDelay, c.flushCoalesced)
+	}
+	return nil
+}
+
+// flushCoalesced flushes the payloads WriteCoalesced buffered. The pending
+// flag is cleared before flushing, so a payload buffered concurrently is
+// either carried by this flush or arms the next one; nothing is stranded.
+func (c *minecraftConn) flushCoalesced() {
+	c.coalescedFlushPending.Store(false)
+	if Closed(c) {
+		return
+	}
+	_ = c.Flush()
 }
 
 func (c *minecraftConn) BufferPacket(packet proto.Packet) (err error) {

@@ -55,6 +55,35 @@ func TestBackendPlayRegisterForwardsToPlayer(t *testing.T) {
 	}
 }
 
+// TestBackendPlayForwardsUnknownPacketsCoalesced: forwarded backend packets
+// are the bulk of a proxy's writes, so they must use the coalesced write that
+// batches a tick's burst into one socket write, not a flush per packet.
+func TestBackendPlayForwardsUnknownPacketsCoalesced(t *testing.T) {
+	playerConn := &testMinecraftConn{}
+	player := &connectedPlayer{
+		MinecraftConn: playerConn,
+		log:           logr.Discard(),
+	}
+	handler := &backendPlaySessionHandler{
+		serverConn: &serverConnection{player: player, log: logr.Discard()},
+		log:        logr.Discard(),
+	}
+
+	payloads := [][]byte{{0x40, 0x01}, {0x41, 0x02}, {0x42, 0x03}}
+	for _, p := range payloads {
+		handler.HandlePacket(&proto.PacketContext{Payload: p})
+	}
+
+	if len(playerConn.coalescedPayloads) != len(payloads) {
+		t.Fatalf("forwarded %d packets coalesced, want %d", len(playerConn.coalescedPayloads), len(payloads))
+	}
+	for i, p := range payloads {
+		if string(playerConn.coalescedPayloads[i]) != string(p) {
+			t.Fatalf("coalesced payload %d = %x, want %x", i, playerConn.coalescedPayloads[i], p)
+		}
+	}
+}
+
 func TestSwitchToConfigStateClosesOpenBundle(t *testing.T) {
 	playerConn := &testMinecraftConn{}
 	player := &connectedPlayer{
@@ -87,6 +116,8 @@ type testMinecraftConn struct {
 	activeHandler  netmc.SessionHandler
 	writer         netmc.Writer
 	protocol       proto.Protocol // zero value falls back to 1.20.3
+	// coalescedPayloads records payloads written with WriteCoalesced.
+	coalescedPayloads [][]byte
 }
 
 func (t *testMinecraftConn) Context() context.Context {
@@ -137,8 +168,12 @@ func (t *testMinecraftConn) BufferPacket(packet proto.Packet) error {
 	return nil
 }
 func (t *testMinecraftConn) BufferPayload([]byte) error { return nil }
-func (t *testMinecraftConn) Flush() error               { return nil }
-func (t *testMinecraftConn) Reader() netmc.Reader       { return nil }
+func (t *testMinecraftConn) WriteCoalesced(payload []byte) error {
+	t.coalescedPayloads = append(t.coalescedPayloads, payload)
+	return nil
+}
+func (t *testMinecraftConn) Flush() error         { return nil }
+func (t *testMinecraftConn) Reader() netmc.Reader { return nil }
 func (t *testMinecraftConn) Writer() netmc.Writer {
 	if t.writer == nil {
 		t.writer = &testWriter{}
