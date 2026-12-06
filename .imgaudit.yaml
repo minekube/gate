@@ -1,0 +1,14 @@
+# imgaudit configuration for gate's container image references.
+#
+# `.examples` and `.web` are documentation and demo material, not the published
+# Gate image. Their Compose stacks intentionally track moving tags, so they are
+# excluded from the audit.
+exclude:
+  - .examples
+  - .web
+
+# distroless publishes no immutable tag for `base-debian12` (only the rolling
+# `latest`), so the Dockerfile intentionally uses the untagged form. Ignoring
+# this reference keeps the audit green without hiding other regressions.
+ignore-images:
+  - gcr.io/distroless/base-debian12
