@@ -47,13 +47,16 @@ func (r *Respawn) Encode(c *proto.PacketContext, wr io.Writer) (err error) {
 	if c.Protocol.LowerEqual(version.Minecraft_1_13_2) {
 		w.Byte(byte(r.Difficulty))
 	}
-	if c.Protocol.GreaterEqual(version.Minecraft_1_15) {
+	if c.Protocol.GreaterEqual(version.Minecraft_1_15) &&
+		c.Protocol.Lower(version.Minecraft_26_4) {
 		w.Int64(r.PartialHashedSeed)
 	}
 	w.Byte(byte(r.Gamemode))
 	if c.Protocol.GreaterEqual(version.Minecraft_1_16) {
 		w.Byte(byte(r.PreviousGamemode))
-		w.Bool(r.DimensionInfo.DebugType)
+		if c.Protocol.Lower(version.Minecraft_26_4) { // 1.16-26.3
+			w.Bool(r.DimensionInfo.DebugType)
+		}
 		w.Bool(r.DimensionInfo.Flat)
 		if c.Protocol.Lower(version.Minecraft_1_19_3) {
 			w.Bool(r.DataToKeep != 0)
@@ -103,13 +106,14 @@ func (r *Respawn) Decode(c *proto.PacketContext, rd io.Reader) (err error) {
 	if c.Protocol.LowerEqual(version.Minecraft_1_13_2) {
 		r.Difficulty = int16(util.PReadByteVal(rd))
 	}
-	if c.Protocol.GreaterEqual(version.Minecraft_1_15) {
+	if c.Protocol.GreaterEqual(version.Minecraft_1_15) &&
+		c.Protocol.Lower(version.Minecraft_26_4) {
 		pr.Int64(&r.PartialHashedSeed)
 	}
 	r.Gamemode = int16(util.PReadByteVal(rd))
 	if c.Protocol.GreaterEqual(version.Minecraft_1_16) {
 		r.PreviousGamemode = int16(util.PReadByteVal(rd))
-		debug := pr.Ok()
+		debug := c.Protocol.Lower(version.Minecraft_26_4) && pr.Ok()
 		flat := pr.Ok()
 		r.DimensionInfo = &DimensionInfo{
 			RegistryIdentifier: dimensionKey,

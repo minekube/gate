@@ -164,6 +164,9 @@ func init() {
 	Login.ServerBound.Register(&cookie.CookieResponse{},
 		m(0x04, version.Minecraft_1_20_5),
 	)
+	Login.ServerBound.Register(&p.OptionsApplied{},
+		m(0x05, version.Minecraft_26_4),
+	)
 
 	Login.ClientBound.Register(&p.Disconnect{},
 		m(0x00, version.Minecraft_1_7_2))
@@ -177,6 +180,8 @@ func init() {
 		m(0x04, version.Minecraft_1_13))
 	Login.ClientBound.Register(&cookie.CookieRequest{},
 		m(0x05, version.Minecraft_1_20_5))
+	Login.ClientBound.Register(&p.ApplyOptions{},
+		m(0x06, version.Minecraft_26_4))
 
 	Play.ServerBound.Fallback = false
 	Play.ClientBound.Fallback = false
@@ -347,6 +352,7 @@ func init() {
 		m(0x2B, version.Minecraft_1_21_9),
 		m(0x2C, version.Minecraft_26_1),
 		m(0x2D, version.Minecraft_26_3),
+		m(0x2E, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.JoinGame{},
 		m(0x01, version.Minecraft_1_7_2),
@@ -368,6 +374,7 @@ func init() {
 		m(0x30, version.Minecraft_1_21_9),
 		m(0x31, version.Minecraft_26_1),
 		m(0x32, version.Minecraft_26_3),
+		m(0x33, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.Respawn{},
 		m(0x07, version.Minecraft_1_7_2),
@@ -392,6 +399,7 @@ func init() {
 		m(0x50, version.Minecraft_1_21_9),
 		m(0x52, version.Minecraft_26_1),
 		m(0x54, version.Minecraft_26_3),
+		m(0x55, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.Disconnect{},
 		m(0x40, version.Minecraft_1_7_2),
@@ -410,6 +418,7 @@ func init() {
 		m(0x1D, version.Minecraft_1_20_5),
 		m(0x1C, version.Minecraft_1_21_5),
 		m(0x20, version.Minecraft_1_21_9),
+		m(0x21, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&bossbar.BossBar{},
 		m(0x0C, version.Minecraft_1_9),
@@ -420,6 +429,7 @@ func init() {
 		m(0x0B, version.Minecraft_1_19_4),
 		m(0x0A, version.Minecraft_1_20_2),
 		m(0x09, version.Minecraft_1_21_5),
+		m(0x0A, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&chat.LegacyChat{},
 		m(0x02, version.Minecraft_1_7_2),
@@ -453,6 +463,7 @@ func init() {
 		m(0x78, version.Minecraft_1_21_9),
 		m(0x7A, version.Minecraft_26_1),
 		m(0x7D, version.Minecraft_26_3),
+		m(0x7E, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&legacytablist.PlayerListItem{},
 		m(0x38, version.Minecraft_1_7_2),
@@ -491,6 +502,7 @@ func init() {
 		m(0x6E, version.Minecraft_1_21_9),
 		m(0x70, version.Minecraft_26_1),
 		m(0x72, version.Minecraft_26_3),
+		m(0x73, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&title.Text{},
 		m(0x59, version.Minecraft_1_17),
@@ -506,6 +518,7 @@ func init() {
 		m(0x70, version.Minecraft_1_21_9),
 		m(0x72, version.Minecraft_26_1),
 		m(0x74, version.Minecraft_26_3),
+		m(0x75, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&title.Actionbar{},
 		m(0x41, version.Minecraft_1_17),
@@ -521,6 +534,7 @@ func init() {
 		m(0x55, version.Minecraft_1_21_9),
 		m(0x57, version.Minecraft_26_1),
 		m(0x59, version.Minecraft_26_3),
+		m(0x5A, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&title.Times{},
 		m(0x5A, version.Minecraft_1_17),
@@ -536,6 +550,7 @@ func init() {
 		m(0x71, version.Minecraft_1_21_9),
 		m(0x73, version.Minecraft_26_1),
 		m(0x75, version.Minecraft_26_3),
+		m(0x76, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&title.Clear{},
 		m(0x10, version.Minecraft_1_17),
@@ -544,6 +559,7 @@ func init() {
 		m(0x0E, version.Minecraft_1_19_4),
 		m(0x0F, version.Minecraft_1_20_2),
 		m(0x0E, version.Minecraft_1_21_5),
+		m(0x0F, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&plugin.Message{},
 		m(0x3F, version.Minecraft_1_7_2),
@@ -561,6 +577,7 @@ func init() {
 		m(0x18, version.Minecraft_1_20_2),
 		m(0x19, version.Minecraft_1_20_5),
 		m(0x18, version.Minecraft_1_21_5),
+		m(0x19, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.RemoveResourcePack{},
 		m(0x43, version.Minecraft_1_20_3),
@@ -570,6 +587,7 @@ func init() {
 		m(0x4E, version.Minecraft_1_21_9),
 		m(0x50, version.Minecraft_26_1),
 		m(0x51, version.Minecraft_26_3),
+		m(0x52, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.ResourcePackRequest{},
 		m(0x48, version.Minecraft_1_8),
@@ -594,6 +612,7 @@ func init() {
 		m(0x4F, version.Minecraft_1_21_9),
 		m(0x51, version.Minecraft_26_1),
 		m(0x52, version.Minecraft_26_3),
+		m(0x53, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.TabCompleteResponse{},
 		m(0x3A, version.Minecraft_1_7_2),
@@ -608,6 +627,7 @@ func init() {
 		m(0x0F, version.Minecraft_1_19_4),
 		m(0x10, version.Minecraft_1_20_2),
 		m(0x0F, version.Minecraft_1_21_5),
+		m(0x10, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.AvailableCommands{},
 		m(0x11, version.Minecraft_1_13),
@@ -620,6 +640,7 @@ func init() {
 		m(0x10, version.Minecraft_1_19_4),
 		m(0x11, version.Minecraft_1_20_2),
 		m(0x10, version.Minecraft_1_21_5),
+		m(0x11, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&playerinfo.Remove{},
 		m(0x35, version.Minecraft_1_19_3),
@@ -631,6 +652,7 @@ func init() {
 		m(0x43, version.Minecraft_1_21_9),
 		m(0x45, version.Minecraft_26_1),
 		m(0x46, version.Minecraft_26_3),
+		m(0x47, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&playerinfo.Upsert{},
 		m(0x36, version.Minecraft_1_19_3),
@@ -642,6 +664,7 @@ func init() {
 		m(0x44, version.Minecraft_1_21_9),
 		m(0x46, version.Minecraft_26_1),
 		m(0x47, version.Minecraft_26_3),
+		m(0x48, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&chat.SystemChat{},
 		m(0x5F, version.Minecraft_1_19),
@@ -656,6 +679,7 @@ func init() {
 		m(0x77, version.Minecraft_1_21_9),
 		m(0x79, version.Minecraft_26_1),
 		m(0x7C, version.Minecraft_26_3),
+		m(0x7D, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.PlayerChatCompletion{},
 		m(0x15, version.Minecraft_1_19_1),
@@ -664,6 +688,7 @@ func init() {
 		m(0x17, version.Minecraft_1_20_2),
 		m(0x18, version.Minecraft_1_20_5),
 		m(0x17, version.Minecraft_1_21_5),
+		m(0x18, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.ServerData{},
 		m(0x3F, version.Minecraft_1_19),
@@ -678,6 +703,7 @@ func init() {
 		m(0x54, version.Minecraft_1_21_9),
 		m(0x56, version.Minecraft_26_1),
 		m(0x58, version.Minecraft_26_3),
+		m(0x59, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&config.StartUpdate{},
 		m(0x65, version.Minecraft_1_20_2),
@@ -688,6 +714,7 @@ func init() {
 		m(0x74, version.Minecraft_1_21_9),
 		m(0x76, version.Minecraft_26_1),
 		m(0x78, version.Minecraft_26_3),
+		m(0x79, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.BundleDelimiter{},
 		m(0x00, version.Minecraft_1_19_4),
@@ -698,6 +725,7 @@ func init() {
 		m(0x7F, version.Minecraft_1_21_9),
 		m(0x81, version.Minecraft_26_1),
 		m(0x84, version.Minecraft_26_3),
+		m(0x85, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.CustomReportDetails{},
 		m(0x7A, version.Minecraft_1_21),
@@ -705,6 +733,7 @@ func init() {
 		m(0x86, version.Minecraft_1_21_9),
 		m(0x88, version.Minecraft_26_1),
 		m(0x8B, version.Minecraft_26_3),
+		m(0x8C, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.ServerLinks{},
 		m(0x7B, version.Minecraft_1_21),
@@ -712,6 +741,7 @@ func init() {
 		m(0x87, version.Minecraft_1_21_9),
 		m(0x89, version.Minecraft_26_1),
 		m(0x8C, version.Minecraft_26_3),
+		m(0x8D, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.SoundEntityPacket{},
 		m(0x5D, version.Minecraft_1_19_3),
@@ -724,6 +754,7 @@ func init() {
 		m(0x72, version.Minecraft_1_21_9),
 		m(0x74, version.Minecraft_26_1),
 		m(0x76, version.Minecraft_26_3),
+		m(0x77, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&p.StopSoundPacket{},
 		m(0x5F, version.Minecraft_1_19_3),
@@ -736,10 +767,12 @@ func init() {
 		m(0x75, version.Minecraft_1_21_9),
 		m(0x77, version.Minecraft_26_1),
 		m(0x79, version.Minecraft_26_3),
+		m(0x7A, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&cookie.CookieRequest{},
 		m(0x16, version.Minecraft_1_20_5),
 		m(0x15, version.Minecraft_1_21_5),
+		m(0x16, version.Minecraft_26_4),
 	)
 	Play.ClientBound.Register(&cookie.CookieStore{},
 		m(0x6B, version.Minecraft_1_20_5),
@@ -748,5 +781,6 @@ func init() {
 		m(0x76, version.Minecraft_1_21_9),
 		m(0x78, version.Minecraft_26_1),
 		m(0x7A, version.Minecraft_26_3),
+		m(0x7B, version.Minecraft_26_4),
 	)
 }

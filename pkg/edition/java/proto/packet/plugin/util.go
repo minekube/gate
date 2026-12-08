@@ -13,6 +13,9 @@ import (
 const (
 	BrandChannelLegacy      string = "MC|Brand"
 	BrandChannel            string = "minecraft:brand"
+	// ModListChannel is where a 26.4+ client announces its mod list once per
+	// session, right after the brand.
+	ModListChannel string = "minecraft:mod_list"
 	RegisterChannelLegacy   string = "REGISTER"
 	RegisterChannel         string = "minecraft:register"
 	UnregisterChannelLegacy string = "UNREGISTER"
@@ -27,6 +30,13 @@ func McBrand(p *Message) bool {
 	return p != nil &&
 		(strings.EqualFold(p.Channel, BrandChannelLegacy) ||
 			strings.EqualFold(p.Channel, BrandChannel))
+}
+
+// IsModList determines whether this plugin message is the client's mod list
+// (Minecraft 26.4+). The client sends it once per session; a proxy has to keep
+// and replay it to every backend it connects to.
+func IsModList(p *Message) bool {
+	return p != nil && strings.EqualFold(p.Channel, ModListChannel)
 }
 
 // IsRegister determines whether this plugin

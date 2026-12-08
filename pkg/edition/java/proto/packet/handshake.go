@@ -2,11 +2,12 @@ package packet
 
 import (
 	"fmt"
-	"go.minekube.com/gate/pkg/edition/java/proto/state/states"
 	"io"
 	"math"
 
+	"go.minekube.com/gate/pkg/edition/java/proto/state/states"
 	"go.minekube.com/gate/pkg/edition/java/proto/util"
+	"go.minekube.com/gate/pkg/edition/java/proto/version"
 	"go.minekube.com/gate/pkg/gate/proto"
 )
 
@@ -71,7 +72,13 @@ func (h *Handshake) Decode(_ *proto.PacketContext, rd io.Reader) (err error) {
 	if err != nil {
 		return err
 	}
-	h.ServerAddress, err = util.ReadString(rd)
+	// 26.4 clients append query properties to the host, so vanilla raised the
+	// limit from 255 to 1024 characters.
+	maxHostLen := util.DefaultMaxStringSize
+	if proto.Protocol(h.ProtocolVersion) >= version.Minecraft_26_4.Protocol {
+		maxHostLen = 1024
+	}
+	h.ServerAddress, err = util.ReadStringMax(rd, maxHostLen)
 	if err != nil {
 		return err
 	}

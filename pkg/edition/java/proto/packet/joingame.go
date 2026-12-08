@@ -201,10 +201,14 @@ func (j *JoinGame) encode1202Up(c *proto.PacketContext, wr io.Writer) error {
 		return errors.New("dimension info level name must not be nil")
 	}
 	w.String(*j.DimensionInfo.LevelName)
-	w.Int64(j.PartialHashedSeed)
+	if c.Protocol.Lower(version.Minecraft_26_4) {
+		w.Int64(j.PartialHashedSeed)
+	}
 	w.Byte(byte(j.Gamemode))
 	w.Byte(byte(j.PreviousGamemode))
-	w.Bool(j.DimensionInfo.DebugType)
+	if c.Protocol.Lower(version.Minecraft_26_4) { // 1.16-26.3
+		w.Bool(j.DimensionInfo.DebugType)
+	}
 	w.Bool(j.DimensionInfo.Flat)
 	if j.LastDeathPosition != nil {
 		w.Bool(true)
@@ -375,12 +379,15 @@ func (j *JoinGame) decode1202Up(c *proto.PacketContext, rd io.Reader) error {
 		r.String(&dimensionKey)
 	}
 	levelName := util.PReadStringVal(rd)
-	r.Int64(&j.PartialHashedSeed)
+	if c.Protocol.Lower(version.Minecraft_26_4) {
+		r.Int64(&j.PartialHashedSeed)
+	}
 
 	j.Gamemode = int16(util.PReadByteVal(rd))
 	j.PreviousGamemode = int16(util.PReadByteVal(rd))
 
-	isDebug := r.Ok()
+	// 26.4 dropped the debug flag from the dimension info.
+	isDebug := c.Protocol.Lower(version.Minecraft_26_4) && r.Ok()
 	isFlat := r.Ok()
 	j.DimensionInfo = &DimensionInfo{
 		RegistryIdentifier: dimensionKey,

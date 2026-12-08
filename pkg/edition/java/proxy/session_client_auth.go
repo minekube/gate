@@ -32,6 +32,11 @@ type authSessionHandler struct {
 
 	loginState *atomic.Pointer[authLoginState] // 1.20.2+
 
+	// pendingCompressionThreshold is the threshold announced to a 26.4+ client.
+	// Since 26.4 SetCompression only announces it; compression is switched on
+	// when the client acknowledges the LoginSuccess that carries the option.
+	pendingCompressionThreshold int
+
 	connectedPlayer *connectedPlayer
 }
 
@@ -59,13 +64,14 @@ func newAuthSessionHandler(
 	var defaultState atomic.Pointer[authLoginState]
 	defaultState.Store(&startAuthLoginState)
 	return &authSessionHandler{
-		loginState:         &defaultState,
-		sessionHandlerDeps: sessionHandlerDeps,
-		log:                logr.FromContextOrDiscard(inbound.Context()).WithName("authSession"),
-		inbound:            inbound,
-		profile:            profile,
-		onlineMode:         onlineMode,
-		serverIDHash:       serverIDHash,
+		loginState:                  &defaultState,
+		pendingCompressionThreshold: -1,
+		sessionHandlerDeps:          sessionHandlerDeps,
+		log:                         logr.FromContextOrDiscard(inbound.Context()).WithName("authSession"),
+		inbound:                     inbound,
+		profile:                     profile,
+		onlineMode:                  onlineMode,
+		serverIDHash:                serverIDHash,
 	}
 }
 
@@ -141,7 +147,11 @@ func (a *authSessionHandler) startLoginCompletion(player *connectedPlayer) {
 			_ = player.Close()
 			return
 		}
-		if err = player.SetCompressionThreshold(threshold); err != nil {
+		if player.Protocol().GreaterEqual(version.Minecraft_26_4) {
+			// 26.4 only announces the threshold here; LoginSuccess says whether to
+			// switch it on, and the switch happens around LoginAcknowledged.
+			a.pendingCompressionThreshold = threshold
+		} else if err = player.SetCompressionThreshold(threshold); err != nil {
 			a.log.Error(err, "Error setting compression threshold")
 			_ = a.inbound.disconnect(internalServerConnectionError)
 			return
@@ -207,6 +217,9 @@ func (a *authSessionHandler) completeLoginProtocolPhaseAndInitialize(player *con
 	}
 	if a.inbound.Protocol().GreaterEqual(version.Minecraft_26_2) {
 		loginSuccess.SessionID = a.proxy.sessionID()
+	}
+	if a.pendingCompressionThreshold >= 0 {
+		loginSuccess.Options = packet.ConnectionOptionsCompression
 	}
 
 	// For Modern Forge clients on pre-1.20.2, delay sending LoginSuccess so the
@@ -311,6 +324,16 @@ func (a *authSessionHandler) handleLoginAcknowledged() bool {
 		})
 	} else {
 		a.loginState.Store(&acknowledgedAuthLoginState)
+		if a.pendingCompressionThreshold >= 0 {
+			// LoginAcknowledged was the last uncompressed packet in both directions;
+			// the client switches compression on for everything after it.
+			if err := a.connectedPlayer.MinecraftConn.SetCompressionThreshold(a.pendingCompressionThreshold); err != nil {
+				a.log.Error(err, "Error setting compression threshold")
+				_ = a.inbound.disconnect(internalServerConnectionError)
+				return false
+			}
+			a.pendingCompressionThreshold = -1
+		}
 		a.connectedPlayer.MinecraftConn.SetActiveSessionHandler(state.Config,
 			newClientConfigSessionHandler(a.connectedPlayer))
 

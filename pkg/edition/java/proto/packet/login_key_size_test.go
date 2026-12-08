@@ -26,7 +26,10 @@ func TestEncryptionPacketsCarryLargerLoginKeys(t *testing.T) {
 		version.Minecraft_1_12_2, // legacy short-prefixed byte arrays
 		version.Minecraft_1_19_1, // verify token without salt
 		version.Minecraft_1_20,   // modern login
-		version.MaximumVersion,
+		// 26.4 is not listed on purpose: it replaced the RSA shared secret and
+		// verify token with an X25519 key exchange (see session_key_exchange_test.go
+		// and TestEncryptionPackets26_4).
+		version.Minecraft_26_3,
 	}
 
 	for _, bits := range []int{1024, 2048, 4096} {
