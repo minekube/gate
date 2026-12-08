@@ -358,3 +358,28 @@ non-portable and can be filtered out on sight; only wire-format and protocol cha
 - `AGENTS.md` — Gate's project agent memory, which points here.
 - `upstream_sync_test.go` at the repo root — the guard over this file. It checks shape, not truth; read its header
   comment for exactly what it does and does not prove.
+
+  - date: 2026-12-08
+    kind: sync
+    upstream_commit: b825fe6e304751fb03d8fd67a7f22370779cb2a1
+    gate_commit: 9c0ba69572aa5afa9603809b345afe46767d7cd7
+    gate_pr: 1408
+    summary: >-
+      Ported PaperMC/Velocity PR #1913 (Minecraft 26.4, protocol 778) from the resolved
+      dev/4.0.0 head b825fe6e (merged 2026-12-07, 25 commits / 35 files). Wire-visible
+      behavior ported into Gate: the X25519 + HKDF-SHA256 login key exchange with
+      per-direction session keys and a base32hex hasJoined server id, encryption enabled
+      only after hasJoined via ApplyOptions/OptionsApplied, threshold-only SetCompression
+      with activation at LoginAcknowledged and the new LoginSuccess options byte (client and
+      backend connections), JoinGame/Respawn dropping partialHashedSeed and isDebug, Transfer
+      carrying Map<String,String> properties, the 1024-byte handshake host limit, the
+      clientbound play renumbering from the inserted AddEntityMotion at 0x02, the renumbered
+      brigadier argument-type registry (with the string split and minecraft:pattern), and the
+      once-per-session minecraft:mod_list replay. Deliberately not ported: the Java
+      SessionKeyExchange/KeyExchange class hierarchy (Gate implements the flow directly over
+      Go crypto/ecdh and crypto/hkdf), Adventure API churn, and the JUnit fixture scaffolding
+      (the same cases are covered as Go table tests). Two unregistered-passthrough decisions
+      match upstream: clientbound play AddEntityMotion and configuration Commands are never
+      decoded by Gate, so forwarding them as unknown packets is byte-exact. The verified sync
+      point above is left unchanged: advancing it needs the merge commit, which did not exist
+      when this entry was written.
