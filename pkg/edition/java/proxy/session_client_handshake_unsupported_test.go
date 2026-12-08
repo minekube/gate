@@ -36,7 +36,7 @@ func TestUnsupportedProtocolIsRefusedWithDecodableDisconnect(t *testing.T) {
 		name     string
 		protocol int
 	}{
-		{"one above the table (778)", 778},
+		{"one above the table (779)", 779},
 		{"far above the table (900)", 900},
 	}
 

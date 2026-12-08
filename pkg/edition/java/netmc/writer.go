@@ -90,6 +90,17 @@ func (w *writer) SetCompressionThreshold(threshold int) error {
 	return w.Encoder.SetCompression(threshold, w.compressionLevel)
 }
 
+// EnableDirectionalEncryption enables encryption with an explicit key and IV
+// (26.4+ sessions).
+func (w *writer) EnableDirectionalEncryption(key, iv []byte) error {
+	encryptWriter, err := codec.NewEncryptWriterIV(w.writeBuf, key, iv)
+	if err != nil {
+		return err
+	}
+	w.Encoder.SetWriter(encryptWriter)
+	return nil
+}
+
 func (w *writer) EnableEncryption(secret []byte) error {
 	encryptWriter, err := codec.NewEncryptWriter(w.writeBuf, secret)
 	if err != nil {

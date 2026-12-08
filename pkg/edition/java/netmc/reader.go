@@ -191,6 +191,17 @@ func (r *reader) deadlineAttrs() []any {
 	return attrs
 }
 
+// EnableDirectionalEncryption enables decryption with an explicit key and IV
+// (26.4+ sessions).
+func (r *reader) EnableDirectionalEncryption(key, iv []byte) error {
+	decryptReader, err := codec.NewDecryptReaderIV(r.readBuf, key, iv)
+	if err != nil {
+		return err
+	}
+	r.Decoder.SetReader(decryptReader)
+	return nil
+}
+
 func (r *reader) EnableEncryption(secret []byte) error {
 	decryptReader, err := codec.NewDecryptReader(r.readBuf, secret)
 	if err != nil {

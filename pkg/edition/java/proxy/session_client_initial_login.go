@@ -3,8 +3,12 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
+	"crypto/subtle"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -41,6 +45,14 @@ type initialLoginSessionHandler struct {
 	currentState loginState
 	login        *packet.ServerLogin
 	verify       []byte
+
+	// 26.4+ X25519 key exchange. The keys are kept until the client confirms
+	// ApplyOptions with OptionsApplied, because encryption only starts after
+	// the session server has confirmed the login.
+	keyExchangePair    *ecdh.PrivateKey
+	keyExchangeSalt    int64
+	sessionKeys        *crypto.SessionKeys
+	pendingAuthHandler netmc.SessionHandler
 }
 
 type loginState string
@@ -50,6 +62,8 @@ const (
 	loginPacketReceivedLoginState        loginState = "loginPacketReceived"
 	encryptionRequestSentLoginState      loginState = "encryptionRequestSent"
 	encryptionResponseReceivedLoginState loginState = "encryptionResponseReceived"
+	applyOptionsSentLoginState           loginState = "applyOptionsSent" // 26.4+
+	optionsAppliedLoginState             loginState = "optionsApplied"   // 26.4+
 )
 
 func newInitialLoginSessionHandler(
@@ -84,6 +98,8 @@ func (l *initialLoginSessionHandler) HandlePacket(p *proto.PacketContext) {
 		_ = l.inbound.handleLoginPluginResponse(t)
 	case *packet.EncryptionResponse:
 		l.handleEncryptionResponse(t)
+	case *packet.OptionsApplied:
+		l.handleOptionsApplied()
 	default:
 		// got unexpected packet, simply close
 		_ = l.conn.Close()
@@ -183,11 +199,14 @@ func (l *initialLoginSessionHandler) handleServerLogin(login *packet.ServerLogin
 			}
 
 			// Online mode login, send encryption request
-			request := l.generateEncryptionRequest()
+			request, err := l.generateEncryptionRequest()
+			if err != nil {
+				_ = netmc.CloseWith(l.conn, packet.NewDisconnect(internalServerConnectionError, l.conn.Protocol(), l.conn.State().State))
+				return err
+			}
 			l.verify = make([]byte, len(request.VerifyToken))
 			copy(l.verify, request.VerifyToken)
-			err := l.conn.WritePacket(request)
-			if err != nil {
+			if err = l.conn.WritePacket(request); err != nil {
 				return err
 			}
 			l.currentState = encryptionRequestSentLoginState
@@ -291,13 +310,109 @@ func (l *initialLoginSessionHandler) newAuthSessionHandler(
 	)
 }
 
-func (l *initialLoginSessionHandler) generateEncryptionRequest() *packet.EncryptionRequest {
+// keyExchangeServerID is the server id the 26.4 key exchange names side A of the
+// derivation (vanilla uses "server"). It is also the id the client sends to
+// Mojang, so it must stay stable for both sides of the exchange.
+const keyExchangeServerID = "server"
+
+func (l *initialLoginSessionHandler) generateEncryptionRequest() (*packet.EncryptionRequest, error) {
+	if l.conn.Protocol().GreaterEqual(version.Minecraft_26_4) {
+		// 26.4 replaces the RSA login encryption with an X25519 key exchange: the
+		// request carries the server's public key and a salt, and no verify token.
+		keyPair, err := crypto.GenerateSessionKeyPair(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		publicKey, err := crypto.EncodeSessionPublicKey(keyPair.PublicKey())
+		if err != nil {
+			return nil, err
+		}
+		salt, err := randomSessionSalt()
+		if err != nil {
+			return nil, err
+		}
+		l.keyExchangePair = keyPair
+		l.keyExchangeSalt = salt
+		return &packet.EncryptionRequest{
+			ServerID:  keyExchangeServerID,
+			PublicKey: publicKey,
+			Salt:      salt,
+		}, nil
+	}
 	verify := make([]byte, 4)
 	_, _ = rand.Read(verify)
 	return &packet.EncryptionRequest{
 		PublicKey:   l.auth().PublicKey(),
 		VerifyToken: verify,
+	}, nil
+}
+
+// randomSessionSalt returns a fresh key exchange salt.
+func randomSessionSalt() (int64, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return 0, err
 	}
+	return int64(binary.BigEndian.Uint64(b[:])), nil
+}
+
+// handleKeyExchange derives the 26.4 session keys from the client's key exchange
+// response and verifies the client's signature over the exchange.
+func (l *initialLoginSessionHandler) handleKeyExchange(
+	resp *packet.EncryptionResponse,
+) (string, *crypto.SessionKeys, error) {
+	keyPair := l.keyExchangePair
+	if keyPair == nil {
+		return "", nil, errors.New("no x25519 key pair was generated")
+	}
+	l.keyExchangePair = nil // single use
+	clientKey, err := crypto.ParseSessionPublicKey(resp.PublicKey)
+	if err != nil {
+		return "", nil, fmt.Errorf("invalid client session public key: %w", err)
+	}
+	keys, err := crypto.DeriveSessionKeysServerSide(keyPair, keyExchangeServerID, clientKey,
+		l.login.Username, int(l.conn.Protocol()), l.keyExchangeSalt, true)
+	if err != nil {
+		return "", nil, err
+	}
+	if subtle.ConstantTimeCompare(keys.IntegrityDigest, resp.Signature) != 1 {
+		return "", nil, errors.New("invalid key exchange signature")
+	}
+	return keys.ServerID, keys, nil
+}
+
+// handleOptionsApplied finishes the 26.4 login: OptionsApplied was the client's
+// last plaintext packet, so encryption can be switched on now and the session
+// handed over to the auth session.
+func (l *initialLoginSessionHandler) handleOptionsApplied() {
+	if !l.assertState(applyOptionsSentLoginState) {
+		return
+	}
+	keys := l.sessionKeys
+	authHandler := l.pendingAuthHandler
+	if keys == nil || authHandler == nil {
+		_ = l.conn.Close()
+		return
+	}
+	l.currentState = optionsAppliedLoginState
+	l.sessionKeys = nil
+	l.pendingAuthHandler = nil
+
+	encrypter, ok := netmc.Assert[netmc.SessionEncrypter](l.conn)
+	if !ok {
+		l.log.Info("connection does not support per-direction encryption")
+		_ = l.conn.Close()
+		return
+	}
+	if err := encrypter.EnableDirectionalEncryption(
+		keys.ServerToClientKey, keys.ServerToClientIV,
+		keys.ClientToServerKey, keys.ClientToServerIV,
+	); err != nil {
+		l.log.Error(err, "error enabling encryption for connecting player")
+		_ = netmc.CloseWith(l.conn, packet.NewDisconnect(internalServerConnectionError, l.conn.Protocol(), l.conn.State().State))
+		return
+	}
+	l.conn.SetActiveSessionHandler(state.Login, authHandler)
 }
 
 var unableAuthWithMojang = &component.Text{
@@ -316,54 +431,78 @@ func (l *initialLoginSessionHandler) handleEncryptionResponse(resp *packet.Encry
 		_ = l.conn.Close()
 		return
 	}
-	if len(l.verify) == 0 {
+	if l.conn.Protocol().Lower(version.Minecraft_26_4) && len(l.verify) == 0 {
 		l.log.V(1).Info("no EncryptionRequest packet sent yet, disconnecting")
 		_ = l.conn.Close()
 		return
 	}
 
-	if playerKey := l.inbound.IdentifiedKey(); playerKey != nil {
-		if resp.Salt == nil {
-			l.log.V(1).Info("encryption response did not contain salt")
-			_ = l.conn.Close()
-			return
-		}
-		salt := new(bytes.Buffer)
-		_ = util.WriteInt64(salt, *resp.Salt)
-		valid := playerKey.VerifyDataSignature(resp.VerifyToken, l.verify, salt.Bytes())
-		if !valid {
-			l.log.Info("invalid client public signature")
+	var (
+		serverID    string
+		sessionKeys *crypto.SessionKeys
+	)
+	if l.conn.Protocol().GreaterEqual(version.Minecraft_26_4) {
+		// 26.4+: X25519 key exchange. Encryption stays off until the client has
+		// confirmed ApplyOptions, and the auth-failure disconnects below are sent
+		// in plain text.
+		var err error
+		serverID, sessionKeys, err = l.handleKeyExchange(resp)
+		if err != nil {
+			l.log.Info("invalid key exchange response", "error", err.Error())
 			_ = l.conn.Close()
 			return
 		}
 	} else {
-		valid, err := l.auth().Verify(resp.VerifyToken, l.verify)
+		if playerKey := l.inbound.IdentifiedKey(); playerKey != nil {
+			if resp.Salt == nil {
+				l.log.V(1).Info("encryption response did not contain salt")
+				_ = l.conn.Close()
+				return
+			}
+			salt := new(bytes.Buffer)
+			_ = util.WriteInt64(salt, *resp.Salt)
+			valid := playerKey.VerifyDataSignature(resp.VerifyToken, l.verify, salt.Bytes())
+			if !valid {
+				l.log.Info("invalid client public signature")
+				_ = l.conn.Close()
+				return
+			}
+		} else {
+			valid, err := l.auth().Verify(resp.VerifyToken, l.verify)
+			if err != nil {
+				// Simply close the connection without much overhead.
+				_ = l.conn.Close()
+				return
+			}
+			if !valid {
+				l.log.Info("invalid verification token")
+				_ = l.conn.Close()
+				return
+			}
+		}
+
+		authn := l.auth()
+		decryptedSharedSecret, err := authn.DecryptSharedSecret(resp.SharedSecret)
 		if err != nil {
-			// Simply close the connection without much overhead.
+			// Simple close the connection without much overhead.
 			_ = l.conn.Close()
 			return
 		}
-		if !valid {
-			l.log.Info("invalid verification token")
-			_ = l.conn.Close()
+
+		// Enable encryption.
+		// Once the client sends EncryptionResponse, encryption is enabled.
+		if err = l.conn.EnableEncryption(decryptedSharedSecret); err != nil {
+			l.log.Error(err, "error enabling encryption for connecting player")
+			_ = netmc.CloseWith(l.conn, packet.NewDisconnect(internalServerConnectionError, l.conn.Protocol(), l.conn.State().State))
 			return
 		}
-	}
 
-	authn := l.auth()
-	decryptedSharedSecret, err := authn.DecryptSharedSecret(resp.SharedSecret)
-	if err != nil {
-		// Simple close the connection without much overhead.
-		_ = l.conn.Close()
-		return
-	}
-
-	// Enable encryption.
-	// Once the client sends EncryptionResponse, encryption is enabled.
-	if err = l.conn.EnableEncryption(decryptedSharedSecret); err != nil {
-		l.log.Error(err, "error enabling encryption for connecting player")
-		_ = netmc.CloseWith(l.conn, packet.NewDisconnect(internalServerConnectionError, l.conn.Protocol(), l.conn.State().State))
-		return
+		serverID, err = authn.GenerateServerID(decryptedSharedSecret)
+		if err != nil {
+			// Simple close the connection without much overhead.
+			_ = l.inbound.disconnect(unableAuthWithMojang)
+			return
+		}
 	}
 
 	var optionalUserIP string
@@ -371,18 +510,11 @@ func (l *initialLoginSessionHandler) handleEncryptionResponse(resp *packet.Encry
 		optionalUserIP = netutil.Host(l.conn.RemoteAddr())
 	}
 
-	serverID, err := authn.GenerateServerID(decryptedSharedSecret)
-	if err != nil {
-		// Simple close the connection without much overhead.
-		_ = l.inbound.disconnect(unableAuthWithMojang)
-		return
-	}
-
 	log := l.log.WithName("authn")
 	ctx, cancel := context.WithTimeout(logr.NewContext(l.conn.Context(), log), 30*time.Second)
 	defer cancel()
 
-	authResp, err := authn.AuthenticateJoin(ctx, serverID, l.login.Username, optionalUserIP)
+	authResp, err := l.auth().AuthenticateJoin(ctx, serverID, l.login.Username, optionalUserIP)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			// The player disconnected before receiving authentication response.
@@ -410,6 +542,19 @@ func (l *initialLoginSessionHandler) handleEncryptionResponse(resp *packet.Encry
 
 	// All went well, initialize the session.
 	sh := l.newAuthSessionHandler(l.inbound, gameProfile, true, serverID)
+	if sessionKeys != nil {
+		// 26.4+: the client must switch encryption on before the session continues,
+		// so keep the keys and hand over once it answers with OptionsApplied.
+		l.sessionKeys = sessionKeys
+		l.pendingAuthHandler = sh
+		l.currentState = applyOptionsSentLoginState
+		if err := l.conn.WritePacket(&packet.ApplyOptions{
+			Options: packet.ConnectionOptionsEncryption,
+		}); err != nil {
+			_ = l.conn.Close()
+		}
+		return
+	}
 	l.conn.SetActiveSessionHandler(state.Login, sh)
 }
 

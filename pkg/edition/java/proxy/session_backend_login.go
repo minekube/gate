@@ -33,6 +33,11 @@ type backendLoginSessionHandler struct {
 	log           logr.Logger
 
 	informationForwarded atomic.Bool
+
+	// pendingCompressionThreshold is the threshold the 26.4+ backend announced in
+	// SetCompression. Since 26.4 that packet only announces it; the backend's
+	// LoginSuccess or ApplyOptions says when to switch compression on.
+	pendingCompressionThreshold int
 }
 
 var _ netmc.SessionHandler = (*backendLoginSessionHandler)(nil)
@@ -43,10 +48,11 @@ func newBackendLoginSessionHandler(
 	sessionHandlerDeps *sessionHandlerDeps,
 ) netmc.SessionHandler {
 	return &backendLoginSessionHandler{
-		serverConn:         serverConn,
-		requestCtx:         requestCtx,
-		log:                serverConn.log.WithName("backendLoginSession"),
-		sessionHandlerDeps: sessionHandlerDeps,
+		pendingCompressionThreshold: -1,
+		serverConn:                  serverConn,
+		requestCtx:                  requestCtx,
+		log:                         serverConn.log.WithName("backendLoginSession"),
+		sessionHandlerDeps:          sessionHandlerDeps,
 	}
 }
 
@@ -90,8 +96,10 @@ func (b *backendLoginSessionHandler) HandlePacket(pc *proto.PacketContext) {
 		b.handleEncryptionRequest()
 	case *packet.SetCompression:
 		b.handleSetCompression(p)
+	case *packet.ApplyOptions:
+		b.handleApplyOptions(p)
 	case *packet.ServerLoginSuccess:
-		b.handleServerLoginSuccess()
+		b.handleServerLoginSuccess(p)
 	case *cookie.CookieStore:
 		b.log.Info("can only store cookie in CONFIGURATION or PLAY protocol")
 	default:
@@ -216,13 +224,52 @@ func (b *backendLoginSessionHandler) handleDisconnect(p *packet.Disconnect) {
 	b.serverConn.disconnect()
 }
 
-func (b *backendLoginSessionHandler) handleSetCompression(packet *packet.SetCompression) {
+func (b *backendLoginSessionHandler) handleSetCompression(setCompression *packet.SetCompression) {
 	conn, ok := b.serverConn.ensureConnected()
-	if ok {
-		if err := conn.SetCompressionThreshold(packet.Threshold); err != nil {
-			b.requestCtx.result(nil, err)
-			b.serverConn.disconnect()
-		}
+	if !ok {
+		return
+	}
+	if conn.Protocol().GreaterEqual(version.Minecraft_26_4) {
+		// 26.4 only announces the threshold here; LoginSuccess or ApplyOptions says
+		// whether and when to switch compression on.
+		b.pendingCompressionThreshold = setCompression.Threshold
+		return
+	}
+	if err := conn.SetCompressionThreshold(setCompression.Threshold); err != nil {
+		b.requestCtx.result(nil, err)
+		b.serverConn.disconnect()
+	}
+}
+
+// handleApplyOptions answers a 26.4+ backend that asks for connection options,
+// which vanilla only does for encryption (an online-mode backend, which Gate
+// cannot proxy) and compression.
+func (b *backendLoginSessionHandler) handleApplyOptions(applyOptions *packet.ApplyOptions) {
+	if packet.IsEncryptionOption(applyOptions.Options) {
+		b.requestCtx.result(nil, ErrServerOnlineMode)
+		b.serverConn.disconnect()
+		return
+	}
+	conn, ok := b.serverConn.ensureConnected()
+	if !ok {
+		return
+	}
+	if err := conn.WritePacket(&packet.OptionsApplied{}); err != nil {
+		b.requestCtx.result(nil, err)
+		b.serverConn.disconnect()
+		return
+	}
+	if !packet.IsCompressionOption(applyOptions.Options) {
+		return
+	}
+	if b.pendingCompressionThreshold < 0 {
+		b.requestCtx.result(nil, errors.New("backend asked for compression without announcing a threshold"))
+		b.serverConn.disconnect()
+		return
+	}
+	if err := conn.SetCompressionThreshold(b.pendingCompressionThreshold); err != nil {
+		b.requestCtx.result(nil, err)
+		b.serverConn.disconnect()
 	}
 }
 
@@ -230,7 +277,8 @@ var velocityIpForwardingFailure = &component.Text{
 	Content: "Your server did not send a forwarding request to the proxy. Is velocity forwarding set up correctly?",
 }
 
-func (b *backendLoginSessionHandler) handleServerLoginSuccess() {
+func (b *backendLoginSessionHandler) handleServerLoginSuccess(success *packet.ServerLoginSuccess) {
+	successOptions := success.Options
 	if b.config().Forwarding.Mode == config.VelocityForwardingMode && !b.informationForwarded.Load() {
 		b.requestCtx.result(disconnectResult(velocityIpForwardingFailure, b.serverConn.server, true), nil)
 		b.serverConn.disconnect()
@@ -299,6 +347,19 @@ func (b *backendLoginSessionHandler) handleServerLoginSuccess() {
 		if err != nil {
 			fail(err)
 			return
+		}
+		if serverMc.Protocol().GreaterEqual(version.Minecraft_26_4) &&
+			packet.IsCompressionOption(successOptions) {
+			if b.pendingCompressionThreshold < 0 {
+				fail(errors.New("backend asked for compression in LoginSuccess without announcing a threshold"))
+				return
+			}
+			// LoginAcknowledged above was the last uncompressed packet; the backend
+			// only answers once it has it, so both directions switch over here.
+			if err := serverMc.SetCompressionThreshold(b.pendingCompressionThreshold); err != nil {
+				fail(err)
+				return
+			}
 		}
 		serverMc.SetActiveSessionHandler(state.Config, sh)
 		player := b.serverConn.player

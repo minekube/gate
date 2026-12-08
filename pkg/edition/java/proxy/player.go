@@ -174,6 +174,9 @@ type connectedPlayer struct {
 	forgeLoginCache      []forgeLoginExchange    // cached FML exchanges from initial connection
 
 	clientBrand string // may be empty
+	// clientModList is the raw minecraft:mod_list payload the client sent after
+	// login (26.4+). The client sends it once, so it is replayed to every backend.
+	clientModList []byte
 
 	serversToTry []string // names of servers to try if we got disconnected from previous
 	tryIndex     int
@@ -804,6 +807,21 @@ func (p *connectedPlayer) ClientBrand() string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.clientBrand
+}
+
+// ClientModList returns the raw minecraft:mod_list payload the client sent
+// after login (26.4+), or nil if the client did not send one.
+func (p *connectedPlayer) ClientModList() []byte {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.clientModList
+}
+
+// setClientModList keeps the raw minecraft:mod_list payload of the client.
+func (p *connectedPlayer) setClientModList(modList []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.clientModList = modList
 }
 
 // setClientBrand sets the client brand of the player.

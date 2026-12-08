@@ -132,7 +132,19 @@ type EncryptionResponse struct {
 	SharedSecret []byte
 	VerifyToken  []byte
 	Salt         *int64 // 1.19+
+	// PublicKey and Signature replace the RSA shared secret and verify token in
+	// 26.4: the client's X.509 encoded X25519 public key and its 32 byte HMAC
+	// over the key exchange (see crypto.SessionKeys.IntegrityDigest).
+	PublicKey []byte // 26.4+
+	Signature []byte // 26.4+
 }
+
+// sessionSignatureLen is the fixed length of the 26.4 key exchange HMAC.
+const sessionSignatureLen = 32
+
+// maxSessionPublicKeyBytes bounds the X.509 encoded X25519 public key a client
+// may send (the encoding is 44 bytes; 384 is vanilla's own read bound).
+const maxSessionPublicKeyBytes = 384
 
 // maxLoginEncryptionBytes bounds the byte arrays of the login handshake
 // encryption packets. The server's DER encoded public key and the RSA
@@ -145,6 +157,13 @@ type EncryptionResponse struct {
 const maxLoginEncryptionBytes = 1024
 
 func (e *EncryptionResponse) Encode(c *proto.PacketContext, wr io.Writer) error {
+	if c.Protocol.GreaterEqual(version.Minecraft_26_4) {
+		// 26.4: the client's X25519 public key followed by its fixed-size HMAC.
+		if err := util.WriteBytes(wr, e.PublicKey); err != nil {
+			return err
+		}
+		return util.WriteRawBytes(wr, e.Signature)
+	}
 	if c.Protocol.GreaterEqual(version.Minecraft_1_8) {
 		err := util.WriteBytes(wr, e.SharedSecret)
 		if err != nil {
@@ -173,6 +192,15 @@ func (e *EncryptionResponse) Encode(c *proto.PacketContext, wr io.Writer) error 
 }
 
 func (e *EncryptionResponse) Decode(c *proto.PacketContext, rd io.Reader) (err error) {
+	if c.Protocol.GreaterEqual(version.Minecraft_26_4) {
+		e.PublicKey, err = util.ReadBytesLen(rd, maxSessionPublicKeyBytes)
+		if err != nil {
+			return err
+		}
+		e.Signature = make([]byte, sessionSignatureLen)
+		_, err = io.ReadFull(rd, e.Signature)
+		return err
+	}
 	if c.Protocol.GreaterEqual(version.Minecraft_1_8) {
 		e.SharedSecret, err = util.ReadBytesLen(rd, maxLoginEncryptionBytes)
 		if err != nil {
@@ -245,13 +273,32 @@ func (l *LoginPluginResponse) Decode(_ *proto.PacketContext, rd io.Reader) (err 
 }
 
 type EncryptionRequest struct {
-	ServerID            string
-	PublicKey           []byte
-	VerifyToken         []byte
+	ServerID    string
+	PublicKey   []byte
+	VerifyToken []byte
+	// Salt is the 26.4 key exchange salt the server id HMAC and the key
+	// derivation are bound to.
+	Salt                int64 // 26.4+
 	DisableAuthenticate bool
 }
 
 func (e *EncryptionRequest) Encode(c *proto.PacketContext, wr io.Writer) error {
+	if c.Protocol.GreaterEqual(version.Minecraft_26_4) {
+		// 26.4: X25519 key exchange. The request carries the salt, the server id
+		// the client mixes into its key derivation and the server's X.509 encoded
+		// X25519 public key. There is no verify token anymore - the client proves
+		// the exchange with the HMAC signature of its EncryptionResponse.
+		if err := util.WriteInt64(wr, e.Salt); err != nil {
+			return err
+		}
+		if err := util.WriteString(wr, e.ServerID); err != nil {
+			return err
+		}
+		if err := util.WriteBytes(wr, e.PublicKey); err != nil {
+			return err
+		}
+		return util.WriteBool(wr, !e.DisableAuthenticate)
+	}
 	err := util.WriteString(wr, e.ServerID)
 	if err != nil {
 		return err
@@ -279,6 +326,26 @@ func (e *EncryptionRequest) Encode(c *proto.PacketContext, wr io.Writer) error {
 }
 
 func (e *EncryptionRequest) Decode(c *proto.PacketContext, rd io.Reader) (err error) {
+	if c.Protocol.GreaterEqual(version.Minecraft_26_4) {
+		e.Salt, err = util.ReadInt64(rd)
+		if err != nil {
+			return err
+		}
+		e.ServerID, err = util.ReadStringMax(rd, 20)
+		if err != nil {
+			return err
+		}
+		e.PublicKey, err = util.ReadBytesLen(rd, maxSessionPublicKeyBytes)
+		if err != nil {
+			return err
+		}
+		shouldAuthenticate, err := util.ReadBool(rd)
+		if err != nil {
+			return err
+		}
+		e.DisableAuthenticate = !shouldAuthenticate
+		return nil
+	}
 	e.ServerID, err = util.ReadStringMax(rd, 20)
 	if err != nil {
 		return err
@@ -315,6 +382,9 @@ type ServerLoginSuccess struct {
 	Username   string
 	Properties []profile.Property // 1.19+
 	SessionID  uuid.UUID          // 26.2+
+	// Options are the connection options to switch on once the login is
+	// acknowledged (26.4+, see ConnectionOptions).
+	Options byte
 }
 
 const serverLoginSuccessStrictErrorHandling = true
@@ -353,6 +423,12 @@ func (s *ServerLoginSuccess) Encode(c *proto.PacketContext, wr io.Writer) (err e
 	}
 	if c.Protocol.GreaterEqual(version.Minecraft_26_2) {
 		err = util.WriteUUID(wr, s.SessionID)
+		if err != nil {
+			return err
+		}
+	}
+	if c.Protocol.GreaterEqual(version.Minecraft_26_4) {
+		err = util.WriteByte(wr, s.Options)
 		if err != nil {
 			return err
 		}
@@ -404,6 +480,9 @@ func (s *ServerLoginSuccess) Decode(c *proto.PacketContext, rd io.Reader) (err e
 		if err != nil {
 			return
 		}
+	}
+	if c.Protocol.GreaterEqual(version.Minecraft_26_4) {
+		s.Options, err = util.ReadByte(rd)
 	}
 	return
 }

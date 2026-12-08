@@ -13,6 +13,55 @@ import (
 	"go.minekube.com/gate/pkg/gate/proto"
 )
 
+// TestLoginHelloEncoding26_4 covers the 26.4+ hello separately: it is the X25519
+// key exchange (salt, server id, public key, shouldAuthenticate) with no verify
+// token, and it is also what an unknown newer protocol gets, because the newest
+// known layout is now 26.4's.
+//
+// 26.4 keys are X.509 encoded X25519 keys (44 bytes), so the frame is smaller
+// than a 26.3 RSA hello; the layout is what matters here.
+func TestLoginHelloEncoding26_4(t *testing.T) {
+	tests := []struct {
+		name     string
+		protocol proto.Protocol
+	}{
+		{"26.4 (778)", version.Minecraft_26_4.Protocol},
+		{"unknown newer protocol (900) keeps the newest known layout", 900},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			frame := encodeLoginHello(t, tt.protocol)
+
+			if frame[0] != 0x01 {
+				t.Fatalf("packet id = %#x, want 0x01 (login EncryptionRequest = KEY in 26.4)", frame[0])
+			}
+			// 26.4: the salt comes first, then the server id string, then the
+			// X.25519 public key as a byte array and the shouldAuthenticate bool.
+			if len(frame) < 1+8+1 {
+				t.Fatalf("frame too short for the 26.4 hello: %d bytes", len(frame))
+			}
+			rest := frame[1+8:] // skip the packet id and the 8-byte salt
+			serverIDLen, n := readVarInt(t, rest)
+			if serverIDLen != 0 {
+				t.Fatalf("server id length = %d, want 0", serverIDLen)
+			}
+			rest = rest[n+int(serverIDLen):]
+			keyLen, n := readVarInt(t, rest)
+			if keyLen != 162 {
+				t.Fatalf("public key length = %d, want 162", keyLen)
+			}
+			rest = rest[n+int(keyLen):]
+			if len(rest) != 1 {
+				t.Fatalf("trailing bytes after the public key = %d, want exactly the 1-byte shouldAuthenticate bool", len(rest))
+			}
+			if rest[0] != 0x01 {
+				t.Fatalf("shouldAuthenticate = %#x, want 0x01 (online mode)", rest[0])
+			}
+		})
+	}
+}
+
 // TestLoginHelloEncodingAcrossProtocols encodes the login-phase "hello"
 // (EncryptionRequest) exactly the way the proxy writes it to a client and parses
 // the frame back with the modern (>= 1.8) layout, which is what a real client
@@ -35,8 +84,6 @@ func TestLoginHelloEncodingAcrossProtocols(t *testing.T) {
 		{"1.21.11 (774)", version.Minecraft_1_21_11.Protocol, 172},
 		{"26.2 (776)", version.Minecraft_26_2.Protocol, 172},
 		{"26.3 (777)", 777, 172},
-		{"unknown newer protocol (778) keeps the newest known layout", 778, 172},
-		{"far newer protocol (900) keeps the newest known layout", 900, 172},
 	}
 
 	for _, tt := range tests {

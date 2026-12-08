@@ -870,6 +870,41 @@ func (c *minecraftConn) EnableEncryption(secret []byte) error {
 	return c.wr.EnableEncryption(secret)
 }
 
+// SessionEncrypter is implemented by connections that can switch encryption on
+// per direction, which is what Minecraft 26.4+ sessions need: each direction has
+// its own AES key and IV. It is a separate interface so connection wrappers and
+// test doubles that only implement StateChanger keep working; use Assert to get
+// it from a MinecraftConn.
+type SessionEncrypter interface {
+	// EnableDirectionalEncryption sets the outbound (to the peer) and inbound
+	// (from the peer) AES/CFB8 keys and IVs.
+	EnableDirectionalEncryption(sendKey, sendIV, recvKey, recvIV []byte) error
+}
+
+var _ SessionEncrypter = (*minecraftConn)(nil)
+
+// directionalEncrypter is the optional capability of the reader and writer
+// implementations. Keeping it off the Reader/Writer interfaces avoids forcing
+// every wrapper and test double to implement it.
+type directionalEncrypter interface {
+	EnableDirectionalEncryption(key, iv []byte) error
+}
+
+func (c *minecraftConn) EnableDirectionalEncryption(sendKey, sendIV, recvKey, recvIV []byte) error {
+	w, ok := c.wr.(directionalEncrypter)
+	if !ok {
+		return errors.New("connection writer does not support per-direction encryption")
+	}
+	r, ok := c.rd.(directionalEncrypter)
+	if !ok {
+		return errors.New("connection reader does not support per-direction encryption")
+	}
+	if err := w.EnableDirectionalEncryption(sendKey, sendIV); err != nil {
+		return err
+	}
+	return r.EnableDirectionalEncryption(recvKey, recvIV)
+}
+
 // ReadBuffered reads the remaining buffered bytes from the underlying Reader.
 func (c *minecraftConn) ReadBuffered() ([]byte, error) {
 	return c.rd.ReadBuffered()

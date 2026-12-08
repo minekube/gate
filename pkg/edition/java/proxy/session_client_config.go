@@ -37,6 +37,7 @@ type clientConfigSessionHandler struct {
 		pluginMessagesOverflowed bool
 		brandChannel             string
 		brandForwardedServer     *serverConnection
+		modListForwardedServer   *serverConnection
 		readyServer              *serverConnection
 		// knownPacks holds the client's ServerboundKnownPacks reply when it
 		// arrives before the backend config connection can take it. Dropping
@@ -146,6 +147,7 @@ func (h *clientConfigSessionHandler) handleBackendFinishUpdate(serverConn *serve
 	if brand != "" {
 		h.writeBrandPacketTo(serverConn, brand)
 	}
+	h.writeModListPacketTo(serverConn)
 
 	if err := h.player.WritePacket(p); err != nil {
 		return nil
@@ -178,6 +180,14 @@ func (h *clientConfigSessionHandler) handlePluginMessage(p *plugin.Message) {
 		// but at this time the backend server may not be ready
 		if readyServer != nil {
 			h.writeBrandPacketTo(readyServer, brand)
+		}
+		return
+	} else if plugin.IsModList(p) {
+		// 26.4+ clients send minecraft:mod_list once per session, right after the
+		// brand. Keep it and hand it to the backend once it can take it.
+		h.player.setClientModList(append([]byte(nil), p.Data...))
+		if readyServer := h.readyServer(); readyServer != nil {
+			h.writeModListPacketTo(readyServer)
 		}
 		return
 	} else if bungeecord.IsBungeeCordMessage(p) {
@@ -219,6 +229,47 @@ func (h *clientConfigSessionHandler) handlePluginMessage(p *plugin.Message) {
 			serverConn.player.SetAutoReading(true)
 		})
 	}
+}
+
+// readyServer returns the backend connection that is ready for direct config
+// plugin messages, if any.
+func (h *clientConfigSessionHandler) readyServer() *serverConnection {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.mu.readyServer
+}
+
+// writeModListPacketTo replays the client's minecraft:mod_list payload to a
+// backend, once per backend connection.
+func (h *clientConfigSessionHandler) writeModListPacketTo(serverConn *serverConnection) {
+	if serverConn == nil {
+		return
+	}
+	modList := h.player.ClientModList()
+	if modList == nil {
+		return
+	}
+	h.mu.Lock()
+	if h.mu.modListForwardedServer == serverConn {
+		h.mu.Unlock()
+		return
+	}
+	h.mu.Unlock()
+
+	smc, ok := serverConn.ensureConnected()
+	if !ok {
+		return
+	}
+	if err := smc.WritePacket(&plugin.Message{
+		Channel: plugin.ModListChannel,
+		Data:    modList,
+	}); err != nil {
+		return
+	}
+
+	h.mu.Lock()
+	h.mu.modListForwardedServer = serverConn
+	h.mu.Unlock()
 }
 
 func (h *clientConfigSessionHandler) setBrandChannel(channel string) *serverConnection {

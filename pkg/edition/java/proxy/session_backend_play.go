@@ -441,6 +441,9 @@ func handleTransfer(p *packet.Transfer, player Player, log logr.Logger, mgr even
 			err = player.WritePacket(&packet.Transfer{
 				Host: host,
 				Port: int(port),
+				// 26.4+: the properties the client appends to the handshake host
+				// of its next connection travel with the transfer.
+				Properties: p.Properties,
 			})
 			if err != nil {
 				log.V(1).Error(err, "error sending Transfer packet to player")

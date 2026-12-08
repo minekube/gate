@@ -26,9 +26,9 @@ func TestSupportedProtocols(t *testing.T) {
 		{"1.20.2", Minecraft_1_20_2.Protocol, true},
 		{"1.21.11", Minecraft_1_21_11.Protocol, true},
 		{"26.2", Minecraft_26_2.Protocol, true},
-		{"newest release 26.3", 777, true},
+		{"newest release 26.4", 778, true},
 
-		{"one above the table", 778, false},
+		{"one above the table", 779, false},
 		{"far above the table", 900, false},
 		{"unknown snapshot inside a gap", 449, false},
 		{"below the minimum", 3, false},
@@ -46,23 +46,23 @@ func TestSupportedProtocols(t *testing.T) {
 }
 
 // TestNewestReleaseIsInVersionTable pins the newest supported Minecraft Java
-// release (26.3, protocol 777) into the version table: the status banner, the
+// release (26.4, protocol 778) into the version table: the status banner, the
 // maximum-version fallbacks and the packet-ID registrations all derive from it.
 func TestNewestReleaseIsInVersionTable(t *testing.T) {
-	const protocol777 = proto.Protocol(777)
+	const protocol778 = proto.Protocol(778)
 
-	v := Protocol(protocol777).Version()
+	v := Protocol(protocol778).Version()
 	if v == Unknown {
-		t.Fatalf("protocol 777 (Minecraft 26.3) is missing from the version table")
+		t.Fatalf("protocol 778 (Minecraft 26.4) is missing from the version table")
 	}
 	if v != MaximumVersion {
-		t.Fatalf("Protocol(777).Version() = %s, but MaximumVersion = %s", v, MaximumVersion)
+		t.Fatalf("Protocol(778).Version() = %s, but MaximumVersion = %s", v, MaximumVersion)
 	}
-	if len(v.Names) == 0 || v.Names[0] != "26.3" {
-		t.Fatalf("Minecraft_26_3 names = %v, want 26.3 first", v.Names)
+	if len(v.Names) == 0 || v.Names[0] != "26.4" {
+		t.Fatalf("Minecraft_26_4 names = %v, want 26.4 first", v.Names)
 	}
-	if got := SupportedVersionsString; got != "1.7.2-1.7.5-26.3" {
-		t.Fatalf("SupportedVersionsString = %q, want %q", got, "1.7.2-1.7.5-26.3")
+	if got := SupportedVersionsString; got != "1.7.2-1.7.5-26.4" {
+		t.Fatalf("SupportedVersionsString = %q, want %q", got, "1.7.2-1.7.5-26.4")
 	}
 
 	// Versions must stay ordered ascending (the two negative sentinels, Unknown and
