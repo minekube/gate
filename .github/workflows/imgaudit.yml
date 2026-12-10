@@ -1,0 +1,49 @@
+name: imgaudit
+
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - "**/Dockerfile*"
+      - "**/*.Dockerfile"
+      - "**/Containerfile"
+      - "**/compose*.y*ml"
+      - "**/docker-compose*.y*ml"
+      - .imgaudit.yaml
+      - .github/workflows/**
+  push:
+    branches: [master]
+    paths:
+      - Dockerfile
+      - "**/Dockerfile*"
+      - "**/*.Dockerfile"
+      - "**/Containerfile"
+      - "**/compose*.y*ml"
+      - "**/docker-compose*.y*ml"
+      - .imgaudit.yaml
+      - .github/workflows/**
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: imgaudit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  imgaudit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Audit container image references
+        uses: amirparsadd/imgaudit@fd57f30ca769218a2ce72de7dc3dd4e8b14c191c # v1.0.0
+        with:
+          version: v1.0.0
+          format: github
+          fail-on: error
