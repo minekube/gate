@@ -123,8 +123,6 @@ github.com/jellydator/ttlcache/v3 v3.4.1/go.mod h1:j7LO12PNghFg5+0v9budMAT4rDK4J
 github.com/json-iterator/go v1.1.6/go.mod h1:+SdeFBvtyEkXs7REEP0seUULqWtbJapLOCVDaaPEHmU=
 github.com/jstemmer/go-junit-report v0.0.0-20190106144839-af01ea7f8024/go.mod h1:6v2b51hI/fHJwM22ozAgKL4VKDeJcHhJFhtBdhmNjmU=
 github.com/kisielk/gotool v1.0.0/go.mod h1:XhKaO+MFFWcvkIS/tQcRk01m1F5IRFswLeQ+oQHNcck=
-github.com/klauspost/compress v1.20.1 h1:T7kKElXUMXrUJ2E9QhQhxFtcK5rPyLdsGZvdbLMPdiQ=
-github.com/klauspost/compress v1.20.1/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo=
 github.com/klauspost/compress v1.20.2/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/kr/pretty v0.1.0/go.mod h1:dAy3ld7l9f0ibDNOQOHHMYYIIbhfbHSm3C4ZsoJORNo=
@@ -265,8 +263,8 @@ go.minekube.com/connect v0.6.3-0.20260803141147-8001cda93b1d h1:2AKO41vrWFDahh0R
 go.minekube.com/connect v0.6.3-0.20260803141147-8001cda93b1d/go.mod h1:Qulqhn32nR3bGEKv+reiw4mlmpVyqlyDpv4EdjMCjQs=
 go.minekube.com/geyserlite v0.7.6 h1:1ejoaq7+YJpEJh8A7sUHlrrmQVqfHGaJ/tWYkdgUTs8=
 go.minekube.com/geyserlite v0.7.6/go.mod h1:Y2jd9w+SLyi5R4+UeewGvqeP9SSGcr7k3vCkamLWjrw=
-go.minekube.com/vialite v0.3.12 h1:e2T6gv/Awm5+3tOtUroLesS97xWfmr8D2VQRW8W7csc=
-go.minekube.com/vialite v0.3.12/go.mod h1:XGcIWvMiC8C70X3FCUEjaeXRNU5BjLdWYnYl1YZYvjg=
+go.minekube.com/vialite v0.3.13 h1:TxiZvKDri6cHqPdtCe43snwLdcXvyY4KikWEjtz1dok=
+go.minekube.com/vialite v0.3.13/go.mod h1:XGcIWvMiC8C70X3FCUEjaeXRNU5BjLdWYnYl1YZYvjg=
 go.opencensus.io v0.18.0/go.mod h1:vKdFvxhtzZ9onBp9VKHK8z/sRpBMnKAsufL7wlDrCOA=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
 go.opentelemetry.io/auto/sdk v1.2.1/go.mod h1:KRTj+aOaElaLi+wW1kO/DZRXwkF4C5xPbEe3ZiIhN7Y=
