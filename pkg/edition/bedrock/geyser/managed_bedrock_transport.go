@@ -6,43 +6,30 @@ import (
 	"fmt"
 	"net"
 	"strconv"
-	"strings"
+
+	bconfig "go.minekube.com/gate/pkg/edition/bedrock/config"
 )
 
-// Geyser 26.70 makes NetherNet the default transport and removes the
-// RakNet-only transport (upstream 014d8bb529 + 64bb3993b4, carried into
-// geyserlite's Geyser pin together with the Bedrock 26.70 / protocol 2259
-// ceiling): Transport is now nethernet|both, and a `transport: raknet` value is
-// rewritten to `nethernet` wherever Geyser finds it, with an operator warning.
+// The transport rules themselves live in pkg/edition/bedrock/config
+// (BedrockTransportBoth, ReadBedrockTransportSettings,
+// EffectiveBedrockTransport) because both managed engines render them and this
+// file cannot be that home: `managed` is a subpackage of this one, and on musl
+// builds this whole file is compiled out while the java engine still needs the
+// rules. The doc comment there explains why Gate never lets Geyser's NetherNet
+// default decide the transport.
 //
-// A managed runtime that leaves bedrock.transport unset therefore inherits
-// NetherNet-only, and the reported failure is silent: Gate's listener is
-// healthy, the runtime is healthy, the configured Bedrock UDP port is still
-// bound (NetherNet's WebRTC side takes the same port number), yet every RakNet
-// client - every Bedrock client that still speaks it - can no longer join.
-//
-// Gate therefore never lets Geyser's default decide. For the managed geyserlite
-// engine Gate renders an explicit `transport: both`, which keeps RakNet on the
-// configured bedrock.port (UDP) and adds NetherNet on the TCP side of the same
-// port number (built-in signaling) plus a WebRTC UDP port. `both` needs those
-// two distinct UDP ports, so Gate derives bedrock.webrtc-port as
-// bedrock.port + 1 unless the operator set one; Geyser itself refuses to start
-// NetherNet when they collide (NetherNetServer: "RakNet and NetherNet each need
-// their own UDP port"), which is the silent half of this failure Gate must not
-// inherit.
-//
-// Every value here stays overridable through
-// bedrock.managed.configOverrides.bedrock: an operator who writes transport,
-// webrtc-port or signaling decides it, and Gate only fills in what is missing.
+// This file keeps the geyserlite half: the names the rest of the package uses,
+// and the sockets the managed runtime binds, which Gate probes before it spawns
+// it.
 const (
 	// managedBedrockTransportBoth serves RakNet and NetherNet.
-	managedBedrockTransportBoth = "both"
+	managedBedrockTransportBoth = bconfig.BedrockTransportBoth
 	// managedBedrockTransportNetherNet serves NetherNet only.
-	managedBedrockTransportNetherNet = "nethernet"
+	managedBedrockTransportNetherNet = bconfig.BedrockTransportNetherNet
 	// managedBedrockTransportRakNet is the pre-26.70 RakNet-only spelling. It is
 	// kept so Gate can name it in an error instead of passing it through to a
 	// migration that would quietly turn it into NetherNet.
-	managedBedrockTransportRakNet = "raknet"
+	managedBedrockTransportRakNet = bconfig.BedrockTransportRakNet
 )
 
 // Listener roles name the socket in operator-facing bind conflicts.
@@ -66,99 +53,14 @@ type managedBedrockListener struct {
 
 // managedBedrockSettings is the Bedrock listen shape an override map describes,
 // read with Geyser's own rules for the keys that decide it.
-type managedBedrockSettings struct {
-	// Address and Port are bedrock.address/bedrock.port (defaults 0.0.0.0:19132).
-	Address string
-	Port    int
-	// Transport is bedrock.transport, "" when the override map sets none.
-	Transport string
-	// WebRTCPort is bedrock.webrtc-port, 0 when unset (Geyser then uses Port).
-	WebRTCPort int
-	// SignalingMode is bedrock.signaling.mode, "" when unset (Geyser: builtin).
-	SignalingMode string
-	// SignalingPort is bedrock.signaling.port, 0 when unset (Geyser: Port).
-	SignalingPort int
-}
+type managedBedrockSettings = bconfig.BedrockTransportSettings
 
 // readManagedBedrockSettings reads the Bedrock listen shape out of an override
 // map. It reports false when a value is present but cannot be modelled; callers
 // must then leave the decision to the runtime, exactly like
 // managedBedrockListenAddr: guessing must never stop a working Gate.
 func readManagedBedrockSettings(overrides map[string]any) (managedBedrockSettings, bool) {
-	settings := managedBedrockSettings{
-		Address: managedBedrockDefaultAddress,
-		Port:    managedBedrockDefaultPort,
-	}
-
-	bedrock, ok := managedBedrockMap(overrides)
-	if !ok {
-		return managedBedrockSettings{}, false
-	}
-
-	if raw, present := bedrock["address"]; present {
-		value, ok := bedrockAddressValue(raw)
-		if !ok {
-			return managedBedrockSettings{}, false
-		}
-		if value != "" {
-			settings.Address = value
-		}
-	}
-	if raw, present := bedrock["port"]; present {
-		value, ok := bedrockPortValue(raw)
-		if !ok {
-			return managedBedrockSettings{}, false
-		}
-		settings.Port = value
-	}
-	if raw, present := bedrock["transport"]; present {
-		value, ok := raw.(string)
-		if !ok {
-			return managedBedrockSettings{}, false
-		}
-		settings.Transport = strings.ToLower(strings.TrimSpace(value))
-	}
-	if raw, present := bedrock["webrtc-port"]; present {
-		value, ok := bedrockPortValue(raw)
-		if !ok {
-			return managedBedrockSettings{}, false
-		}
-		settings.WebRTCPort = value
-	}
-
-	signaling, _ := bedrock["signaling"].(map[string]any)
-	if raw, present := signaling["mode"]; present {
-		value, ok := raw.(string)
-		if !ok {
-			return managedBedrockSettings{}, false
-		}
-		settings.SignalingMode = strings.ToLower(strings.TrimSpace(value))
-	}
-	if raw, present := signaling["port"]; present {
-		value, ok := bedrockPortValue(raw)
-		if !ok {
-			return managedBedrockSettings{}, false
-		}
-		settings.SignalingPort = value
-	}
-
-	return settings, true
-}
-
-// managedBedrockMap returns the bedrock override mapping. A missing node yields
-// an empty map; a node that is present but not a mapping yields ok=false,
-// because deep-merging a scalar over Geyser's bedrock section replaces it and
-// there is nothing left to render a transport into.
-func managedBedrockMap(overrides map[string]any) (map[string]any, bool) {
-	raw, present := overrides["bedrock"]
-	if !present || raw == nil {
-		return map[string]any{}, true
-	}
-	bedrock, ok := raw.(map[string]any)
-	if !ok {
-		return nil, false
-	}
-	return bedrock, true
+	return bconfig.ReadBedrockTransportSettings(overrides)
 }
 
 // effectiveManagedBedrockOverrides returns a copy of the operator's overrides
@@ -170,61 +72,10 @@ func managedBedrockMap(overrides map[string]any) (map[string]any, bool) {
 // It fails closed on a value Gate can see is unusable, because the alternative
 // is a runtime that starts healthy and serves no current Bedrock client.
 func effectiveManagedBedrockOverrides(overrides map[string]any) (map[string]any, error) {
-	bedrock, ok := managedBedrockMap(overrides)
-	if !ok {
-		return nil, fmt.Errorf("bedrock.managed.configOverrides.bedrock must be a mapping, not %T: "+
-			"overriding it with a scalar replaces Geyser's whole bedrock section, so Gate cannot render the "+
-			"transport contract", overrides["bedrock"])
+	effective, err := bconfig.EffectiveBedrockTransport(overrides)
+	if err != nil {
+		return nil, fmt.Errorf("bedrock.managed.configOverrides: %w", err)
 	}
-	settings, ok := readManagedBedrockSettings(overrides)
-	if !ok {
-		return nil, fmt.Errorf("bedrock.managed.configOverrides: cannot read the Geyser Bedrock listener; " +
-			"bedrock.address, bedrock.port and bedrock.webrtc-port must be an address and port numbers")
-	}
-
-	effective := make(map[string]any, len(overrides)+1)
-	for key, value := range overrides {
-		effective[key] = value
-	}
-	rendered := make(map[string]any, len(bedrock)+2)
-	for key, value := range bedrock {
-		rendered[key] = value
-	}
-
-	transport := settings.Transport
-	if transport == "" {
-		transport = managedBedrockTransportBoth
-	}
-	switch transport {
-	case managedBedrockTransportBoth, managedBedrockTransportNetherNet, managedBedrockTransportRakNet:
-	default:
-		return nil, fmt.Errorf("bedrock.managed.configOverrides.bedrock.transport = %q is not a Geyser transport; "+
-			"use %q to serve RakNet and NetherNet, or %q to serve NetherNet only",
-			settings.Transport, managedBedrockTransportBoth, managedBedrockTransportNetherNet)
-	}
-	rendered["transport"] = transport
-
-	if transport != managedBedrockTransportRakNet {
-		webRTC := settings.WebRTCPort
-		if webRTC == 0 && transport == managedBedrockTransportBoth {
-			// Geyser serves RakNet on bedrock.port over UDP, so `both` needs the
-			// WebRTC side on a different UDP port; leaving webrtc-port unset would
-			// make NetherNet refuse to start for every operator.
-			webRTC = settings.Port + 1
-			if webRTC > 65535 {
-				return nil, fmt.Errorf("bedrock.managed.configOverrides.bedrock.port = %d leaves no room for the "+
-					"NetherNet WebRTC port; set bedrock.webrtc-port to a free UDP port", settings.Port)
-			}
-			rendered["webrtc-port"] = webRTC
-		}
-		if webRTC != 0 && webRTC == settings.Port && transport == managedBedrockTransportBoth {
-			return nil, fmt.Errorf("bedrock.managed.configOverrides.bedrock.webrtc-port = %d collides with bedrock.port; "+
-				"Geyser serves RakNet on bedrock.port over UDP and NetherNet over WebRTC on another UDP port, "+
-				"so the two must differ", webRTC)
-		}
-	}
-
-	effective["bedrock"] = rendered
 	return effective, nil
 }
 
