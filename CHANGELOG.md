@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.3](https://github.com/minekube/gate/compare/v0.84.2...v0.84.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* **bedrock:** render the managed Geyser transport for the java engine too ([#1415](https://github.com/minekube/gate/issues/1415)) ([0bd4994](https://github.com/minekube/gate/commit/0bd4994d191e54577ec1fbbff5fb894c0840215b))
+
 ## [0.84.2](https://github.com/minekube/gate/compare/v0.84.1...v0.84.2) (2026-12-13)
 
 
