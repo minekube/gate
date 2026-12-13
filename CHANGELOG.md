@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.1](https://github.com/minekube/gate/compare/v0.84.0...v0.84.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **deps:** update vialite to v0.3.13 ([#1411](https://github.com/minekube/gate/issues/1411)) ([5c12745](https://github.com/minekube/gate/commit/5c12745597e3f775118b5d9c4aed726d10566cc1))
+
 ## [0.84.0](https://github.com/minekube/gate/compare/v0.83.4...v0.84.0) (2026-12-08)
 
 
