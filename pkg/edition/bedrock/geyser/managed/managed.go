@@ -287,6 +287,13 @@ func (r *Runner) writeGeyserConfig(managed bconfig.ManagedGeyser) (string, error
 	// Generate Geyser config based on our existing example
 	// Use Gate's Geyser listen address as the remote address
 	// Default bedrock port is 19132 - can be overridden via configOverrides.bedrock.port
+	//
+	// The template deliberately carries no `transport`: the transport contract is
+	// applied to the merged config below (bconfig.EffectiveBedrockTransport), so
+	// it derives the WebRTC port from the operator's real bedrock.port instead of
+	// this constant. Geyser's newest builds default to NetherNet-only, and a
+	// config that leaves the transport out therefore serves no RakNet client while
+	// the configured UDP port still looks bound.
 	geyserConfig := fmt.Sprintf(`# Auto-generated Geyser config by Gate managed mode
 bedrock:
   port: 19132
@@ -352,12 +359,12 @@ config-version: 4
 		extractPort(r.cfg.GeyserListenAddr),
 		absKeyPath)
 
-	// Apply user config overrides if specified
-	if len(managed.ConfigOverrides) > 0 {
-		geyserConfig, err = r.applyConfigOverrides(geyserConfig, managed.ConfigOverrides)
-		if err != nil {
-			return "", fmt.Errorf("failed to apply config overrides: %w", err)
-		}
+	// Apply the operator's overrides and the managed transport contract. The
+	// contract runs even with no overrides: the rendered file must always name
+	// its transport, because Geyser's default is NetherNet-only as of 26.70.
+	geyserConfig, err = r.applyConfigOverrides(geyserConfig, managed.ConfigOverrides)
+	if err != nil {
+		return "", fmt.Errorf("failed to apply config overrides: %w", err)
 	}
 
 	if err := os.WriteFile(configPath, []byte(geyserConfig), 0o644); err != nil {
@@ -382,7 +389,8 @@ func extractPort(addr string) int {
 	return 25567 // Default
 }
 
-// applyConfigOverrides applies user-specified config overrides to the generated Geyser config
+// applyConfigOverrides applies user-specified config overrides to the generated
+// Geyser config and makes the managed Bedrock transport contract explicit.
 func (r *Runner) applyConfigOverrides(baseConfig string, overrides map[string]any) (string, error) {
 	// Parse the base config as YAML
 	var configMap map[string]any
@@ -393,8 +401,17 @@ func (r *Runner) applyConfigOverrides(baseConfig string, overrides map[string]an
 	// Apply overrides using deep merge
 	mergeConfigMaps(configMap, overrides)
 
+	// Never let Geyser's NetherNet-only default decide the transport of a config
+	// Gate writes itself: render `transport` (and a WebRTC port derived from the
+	// merged bedrock.port) or fail closed. See
+	// pkg/edition/bedrock/config/bedrock_transport.go.
+	effective, err := bconfig.EffectiveBedrockTransport(configMap)
+	if err != nil {
+		return "", fmt.Errorf("bedrock.managed.configOverrides: %w", err)
+	}
+
 	// Convert back to YAML
-	result, err := yaml.Marshal(configMap)
+	result, err := yaml.Marshal(effective)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal updated config: %w", err)
 	}

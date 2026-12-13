@@ -3,14 +3,13 @@
 package geyser
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"strconv"
-	"strings"
 	"syscall"
+
+	bconfig "go.minekube.com/gate/pkg/edition/bedrock/config"
 )
 
 // The managed GeyserLite runtime binds the Bedrock UDP listener itself, so a
@@ -24,9 +23,12 @@ import (
 // back to a wildcard :19132 baseline, and Options.ConfigOverrides is deep-merged
 // over that baseline last (see geyserlite's buildConfigMap). Keep this in step
 // with that derivation.
+//
+// The defaults and the port/address coercion live in pkg/edition/bedrock/config
+// with the transport rules, so both managed engines read a config the same way.
 const (
-	managedBedrockDefaultAddress = "0.0.0.0"
-	managedBedrockDefaultPort    = 19132
+	managedBedrockDefaultAddress = bconfig.DefaultBedrockAddress
+	managedBedrockDefaultPort    = bconfig.DefaultBedrockPort
 )
 
 // BedrockPortUnavailableError reports that the managed Bedrock runtime cannot
@@ -84,42 +86,13 @@ func managedBedrockListenAddr(overrides map[string]any) (string, bool) {
 // bedrockAddressValue accepts the override spellings a YAML or JSON config can
 // produce for an address.
 func bedrockAddressValue(raw any) (string, bool) {
-	value, ok := raw.(string)
-	if !ok {
-		return "", false
-	}
-	return strings.TrimSpace(value), true
+	return bconfig.ParseBedrockAddress(raw)
 }
 
 // bedrockPortValue accepts the override spellings a YAML or JSON config can
 // produce for a port (yaml.v3 yields int, encoding/json yields float64).
 func bedrockPortValue(raw any) (int, bool) {
-	var text string
-	switch value := raw.(type) {
-	case int:
-		text = strconv.Itoa(value)
-	case int64:
-		text = strconv.FormatInt(value, 10)
-	case uint64:
-		text = strconv.FormatUint(value, 10)
-	case float64:
-		if value != math.Trunc(value) {
-			return 0, false
-		}
-		text = strconv.FormatFloat(value, 'f', -1, 64)
-	case json.Number:
-		text = value.String()
-	case string:
-		text = strings.TrimSpace(value)
-	default:
-		return 0, false
-	}
-
-	port, err := strconv.Atoi(text)
-	if err != nil || port < 1 || port > 65535 {
-		return 0, false
-	}
-	return port, true
+	return bconfig.ParseBedrockPort(raw)
 }
 
 // wsaEAddrInUse is WinSock's WSAEADDRINUSE.

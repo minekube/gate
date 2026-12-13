@@ -299,11 +299,43 @@ func TestShippedConfigTemplateNamesManagedBedrockTransport(t *testing.T) {
 		t.Errorf("config.yml and %s differ; %s is generated from the root copy, so both must carry the "+
 			"Bedrock transport guidance", geyserConfigTemplate, geyserConfigTemplate)
 	}
-	for _, want := range []string{"transport", "webrtc-port", "NetherNet"} {
+	for _, want := range []string{"transport", "webrtc-port", "NetherNet", "geyserlite", "java"} {
 		if !strings.Contains(template, want) {
 			t.Errorf("%s does not name %q in its managed-configOverrides example; an operator copying it "+
 				"opens only the RakNet port", geyserConfigTemplate, want)
 		}
+	}
+}
+
+// TestBedrockGuideCoversBothManagedEngines guards the engine boundary of the
+// transport pin. Gate renders the transport for the geyserlite engine *and* the
+// java engine, but only the geyserlite engine pre-checks the sockets before
+// starting - so a guide that says "the managed engine" leaves a java-engine
+// operator guessing whether the ports table is theirs, and a guide that claims
+// the probe for every engine promises a pre-flight error the java engine does
+// not produce.
+func TestBedrockGuideCoversBothManagedEngines(t *testing.T) {
+	doc := readRepoFile(t, bedrockGuideDoc)
+
+	if !strings.Contains(doc, "`java` engine") {
+		t.Errorf("%s never names the `java` managed engine, so an operator on bedrock.managed.engine: java "+
+			"cannot tell that the rendered transport and ports apply to them", bedrockGuideDoc)
+	}
+
+	probeParagraphs := 0
+	for _, paragraph := range strings.Split(doc, "\n\n") {
+		if !strings.Contains(paragraph, "refuses to start with a named error") {
+			continue
+		}
+		probeParagraphs++
+		if !strings.Contains(paragraph, "GeyserLite") {
+			t.Errorf("%s describes the pre-flight socket probe without naming the engine it belongs to, "+
+				"so it reads as universal:\n%s", bedrockGuideDoc, paragraph)
+		}
+	}
+	if probeParagraphs == 0 {
+		t.Errorf("%s no longer describes the pre-flight socket probe; if it was dropped on purpose, drop "+
+			"this guard with it", bedrockGuideDoc)
 	}
 }
 

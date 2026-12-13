@@ -167,9 +167,10 @@ Note: All connections are authenticated via Floodgate keys regardless of the bin
 
 Bedrock Edition is moving from RakNet to NetherNet, and Geyser 26.70 made
 NetherNet the default transport while removing the RakNet-only one. Gate does not
-leave that choice to Geyser's default: for the managed GeyserLite engine Gate
-always renders an explicit `transport: both` in the generated Geyser config, so a
-managed Gate keeps serving RakNet clients *and* accepts current NetherNet clients.
+leave that choice to Geyser's default: **both** managed engines - the default
+GeyserLite engine and the `java` engine that runs a Geyser Standalone jar - are
+rendered an explicit `transport: both`, so a managed Gate keeps serving RakNet
+clients *and* accepts current NetherNet clients.
 
 `both` means one Bedrock port number serves three sockets. With the default
 `bedrock.port: 19132`:
@@ -208,10 +209,28 @@ bedrock:
           # should advertise.
 ```
 
-Gate probes these sockets before it starts the managed runtime and refuses to
-start with a named error (`RakNet`, `NetherNet (WebRTC)`,
+The sockets are the same for both managed engines, because Gate renders the
+transport for both. What differs is how a held port is reported. The pre-flight
+probe described below applies to the GeyserLite engine. The `java` engine starts
+Geyser Standalone as a child process, so a port another process holds surfaces as
+that process's own bind error and then as Gate's startup timeout rather than as a
+named Gate error. The `java` engine is also the engine most exposed to this
+class: it downloads `download.geysermc.org/.../latest` with `autoUpdate: true`,
+so the jar it runs is whatever Geyser released last - which is why it must not
+inherit Geyser's default transport either.
+
+For the GeyserLite engine, Gate probes these sockets before it starts the runtime
+and refuses to start with a named error (`RakNet`, `NetherNet (WebRTC)`,
 `NetherNet (built-in signaling)`) when another process already holds one, instead
 of coming up healthy while half the Bedrock clients are refused.
+
+The `java` engine writes its own `config.yml` into `bedrock.managed.dataDir`
+(default `.geyser`) and rewrites it at every start, so change its behaviour with
+`configOverrides` rather than by editing that file. It keeps the pre-2.0 layout
+(`config-version: 4` with a `remote:` section) and lets Geyser migrate the file
+on startup - the rendered `bedrock.transport` and `bedrock.webrtc-port` survive
+that migration, which is checked against a current Geyser Standalone jar and not
+just assumed.
 
 ### Managed Mode Options
 
