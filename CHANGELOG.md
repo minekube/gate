@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.4](https://github.com/minekube/gate/compare/v0.84.3...v0.84.4) (2026-12-13)
+
+
+### Bug Fixes
+
+* **bedrock:** keep JSON-decoded port overrides readable, de-flake the managed-port reservation ([#1417](https://github.com/minekube/gate/issues/1417)) ([b0a892e](https://github.com/minekube/gate/commit/b0a892e507149434502a7841cf88b345c1319e89))
+
 ## [0.84.3](https://github.com/minekube/gate/compare/v0.84.2...v0.84.3) (2026-12-13)
 
 
