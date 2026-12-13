@@ -163,6 +163,56 @@ Note: All connections are authenticated via Floodgate keys regardless of the bin
 
 :::
 
+### Bedrock transport and ports (NetherNet and RakNet)
+
+Bedrock Edition is moving from RakNet to NetherNet, and Geyser 26.70 made
+NetherNet the default transport while removing the RakNet-only one. Gate does not
+leave that choice to Geyser's default: for the managed GeyserLite engine Gate
+always renders an explicit `transport: both` in the generated Geyser config, so a
+managed Gate keeps serving RakNet clients *and* accepts current NetherNet clients.
+
+`both` means one Bedrock port number serves three sockets. With the default
+`bedrock.port: 19132`:
+
+| Socket      | Port        | Carries                                                    |
+| ----------- | ----------- | ---------------------------------------------------------- |
+| UDP         | `19132`     | RakNet - Bedrock clients that still connect that way       |
+| UDP         | `19133`     | NetherNet WebRTC (`bedrock.webrtc-port`, default `port + 1`) |
+| TCP         | `19132`     | NetherNet built-in signaling (the port players typed)      |
+
+Open all three (UDP `19132`, UDP `19133`, TCP `19132`) in the host firewall or
+container port mapping; a Bedrock client that cannot fetch its connect info over
+TCP on the Bedrock port number never reaches the UDP side.
+
+Every value stays overridable. Gate fills in only what your config leaves out:
+
+```yaml
+bedrock:
+  managed:
+    enabled: true
+    configOverrides:
+      bedrock:
+        # both (default, RakNet + NetherNet) or nethernet (NetherNet only).
+        # "raknet" was removed upstream: Geyser migrates it to nethernet.
+        transport: both
+        port: 19132
+        # NetherNet WebRTC must not share the RakNet UDP port.
+        webrtc-port: 19133
+        signaling:
+          # builtin (default) runs signaling in Geyser on TCP; nxs uses the
+          # external signaling service and binds no local TCP port.
+          mode: builtin
+          # builtin.advertise-addresses: the addresses handed to players when
+          # this machine sits behind NAT, e.g. ["203.0.113.10:19133"]. Empty
+          # means every local address, which is what a directly reachable host
+          # should advertise.
+```
+
+Gate probes these sockets before it starts the managed runtime and refuses to
+start with a named error (`RakNet`, `NetherNet (WebRTC)`,
+`NetherNet (built-in signaling)`) when another process already holds one, instead
+of coming up healthy while half the Bedrock clients are refused.
+
 ### Managed Mode Options
 
 | Option       | Description                        | Default   |

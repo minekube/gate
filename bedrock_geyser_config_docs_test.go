@@ -226,6 +226,87 @@ func TestBedrockGuideTeachesGeyser2JavaSection(t *testing.T) {
 	}
 }
 
+// TestBedrockGuideTeachesManagedNetherNetTransport guards the operator-facing
+// half of Gate's transport pin. Geyser 26.70 made NetherNet the default and
+// removed RakNet-only, so a guide that only says "Bedrock players connect on
+// 19132/UDP" now leaves out the TCP signaling port and the WebRTC UDP port a
+// managed Gate actually serves - and the reader who opens only UDP 19132 gets a
+// NetherNet client that never receives its connect info.
+//
+// It is a docs guard, not a behavioural proof: the rendered config is pinned in
+// pkg/edition/bedrock/geyser/managed_bedrock_transport_test.go, and the sockets
+// themselves by the opt-in geyserlite acceptance lane.
+func TestBedrockGuideTeachesManagedNetherNetTransport(t *testing.T) {
+	doc := readRepoFile(t, bedrockGuideDoc)
+
+	// The prose has to name the transport Gate renders, the WebRTC override and
+	// the signaling TCP side; the ports table is what an operator opens.
+	for _, want := range []string{
+		"transport: both",
+		"webrtc-port",
+		"NetherNet",
+		"built-in signaling",
+	} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("%s never mentions %q, so a managed-Bedrock operator is not told what Gate renders "+
+				"or which sockets to open", bedrockGuideDoc, want)
+		}
+	}
+
+	// At least one copyable snippet must set the transport at the real override
+	// path, so the fix is pasteable rather than only described.
+	atPath := 0
+	for i, block := range fencedBlocks(doc) {
+		value := yamlPathValue(block, "bedrock.managed.configOverrides.bedrock.transport")
+		if value == "" {
+			continue
+		}
+		atPath++
+		if value != "both" {
+			t.Errorf("%s yaml block %d sets bedrock.managed.configOverrides.bedrock.transport to %q, want "+
+				"both (nethernet-only stops serving RakNet clients; raknet was removed upstream):\n%s",
+				bedrockGuideDoc, i+1, value, block)
+		}
+	}
+	if atPath == 0 {
+		t.Errorf("%s has no snippet setting bedrock.managed.configOverrides.bedrock.transport, "+
+			"so the transport pin is not copyable", bedrockGuideDoc)
+	}
+
+	// No snippet may teach the removed RakNet-only value: Geyser rewrites it to
+	// nethernet, which is exactly the silent loss this change removes.
+	for i, block := range fencedBlocks(doc) {
+		for _, path := range yamlKeyPaths(block) {
+			if !strings.HasSuffix(path, "bedrock.transport") {
+				continue
+			}
+			if value := yamlPathValue(block, path); value == "raknet" {
+				t.Errorf("%s yaml block %d teaches transport: raknet, which Geyser 26.70 migrates to "+
+					"nethernet:\n%s", bedrockGuideDoc, i+1, block)
+			}
+		}
+	}
+}
+
+// TestShippedConfigTemplateNamesManagedBedrockTransport keeps the shipped
+// config template honest about the same contract: the example's Bedrock port is
+// no longer the whole story once `both` is rendered, and the template is the
+// first place an operator looks.
+func TestShippedConfigTemplateNamesManagedBedrockTransport(t *testing.T) {
+	template := readRepoFile(t, geyserConfigTemplate)
+
+	if root := readRepoFile(t, "config.yml"); root != template {
+		t.Errorf("config.yml and %s differ; %s is generated from the root copy, so both must carry the "+
+			"Bedrock transport guidance", geyserConfigTemplate, geyserConfigTemplate)
+	}
+	for _, want := range []string{"transport", "webrtc-port", "NetherNet"} {
+		if !strings.Contains(template, want) {
+			t.Errorf("%s does not name %q in its managed-configOverrides example; an operator copying it "+
+				"opens only the RakNet port", geyserConfigTemplate, want)
+		}
+	}
+}
+
 // fencedBlocks returns the contents of every ```yaml fence in the document.
 func fencedBlocks(doc string) []string {
 	var (

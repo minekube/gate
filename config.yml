@@ -458,6 +458,15 @@ config:
           # UDP port for Bedrock clients to connect to.
           # Default: 19132
           port: 19132
+          # Geyser 26.70 made NetherNet the default transport and removed
+          # RakNet-only, which would stop this UDP port serving RakNet clients.
+          # Gate always renders an explicit transport for the managed engine:
+          # "both" keeps RakNet on this UDP port and adds NetherNet on TCP
+          # <port> (built-in signaling) and UDP <port+1> (WebRTC), so open all
+          # three. Set "nethernet" for NetherNet only, or set webrtc-port to
+          # move the WebRTC UDP port. See https://gate.minekube.com/guide/bedrock
+          #transport: both
+          #webrtc-port: 19133
           # Server list display names
           motd1: 'Gate + Geyser Cross-Play'
           motd2: 'Java & Bedrock Together!'
