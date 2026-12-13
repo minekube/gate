@@ -5,6 +5,7 @@ package geyser
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -42,29 +43,44 @@ func holdUDPPort(t *testing.T) int {
 // built-in signaling on TCP bedrock.port, so a success-path test needs the
 // whole socket set free, not just the one UDP port: a port that is free for UDP
 // can still be taken on TCP by an unrelated listener on a busy runner.
+//
+// Candidates come from a fixed range *outside* the OS ephemeral range and all
+// three sockets are bound together before the port is accepted. Asking the
+// kernel for an ephemeral port and then checking its neighbours made this
+// helper fail on busy Windows CI runners ("could not reserve a Bedrock port
+// whose UDP, UDP+1 and TCP sockets are all free", gate#1415 run): the allocator
+// can hand the same port straight back out, and Windows excluded-port ranges
+// overlap the ephemeral range, so one of the two extra binds keeps failing.
 func freeUDPPort(t *testing.T) int {
 	t.Helper()
-	for attempt := 0; attempt < 100; attempt++ {
-		conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero})
-		if err != nil {
-			t.Fatalf("reserve UDP port: %v", err)
-		}
-		port := conn.LocalAddr().(*net.UDPAddr).Port
+	const (
+		firstCandidate = 20000
+		lastCandidate  = 60000
+		attempts       = 200
+	)
+	pick := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(os.Getpid())))
+	for attempt := 0; attempt < attempts; attempt++ {
+		bedrockPort := firstCandidate + pick.IntN(lastCandidate-firstCandidate)
 
-		nextUDP, nextErr := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: port + 1})
-		_ = conn.Close()
-		if nextErr != nil {
+		udp, err := net.ListenPacket("udp", net.JoinHostPort("0.0.0.0", strconv.Itoa(bedrockPort)))
+		if err != nil {
 			continue
 		}
-		tcp, tcpErr := net.Listen("tcp", net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
-		_ = nextUDP.Close()
-		if tcpErr != nil {
+		webRTC, err := net.ListenPacket("udp", net.JoinHostPort("0.0.0.0", strconv.Itoa(bedrockPort+1)))
+		if err != nil {
+			_ = udp.Close()
+			continue
+		}
+		tcp, err := net.Listen("tcp", net.JoinHostPort("0.0.0.0", strconv.Itoa(bedrockPort)))
+		_ = udp.Close()
+		_ = webRTC.Close()
+		if err != nil {
 			continue
 		}
 		_ = tcp.Close()
-		return port
+		return bedrockPort
 	}
-	t.Fatal("could not reserve a Bedrock port whose UDP, UDP+1 and TCP sockets are all free")
+	t.Fatalf("could not reserve a Bedrock port whose UDP, UDP+1 and TCP sockets are all free")
 	return 0
 }
 

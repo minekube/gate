@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -167,7 +168,8 @@ func ParseBedrockAddress(raw any) (string, bool) {
 
 // ParseBedrockPort coerces a bedrock port value, accepting the integer types a
 // YAML or JSON decode can produce plus a numeric string, and rejecting anything
-// outside the port range.
+// outside the port range. json.Number is kept because Gate's HTTP config API
+// decodes JSON with UseNumber, so a merge patch carries ports that way.
 func ParseBedrockPort(raw any) (int, bool) {
 	var text string
 	switch value := raw.(type) {
@@ -182,6 +184,8 @@ func ParseBedrockPort(raw any) (int, bool) {
 			return 0, false
 		}
 		text = strconv.FormatFloat(value, 'f', -1, 64)
+	case json.Number:
+		text = value.String()
 	case string:
 		text = strings.TrimSpace(value)
 	default:

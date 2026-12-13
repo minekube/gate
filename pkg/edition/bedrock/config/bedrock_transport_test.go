@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -204,5 +205,32 @@ func TestReadBedrockTransportSettingsReadsSignaling(t *testing.T) {
 	}
 	if settings.SignalingMode != "nxs" || settings.SignalingPort != 19202 {
 		t.Errorf("signaling = %s:%d, want nxs:19202", settings.SignalingMode, settings.SignalingPort)
+	}
+}
+
+// TestParseBedrockPortAcceptsJSONNumbers guards the encoding/json path: Gate's
+// HTTP config API decodes with UseNumber, so a merge patch delivers ports as
+// json.Number and a decoder that only knew int/float64 would report the
+// operator's own port as unreadable and fail the render.
+func TestParseBedrockPortAcceptsJSONNumbers(t *testing.T) {
+	tests := []struct {
+		raw   any
+		want  int
+		valid bool
+	}{
+		{raw: json.Number("19200"), want: 19200, valid: true},
+		{raw: json.Number("0"), valid: false},
+		{raw: json.Number("70000"), valid: false},
+		{raw: json.Number("soon"), valid: false},
+	}
+	for _, tt := range tests {
+		got, ok := ParseBedrockPort(tt.raw)
+		if ok != tt.valid {
+			t.Errorf("ParseBedrockPort(%#v) ok = %v, want %v", tt.raw, ok, tt.valid)
+			continue
+		}
+		if ok && got != tt.want {
+			t.Errorf("ParseBedrockPort(%#v) = %d, want %d", tt.raw, got, tt.want)
+		}
 	}
 }
