@@ -36,18 +36,48 @@ func holdUDPPort(t *testing.T) int {
 	return conn.LocalAddr().(*net.UDPAddr).Port
 }
 
-// freeUDPPort returns a port that is free when this helper returns.
+// freeUDPPort returns a Bedrock port that is free when this helper returns.
+//
+// Gate renders the managed NetherNet WebRTC UDP port as bedrock.port + 1 and
+// built-in signaling on TCP bedrock.port, so a success-path test needs the
+// whole socket set free, not just the one UDP port: a port that is free for UDP
+// can still be taken on TCP by an unrelated listener on a busy runner.
 func freeUDPPort(t *testing.T) int {
 	t.Helper()
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero})
+	for attempt := 0; attempt < 100; attempt++ {
+		conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero})
+		if err != nil {
+			t.Fatalf("reserve UDP port: %v", err)
+		}
+		port := conn.LocalAddr().(*net.UDPAddr).Port
+
+		nextUDP, nextErr := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: port + 1})
+		_ = conn.Close()
+		if nextErr != nil {
+			continue
+		}
+		tcp, tcpErr := net.Listen("tcp", net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
+		_ = nextUDP.Close()
+		if tcpErr != nil {
+			continue
+		}
+		_ = tcp.Close()
+		return port
+	}
+	t.Fatal("could not reserve a Bedrock port whose UDP, UDP+1 and TCP sockets are all free")
+	return 0
+}
+
+// holdTCPPort occupies a real TCP port on the wildcard address for the whole
+// test, the shape of a foreign holder on the built-in NetherNet signaling port.
+func holdTCPPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", net.JoinHostPort("0.0.0.0", "0"))
 	if err != nil {
-		t.Fatalf("reserve UDP port: %v", err)
+		t.Fatalf("hold TCP port: %v", err)
 	}
-	port := conn.LocalAddr().(*net.UDPAddr).Port
-	if err := conn.Close(); err != nil {
-		t.Fatalf("release UDP port: %v", err)
-	}
-	return port
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln.Addr().(*net.TCPAddr).Port
 }
 
 func liteManagedTestConfig(t *testing.T, overrides map[string]any) *config.Config {

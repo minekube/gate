@@ -239,6 +239,16 @@ func (r *liteManagedRunner) options() (geyserlite.Options, error) {
 		return geyserlite.Options{}, fmt.Errorf("failed to read floodgate key: %w", err)
 	}
 
+	// Render an explicit Geyser transport: since Geyser 26.70 the transport
+	// default is NetherNet-only, which silently stops serving the RakNet UDP
+	// port every existing Bedrock client still uses. See
+	// managed_bedrock_transport.go.
+	overrides, err := effectiveManagedBedrockOverrides(managed.ConfigOverrides)
+	if err != nil {
+		return geyserlite.Options{}, err
+	}
+	warnDeprecatedManagedBedrockTransport(managed.ConfigOverrides)
+
 	return geyserlite.Options{
 		Upstream:        r.cfg.GeyserListenAddr,
 		AuthType:        geyserlite.Floodgate,
@@ -251,8 +261,25 @@ func (r *liteManagedRunner) options() (geyserlite.Options, error) {
 		Version:         managed.Version,
 		Mirror:          managed.Mirror,
 		Offline:         managed.Offline,
-		ConfigOverrides: managed.ConfigOverrides,
+		ConfigOverrides: overrides,
 	}, nil
+}
+
+// warnDeprecatedManagedBedrockTransport names the one operator value that
+// Gate cannot honour on a Geyser 26.70 runtime: RakNet-only no longer exists
+// there, and Geyser rewrites it to NetherNet with a warning of its own. Gate
+// keeps the value (it is the operator's explicit choice, and older runtimes
+// still honour it) but says what it will become.
+func warnDeprecatedManagedBedrockTransport(overrides map[string]any) {
+	settings, ok := readManagedBedrockSettings(overrides)
+	if !ok || settings.Transport != managedBedrockTransportRakNet {
+		return
+	}
+	slog.Default().With("component", "geyserlite.managed").Warn(
+		"bedrock.managed.configOverrides.bedrock.transport = \"raknet\" is RakNet-only, which Geyser 26.70 removed; " +
+			"this runtime rewrites it to \"nethernet\", so RakNet clients will not be able to join. " +
+			"Remove the override to let Gate render \"" + managedBedrockTransportBoth + "\", or set it to \"" +
+			managedBedrockTransportBoth + "\" explicitly.")
 }
 
 func geyserliteMode(mode string) geyserlite.Mode {

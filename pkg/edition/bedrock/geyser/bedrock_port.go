@@ -30,7 +30,7 @@ const (
 )
 
 // BedrockPortUnavailableError reports that the managed Bedrock runtime cannot
-// bind the UDP port Bedrock players need, because this host already serves it.
+// bind a socket Bedrock clients need, because this host already serves it.
 //
 // Unlike a runtime failure, this is knowable before the native runtime is
 // spawned, so it is reported immediately with an actionable message instead of
@@ -38,48 +38,47 @@ const (
 // Java listener up for ten minutes and then stop the whole proxy, dropping
 // every connected Java player over a Bedrock-only misconfiguration.
 type BedrockPortUnavailableError struct {
-	// Addr is the UDP address the managed runtime needs, e.g. "0.0.0.0:19132".
+	// Addr is the address the managed runtime needs, e.g. "0.0.0.0:19132".
 	Addr string
 	// Err is the underlying bind failure, e.g. "address already in use".
 	Err error
+	// Network is "udp" or "tcp": Geyser serves RakNet and WebRTC over UDP and
+	// built-in NetherNet signaling over TCP.
+	Network string
+	// Role names the service that needs the socket, e.g. "RakNet" or
+	// "NetherNet (WebRTC)".
+	Role string
 }
 
 func (e *BedrockPortUnavailableError) Error() string {
-	return fmt.Sprintf("managed Bedrock UDP listener %s is already in use by another process on this host "+
-		"(Address already in use: %v); stop the other Geyser or Bedrock server (or a previous Gate's "+
-		"Geyser that has not exited yet), or set bedrock.managed.configOverrides.bedrock.port to a free port",
-		e.Addr, e.Err)
+	hint := "stop the other Geyser or Bedrock server (or a previous Gate's " +
+		"Geyser that has not exited yet), or set bedrock.managed.configOverrides.bedrock.port to a free port"
+	switch e.Role {
+	case managedBedrockRoleWebRTC:
+		hint = "stop the other process holding it, or set bedrock.managed.configOverrides.bedrock.webrtc-port " +
+			"to a free UDP port (NetherNet needs its own UDP port beside RakNet's)"
+	case managedBedrockRoleSignaling:
+		hint = "stop the other process holding it, or set bedrock.managed.configOverrides.bedrock.signaling.port " +
+			"to a free TCP port (Bedrock clients fetch their NetherNet connect info over TCP)"
+	}
+	return fmt.Sprintf("managed Bedrock %s listener %s (%s) is already in use by another process on this host "+
+		"(Address already in use: %v); %s",
+		e.Network, e.Addr, e.Role, e.Err, hint)
 }
 
 func (e *BedrockPortUnavailableError) Unwrap() error { return e.Err }
 
-// managedBedrockListenAddr returns the UDP address the managed runtime will
-// bind for Bedrock clients, derived exactly like geyserlite derives its
-// bedrock.address/bedrock.port config. It reports false when the overrides
-// cannot be modelled, in which case the caller must leave the runtime to
-// report its own failure: guessing must never stop a working Gate.
+// managedBedrockListenAddr returns the address of the RakNet-side Bedrock
+// listener the managed runtime binds, derived exactly like geyserlite derives
+// its bedrock.address/bedrock.port config. It reports false when the overrides
+// cannot be modelled, in which case the caller must leave the runtime to report
+// its own failure: guessing must never stop a working Gate.
 func managedBedrockListenAddr(overrides map[string]any) (string, bool) {
-	address := managedBedrockDefaultAddress
-	port := managedBedrockDefaultPort
-
-	bedrock, _ := overrides["bedrock"].(map[string]any)
-	if raw, ok := bedrock["address"]; ok {
-		value, ok := bedrockAddressValue(raw)
-		if !ok {
-			return "", false
-		}
-		if value != "" {
-			address = value
-		}
+	settings, ok := readManagedBedrockSettings(overrides)
+	if !ok {
+		return "", false
 	}
-	if raw, ok := bedrock["port"]; ok {
-		value, ok := bedrockPortValue(raw)
-		if !ok {
-			return "", false
-		}
-		port = value
-	}
-	return net.JoinHostPort(address, strconv.Itoa(port)), true
+	return net.JoinHostPort(settings.Address, strconv.Itoa(settings.Port)), true
 }
 
 // bedrockAddressValue accepts the override spellings a YAML or JSON config can
@@ -141,16 +140,20 @@ func addrInUse(err error) bool {
 	return errors.As(err, &errno) && errno == wsaEAddrInUse
 }
 
-// checkBedrockListenPort reports whether the managed runtime can still bind the
-// Bedrock UDP listener, so a foreign listener is reported within milliseconds
-// instead of as a startup timeout after liteManagedStartupTimeout.
+// checkBedrockListenPort reports whether the managed runtime can still bind
+// every Bedrock socket its rendered transport needs, so a foreign listener is
+// reported within milliseconds instead of as a startup timeout after
+// liteManagedStartupTimeout - or, worse, hidden behind a healthy runtime that
+// serves half the Bedrock clients.
 //
 // Only EADDRINUSE is treated as a conflict. Any other bind failure (an address
 // this host does not own, descriptor limits) is left to the runtime and the
-// startup timeout: the probe must never fabricate a port conflict.
+// startup timeout: the probe must never fabricate a port conflict. An override
+// map that cannot be modelled is likewise left to the runtime, and a validation
+// error surfaces from options() instead.
 //
-// The probe binds the socket and closes it again before the runtime starts, so
-// it never holds the port the runtime needs. It does not set SO_REUSEADDR, and
+// The probe binds each socket and closes it again before the runtime starts, so
+// it never holds a port the runtime needs. It does not set SO_REUSEADDR, and
 // neither does the runtime: measured against the released v0.5.30 native binary
 // (2026-09-26), a holder that sets SO_REUSEADDR blocks the runtime exactly like
 // one that does not ("Failed to start Geyser on 0.0.0.0:19132", java.net
@@ -158,14 +161,53 @@ func addrInUse(err error) bool {
 // "Started Geyser on UDP port 19132". A probe that cannot bind therefore
 // cannot disagree with the runtime.
 func (r *liteManagedRunner) checkBedrockListenPort() error {
-	addr, ok := managedBedrockListenAddr(r.cfg.GetManaged().ConfigOverrides)
+	overrides, err := effectiveManagedBedrockOverrides(r.cfg.GetManaged().ConfigOverrides)
+	if err != nil {
+		// options() reports the same validation error; the probe only speaks
+		// about sockets.
+		return nil
+	}
+	listeners, ok := managedBedrockListeners(overrides)
 	if !ok {
 		return nil
 	}
-	conn, err := net.ListenPacket("udp", addr)
+	for _, listener := range listeners {
+		if err := probeManagedBedrockListener(listener); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// probeManagedBedrockListener reports an EADDRINUSE hold on one Bedrock socket.
+func probeManagedBedrockListener(listener managedBedrockListener) error {
+	if listener.Network == "tcp" {
+		ln, err := net.Listen("tcp", listener.Addr)
+		if err != nil {
+			if addrInUse(err) {
+				return &BedrockPortUnavailableError{
+					Addr:    listener.Addr,
+					Err:     err,
+					Network: listener.Network,
+					Role:    listener.Role,
+				}
+			}
+			return nil
+		}
+		// Release immediately: the native runtime, not the probe, owns this port.
+		_ = ln.Close()
+		return nil
+	}
+
+	conn, err := net.ListenPacket("udp", listener.Addr)
 	if err != nil {
 		if addrInUse(err) {
-			return &BedrockPortUnavailableError{Addr: addr, Err: err}
+			return &BedrockPortUnavailableError{
+				Addr:    listener.Addr,
+				Err:     err,
+				Network: listener.Network,
+				Role:    listener.Role,
+			}
 		}
 		return nil
 	}
