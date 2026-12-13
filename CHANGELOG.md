@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.2](https://github.com/minekube/gate/compare/v0.84.1...v0.84.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **bedrock:** pin the managed Geyser transport so the geyserlite 26.70 bump cannot go NetherNet-only ([#1413](https://github.com/minekube/gate/issues/1413)) ([74e46ad](https://github.com/minekube/gate/commit/74e46ad28fa5e74d54aa311e81b64da661672144))
+
 ## [0.84.1](https://github.com/minekube/gate/compare/v0.84.0...v0.84.1) (2026-12-13)
 
 
