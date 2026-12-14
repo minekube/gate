@@ -38,6 +38,10 @@ type Decoder struct {
 	// another goroutine is blocked in Decode (waiting for network I/O).
 	registry atomic.Pointer[state.ProtocolRegistry]
 	state    atomic.Pointer[state.Registry]
+	// registryMu serializes state/protocol registry updates so SetState and
+	// SetProtocol cannot interleave and lose one another's change. Decode only
+	// reads the atomic pointers and never takes registryMu.
+	registryMu sync.Mutex
 }
 
 var _ proto.PacketDecoder = (*Decoder)(nil)
@@ -91,16 +95,20 @@ func (fr *fullReader) Read(p []byte) (int, error) { return io.ReadFull(fr.Reader
 // This is safe to call while Decode is blocked on network I/O in another
 // goroutine — the new state takes effect on the next packet decode.
 func (d *Decoder) SetState(newState *state.Registry) {
+	d.registryMu.Lock()
 	d.state.Store(newState)
 	protocol := d.registry.Load().Protocol
 	d.registry.Store(state.FromDirection(d.direction, newState, protocol))
+	d.registryMu.Unlock()
 }
 
 // SetProtocol changes the decoder's protocol version.
 // Safe to call concurrently with Decode.
 func (d *Decoder) SetProtocol(protocol proto.Protocol) {
+	d.registryMu.Lock()
 	currentState := d.state.Load()
 	d.registry.Store(state.FromDirection(d.direction, currentState, protocol))
+	d.registryMu.Unlock()
 }
 
 func (d *Decoder) SetReader(rd io.Reader) {

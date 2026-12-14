@@ -2,6 +2,7 @@ package queue
 
 import (
 	"errors"
+	"sync"
 
 	"github.com/edwingeng/deque/v2"
 	"go.minekube.com/gate/pkg/edition/java/proto/state"
@@ -27,6 +28,7 @@ type PlayPacketQueue struct {
 	registry        *state.ProtocolRegistry
 	queue           *deque.Deque[proto.Packet]
 	protocolVersion proto.Protocol
+	mu              sync.Mutex // Protects queue
 }
 
 // NewPlayPacketQueue creates a new PlayPacketQueue with the given protocol version, and direction.
@@ -46,6 +48,8 @@ func (h *PlayPacketQueue) Queue(packet proto.Packet) (bool, error) {
 	if h == nil {
 		return false, nil
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if _, ok := h.registry.PacketID(packet); !ok {
 		if h.queue.Len() >= maxQueueLen {
 			return false, ErrQueueFull
@@ -57,7 +61,8 @@ func (h *PlayPacketQueue) Queue(packet proto.Packet) (bool, error) {
 }
 
 // ReleaseQueue releases all packets in the queue to the sink packet writer.
-// It iterates over the queue, buffering each packet and flushing the sink.
+// It drains the queue under the mutex, then calls the sinks without holding it
+// so they may safely re-enter the queue or block on I/O.
 func (h *PlayPacketQueue) ReleaseQueue(
 	buffer func(proto.Packet) error,
 	flush func() error,
@@ -65,9 +70,15 @@ func (h *PlayPacketQueue) ReleaseQueue(
 	if h == nil {
 		return nil
 	}
-	var ok bool
+	h.mu.Lock()
+	packets := make([]proto.Packet, 0, h.queue.Len())
 	for h.queue.Len() != 0 {
-		packet := h.queue.PopFront()
+		packets = append(packets, h.queue.PopFront())
+	}
+	h.mu.Unlock()
+
+	var ok bool
+	for _, packet := range packets {
 		if err := buffer(packet); err != nil {
 			return err
 		}
