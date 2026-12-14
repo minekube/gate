@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.6](https://github.com/minekube/gate/compare/v0.84.5...v0.84.6) (2026-12-14)
+
+
+### Bug Fixes
+
+* **proxy:** snapshot player registry in DisconnectAll and Players ([#1424](https://github.com/minekube/gate/issues/1424)) ([a7d68a4](https://github.com/minekube/gate/commit/a7d68a494ed6151fb8c00bc17ad14806ba3886aa))
+
 ## [0.84.5](https://github.com/minekube/gate/compare/v0.84.4...v0.84.5) (2026-12-14)
 
 
