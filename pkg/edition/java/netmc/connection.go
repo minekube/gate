@@ -181,12 +181,12 @@ func NewMinecraftConn(
 		rd:            NewReaderWithContext(ctx, base, in, readTimeout, log),
 		wr:            NewWriter(base, out, writeTimeout, compressionLevel, log),
 		state:         state.Handshake,
-		protocol:      version.Minecraft_1_7_2.Protocol,
 		connType:      phase.Undetermined,
 		direction:     direction,
 		autoReading:   newStateControl(true),
 		packetLimiter: packetLimiter,
 	}
+	c.protocol.Store(int32(version.Minecraft_1_7_2.Protocol))
 	c.sessionHandlerMu.sessionHandlers = make(map[*state.Registry]SessionHandler)
 	return c, c.startReadLoop
 }
@@ -218,7 +218,7 @@ type minecraftConn struct {
 	closeOnce       sync.Once   // Makes sure the connection is closed once, while blocking proceeding calls.
 	knownDisconnect atomic.Bool // Silences disconnect (any error is known)
 
-	protocol proto.Protocol // Client's protocol version.
+	protocol atomic.Int32 // Client's protocol version.
 
 	// coalescedFlushPending is set while a flush of WriteCoalesced payloads is
 	// scheduled, so a burst arms a single timer.
@@ -296,7 +296,7 @@ func (c *minecraftConn) startReadLoop() {
 				attribute.String("packet.type", fmt.Sprintf("%T", packetCtx.Packet)),
 				attribute.String("packet.dump", fmt.Sprintf("%+v", spew.Sdump(packetCtx.Packet))),
 				attribute.Stringer("packet.direction", c.direction),
-				attribute.Stringer("conn.state", c.state),
+				attribute.Stringer("conn.state", c.State()),
 				attribute.String("conn.sessionHandler", fmt.Sprintf("%T", sessionHandler)),
 			))
 			defer span.End()
@@ -418,10 +418,7 @@ func (c *minecraftConn) bufferPacket(packet proto.Packet, canQueue bool) (err er
 		}
 	}()
 	if canQueue {
-		c.mu.Lock()
-		playPacketQueue := c.playPacketQueue
-		c.mu.Unlock()
-		queued, queueErr := playPacketQueue.Queue(packet)
+		queued, queueErr := c.queuePlayPacket(packet)
 		if queueErr != nil {
 			return queueErr
 		}
@@ -435,6 +432,20 @@ func (c *minecraftConn) bufferPacket(packet proto.Packet, canQueue bool) (err er
 	return err
 }
 
+// queuePlayPacket enqueues packet on the active play packet queue while
+// holding c.mu, so a concurrent state transition cannot detach and release the
+// queue between reading the pointer and enqueueing. Queue only touches its own
+// in-memory deque, so holding c.mu here never blocks on socket I/O.
+func (c *minecraftConn) queuePlayPacket(packet proto.Packet) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.playPacketQueue == nil {
+		return false, nil
+	}
+	return c.playPacketQueue.Queue(packet)
+}
+
+// BufferPayload writes payload (containing packet id + data) to the connection's write buffer.
 func (c *minecraftConn) BufferPayload(payload []byte) (err error) {
 	if Closed(c) {
 		return ErrClosedConn
@@ -676,11 +687,11 @@ func (c *minecraftConn) LocalAddr() net.Addr {
 }
 
 func (c *minecraftConn) Protocol() proto.Protocol {
-	return c.protocol
+	return proto.Protocol(c.protocol.Load())
 }
 
 func (c *minecraftConn) SetProtocol(protocol proto.Protocol) {
-	c.protocol = protocol
+	c.protocol.Store(int32(protocol))
 	c.rd.SetProtocol(protocol)
 	c.wr.SetProtocol(protocol)
 	// TODO remove minecraft de/encoder when legacy handshake handling
@@ -700,9 +711,14 @@ func (c *minecraftConn) SetState(s *state.Registry) {
 	c.rd.SetState(s)
 	c.wr.SetState(s)
 
-	c.ensurePlayPacketQueue(s.State) // 1.20.2+
+	releaseQueue := c.ensurePlayPacketQueue(s.State) // 1.20.2+
 
 	c.mu.Unlock()
+
+	// Release outside c.mu: buffering and flushing may block on the socket and
+	// a failed write closes the connection, whose Disconnected callback can
+	// read connection state and would deadlock while c.mu is held.
+	c.releasePlayPacketQueue(releaseQueue)
 
 	if prevState != s {
 		c.log.V(1).Info("update state", "previous", prevState, "new", s)
@@ -712,41 +728,52 @@ func (c *minecraftConn) SetState(s *state.Registry) {
 func (c *minecraftConn) SetOutboundState(s *state.Registry) {
 	c.mu.Lock()
 	c.wr.SetState(s)
-	c.ensurePlayPacketQueue(s.State)
+	releaseQueue := c.ensurePlayPacketQueue(s.State)
 	c.mu.Unlock()
+
+	c.releasePlayPacketQueue(releaseQueue)
 
 	c.log.V(1).Info("update outbound state", "new", s)
 }
 
 func (c *minecraftConn) EnablePlayPacketQueue() {
-	if c.mu.TryLock() {
-		defer c.mu.Unlock()
-	}
+	c.mu.Lock()
 	c.activatePlayPacketQueue()
+	c.mu.Unlock()
 }
 
 // calling function must hold c.mu
 func (c *minecraftConn) activatePlayPacketQueue() {
 	// Activate the play packet queue if not already
 	if c.playPacketQueue == nil {
-		c.playPacketQueue = queue.NewPlayPacketQueue(c.protocol, c.Writer().Direction())
+		c.playPacketQueue = queue.NewPlayPacketQueue(
+			proto.Protocol(c.protocol.Load()), c.Writer().Direction())
 	}
 }
 
 // ensurePlayPacketQueue ensures the play packet queue is activated or deactivated
-// when the connection enters or leaves the play state. See PlayPacketQueue struct for more info.
-func (c *minecraftConn) ensurePlayPacketQueue(newState states.State) {
+// when the connection enters or leaves the play state, and returns a detached
+// queue that the caller must release after unlocking c.mu. See PlayPacketQueue.
+//
+// Calling function must hold c.mu.
+func (c *minecraftConn) ensurePlayPacketQueue(newState states.State) *queue.PlayPacketQueue {
 	if newState == states.ConfigState { // state exists since 1.20.2+
 		c.activatePlayPacketQueue()
-		return
+		return nil
 	}
 
-	// Remove the play packet queue if it exists
-	if c.playPacketQueue != nil {
-		if err := c.playPacketQueue.ReleaseQueue(c.bufferNoQueue, c.Flush); err != nil {
-			c.log.Error(err, "error releasing play packet queue")
-		}
-		c.playPacketQueue = nil
+	// Detach the queue; its ReleaseQueue callbacks run outside c.mu.
+	releaseQueue := c.playPacketQueue
+	c.playPacketQueue = nil
+	return releaseQueue
+}
+
+func (c *minecraftConn) releasePlayPacketQueue(q *queue.PlayPacketQueue) {
+	if q == nil {
+		return
+	}
+	if err := q.ReleaseQueue(c.bufferNoQueue, c.Flush); err != nil {
+		c.log.Error(err, "error releasing play packet queue")
 	}
 }
 
@@ -822,15 +849,16 @@ func (c *minecraftConn) SwitchSessionHandler(registry *state.Registry) bool {
 	}
 
 	c.sessionHandlerMu.Lock()
-	defer c.sessionHandlerMu.Unlock()
 
 	handler, ok := c.sessionHandlerMu.sessionHandlers[registry]
 	if !ok {
+		c.sessionHandlerMu.Unlock()
 		return false
 	}
 
 	if c.sessionHandlerMu.activeSessionHandler == handler {
 		c.SetState(registry)
+		c.sessionHandlerMu.Unlock()
 
 		// The handler is already active, no need to switch
 		c.log.V(1).WithName("SwitchSessionHandler").Info("session handler already active, no need to switch", "state", registry.String(), "handler", fmt.Sprintf("%T", handler))
@@ -843,6 +871,9 @@ func (c *minecraftConn) SwitchSessionHandler(registry *state.Registry) bool {
 
 	c.sessionHandlerMu.activeSessionHandler = handler
 	c.SetState(registry)
+	// Unlock before Activated: an activated handler may call back into the
+	// connection (for example authSessionHandler activating the play handler).
+	c.sessionHandlerMu.Unlock()
 	handler.Activated()
 
 	c.log.V(1).WithName("SwitchSessionHandler").
