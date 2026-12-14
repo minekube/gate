@@ -27,10 +27,10 @@ import (
 type backendLoginSessionHandler struct {
 	*sessionHandlerDeps
 
-	serverConn    *serverConnection
-	requestCtx    *connRequestCxt
-	listenDoneCtx chan struct{}
-	log           logr.Logger
+	serverConn *serverConnection
+	requestCtx *connRequestCxt
+	listenDone backendListenDone
+	log        logr.Logger
 
 	informationForwarded atomic.Bool
 
@@ -57,15 +57,18 @@ func newBackendLoginSessionHandler(
 }
 
 func (b *backendLoginSessionHandler) Activated() {
-	b.listenDoneCtx = make(chan struct{})
+	done := b.listenDone.start()
+	if done == nil {
+		return // deactivated before this late activation ran
+	}
 	go func() {
 		select {
-		case <-b.listenDoneCtx:
+		case <-done:
 		case <-b.requestCtx.Done():
 			// We must check again since request context
 			// may be canceled before Deactivated() was run.
 			select {
-			case <-b.listenDoneCtx:
+			case <-done:
 				return
 			default:
 				b.requestCtx.result(nil, errors.New(
@@ -77,9 +80,7 @@ func (b *backendLoginSessionHandler) Activated() {
 }
 
 func (b *backendLoginSessionHandler) Deactivated() {
-	if b.listenDoneCtx != nil {
-		close(b.listenDoneCtx)
-	}
+	b.listenDone.stop()
 }
 
 func (b *backendLoginSessionHandler) HandlePacket(pc *proto.PacketContext) {
