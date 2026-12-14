@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.7](https://github.com/minekube/gate/compare/v0.84.6...v0.84.7) (2026-12-14)
+
+
+### Bug Fixes
+
+* **proxy:** guard shared session id with the player registry lock ([#1426](https://github.com/minekube/gate/issues/1426)) ([3bb8f04](https://github.com/minekube/gate/commit/3bb8f048e51e89c638342dc2a7f25df84dfbfe1f))
+
 ## [0.84.6](https://github.com/minekube/gate/compare/v0.84.5...v0.84.6) (2026-12-14)
 
 
