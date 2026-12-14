@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.8](https://github.com/minekube/gate/compare/v0.84.7...v0.84.8) (2026-12-14)
+
+
+### Bug Fixes
+
+* **proxy:** close backend sockets on handshake errors and sync auth session state ([#1428](https://github.com/minekube/gate/issues/1428)) ([e5cbd29](https://github.com/minekube/gate/commit/e5cbd2914441e70abbff32321617229557b9e4fa))
+
 ## [0.84.7](https://github.com/minekube/gate/compare/v0.84.6...v0.84.7) (2026-12-14)
 
 
