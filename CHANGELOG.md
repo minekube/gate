@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.9](https://github.com/minekube/gate/compare/v0.84.8...v0.84.9) (2026-12-14)
+
+
+### Bug Fixes
+
+* **proxy:** guard backend login completion and response write failures ([#1430](https://github.com/minekube/gate/issues/1430)) ([e17d569](https://github.com/minekube/gate/commit/e17d5694ff85137dda84da459391268ebf994716))
+
 ## [0.84.8](https://github.com/minekube/gate/compare/v0.84.7...v0.84.8) (2026-12-14)
 
 
