@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.10](https://github.com/minekube/gate/compare/v0.84.9...v0.84.10) (2026-12-14)
+
+
+### Bug Fixes
+
+* **netmc:** resolve protocol, play queue and session handler races ([#1432](https://github.com/minekube/gate/issues/1432)) ([20c7ec2](https://github.com/minekube/gate/commit/20c7ec267bbfc9d36676db057658c70887560c4d))
+
 ## [0.84.9](https://github.com/minekube/gate/compare/v0.84.8...v0.84.9) (2026-12-14)
 
 
