@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.5](https://github.com/minekube/gate/compare/v0.84.4...v0.84.5) (2026-12-14)
+
+
+### Bug Fixes
+
+* **proxy:** synchronize backend listen-phase watcher lifecycle ([#1422](https://github.com/minekube/gate/issues/1422)) ([eb028bd](https://github.com/minekube/gate/commit/eb028bd4ac9be17e5b874eaeb2c4789331bc3aa3))
+
 ## [0.84.4](https://github.com/minekube/gate/compare/v0.84.3...v0.84.4) (2026-12-13)
 
 
