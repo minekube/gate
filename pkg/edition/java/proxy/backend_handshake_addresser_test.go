@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -58,7 +59,7 @@ func TestStartHandshakeReturnsBackendHandshakeAddresserErrorBeforeBufferingHands
 	backendConn := &testMinecraftConn{}
 	serverConn.connection = backendConn
 
-	_, err := serverConn.startHandshake(func() {}, make(chan *connResponse, 1))
+	_, err := serverConn.startHandshake(context.Background(), func() {}, make(chan *connResponse, 1))
 
 	require.ErrorIs(t, err, wantErr)
 	require.Empty(t, backendConn.writtenPackets)
@@ -145,7 +146,7 @@ func TestStartHandshakeBuffersBackendHandshakeAddress(t *testing.T) {
 	resultChan := make(chan *connResponse, 1)
 	resultChan <- &connResponse{connectionResult: &connectionResult{}}
 
-	_, err := serverConn.startHandshake(func() {}, resultChan)
+	_, err := serverConn.startHandshake(context.Background(), func() {}, resultChan)
 
 	require.NoError(t, err)
 	require.Len(t, backendConn.writtenPackets, 2)
