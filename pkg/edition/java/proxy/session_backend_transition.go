@@ -24,7 +24,7 @@ type backendTransitionSessionHandler struct {
 	serverConn                *serverConnection
 	requestCtx                *connRequestCxt
 	bungeeCordMessageRecorder bungeecord.MessageResponder
-	listenDoneCtx             chan struct{}
+	listenDone                backendListenDone
 	log                       logr.Logger
 }
 
@@ -45,15 +45,18 @@ func newBackendTransitionSessionHandler(
 }
 
 func (b *backendTransitionSessionHandler) Activated() {
-	b.listenDoneCtx = make(chan struct{})
+	done := b.listenDone.start()
+	if done == nil {
+		return // deactivated before this late activation ran
+	}
 	go func() {
 		select {
-		case <-b.listenDoneCtx:
+		case <-done:
 		case <-b.requestCtx.Done():
 			// We must check again since request context
 			// may be canceled before Deactivated() was run.
 			select {
-			case <-b.listenDoneCtx:
+			case <-done:
 				return
 			default:
 				b.requestCtx.result(nil, errors.New(
@@ -65,9 +68,7 @@ func (b *backendTransitionSessionHandler) Activated() {
 }
 
 func (b *backendTransitionSessionHandler) Deactivated() {
-	if b.listenDoneCtx != nil {
-		close(b.listenDoneCtx)
-	}
+	b.listenDone.stop()
 }
 
 func (b *backendTransitionSessionHandler) HandlePacket(pc *proto.PacketContext) {
