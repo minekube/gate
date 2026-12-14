@@ -209,6 +209,16 @@ func (a *authSessionHandler) completeLoginProtocolPhaseAndInitialize(player *con
 		return
 	}
 
+	// Re-check right before registration: a concurrent disconnect while event
+	// callbacks ran must not leave an already-closed session registered.
+	if !player.Active() {
+		a.eventMgr.Fire(&DisconnectEvent{
+			player:      player,
+			loginStatus: CanceledByUserBeforeCompleteLoginStatus,
+		})
+		return
+	}
+
 	if !a.registrar.registerConnection(player) {
 		player.Disconnect(alreadyConnected)
 		return

@@ -33,6 +33,10 @@ type backendLoginSessionHandler struct {
 	log        logr.Logger
 
 	informationForwarded atomic.Bool
+	// finished claims the login phase's terminal transition (success or
+	// failure) so the context-cancellation watcher cannot later disconnect a
+	// login that has already completed or moved on.
+	finished atomic.Bool
 
 	// pendingCompressionThreshold is the threshold the 26.4+ backend announced in
 	// SetCompression. Since 26.4 that packet only announces it; the backend's
@@ -71,16 +75,37 @@ func (b *backendLoginSessionHandler) Activated() {
 			case <-done:
 				return
 			default:
-				b.requestCtx.result(nil, errors.New(
-					"context deadline exceeded while logging into backend server"))
-				b.serverConn.disconnect()
 			}
+			if !b.finishLogin() {
+				return // login already completed or failed
+			}
+			b.requestCtx.result(nil, errors.New(
+				"context deadline exceeded while logging into backend server"))
+			b.serverConn.disconnect()
 		}
 	}()
 }
 
 func (b *backendLoginSessionHandler) Deactivated() {
 	b.listenDone.stop()
+}
+
+// finishLogin atomically claims the login phase's terminal transition. It
+// reports false when another path already claimed it, making late watcher and
+// success transitions no-ops against each other.
+func (b *backendLoginSessionHandler) finishLogin() bool {
+	return b.finished.CompareAndSwap(false, true)
+}
+
+// failLogin claims the terminal transition, fails the waiting connection
+// request and closes the backend connection. It is a no-op if login already
+// finished through another path.
+func (b *backendLoginSessionHandler) failLogin(err error) {
+	if !b.finishLogin() {
+		return
+	}
+	b.requestCtx.result(nil, err)
+	b.serverConn.disconnect()
 }
 
 func (b *backendLoginSessionHandler) HandlePacket(pc *proto.PacketContext) {
@@ -142,11 +167,12 @@ func (b *backendLoginSessionHandler) handleLoginPluginMessage(p *packet.LoginPlu
 			b.serverConn.disconnect()
 			return
 		}
-		if mc.WritePacket(&packet.LoginPluginResponse{
+		if err := mc.WritePacket(&packet.LoginPluginResponse{
 			ID:      p.ID,
 			Success: true,
 			Data:    forwardingData,
-		}) != nil {
+		}); err != nil {
+			b.failLogin(err)
 			return
 		}
 		b.informationForwarded.Store(true)
@@ -186,10 +212,12 @@ func (b *backendLoginSessionHandler) handleLoginPluginMessage(p *packet.LoginPlu
 
 	// Don't understand, fire event if we have subscribers
 	if !b.eventMgr.HasSubscriber(&ServerLoginPluginMessageEvent{}) {
-		_ = mc.WritePacket(&packet.LoginPluginResponse{
+		if err := mc.WritePacket(&packet.LoginPluginResponse{
 			ID:      p.ID,
 			Success: false,
-		})
+		}); err != nil {
+			b.failLogin(err)
+		}
 		return
 	}
 
@@ -206,17 +234,21 @@ func (b *backendLoginSessionHandler) handleLoginPluginMessage(p *packet.LoginPlu
 	}
 	b.eventMgr.Fire(e)
 	if e.Result().Allowed() {
-		_ = mc.WritePacket(&packet.LoginPluginResponse{
+		if err := mc.WritePacket(&packet.LoginPluginResponse{
 			ID:      p.ID,
 			Success: true,
 			Data:    e.Result().Response,
-		})
+		}); err != nil {
+			b.failLogin(err)
+		}
 		return
 	}
-	_ = mc.WritePacket(&packet.LoginPluginResponse{
+	if err := mc.WritePacket(&packet.LoginPluginResponse{
 		ID:      p.ID,
 		Success: false,
-	})
+	}); err != nil {
+		b.failLogin(err)
+	}
 }
 
 func (b *backendLoginSessionHandler) handleDisconnect(p *packet.Disconnect) {
@@ -279,6 +311,9 @@ var velocityIpForwardingFailure = &component.Text{
 }
 
 func (b *backendLoginSessionHandler) handleServerLoginSuccess(success *packet.ServerLoginSuccess) {
+	if !b.finishLogin() {
+		return
+	}
 	successOptions := success.Options
 	if b.config().Forwarding.Mode == config.VelocityForwardingMode && !b.informationForwarded.Load() {
 		b.requestCtx.result(disconnectResult(velocityIpForwardingFailure, b.serverConn.server, true), nil)
