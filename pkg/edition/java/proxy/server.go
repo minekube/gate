@@ -472,6 +472,14 @@ func (s *serverConnection) connect(ctx context.Context) (result *connectionResul
 	if err != nil {
 		return nil, fmt.Errorf("error connecting to backend server %q: %w", s.server.ServerInfo().Name(), err)
 	}
+	// Close the dialed socket on any error before the netmc connection below
+	// takes ownership of it.
+	connOwned := true
+	defer func() {
+		if connOwned {
+			_ = conn.Close()
+		}
+	}()
 	// A dynamic backend is dialled through the translation bridge. Keep the
 	// bridge's failure reader with this connection, so the login teardown can
 	// name the backend the bridge could not reach.
@@ -512,6 +520,11 @@ func (s *serverConnection) connect(ctx context.Context) (result *connectionResul
 		s.config().Compression.Level,
 		nil, // backend connections are trusted; no serverbound rate limit
 	)
+	// From here on the netmc connection owns the dialed socket; closing
+	// serverMc closes the underlying conn.
+	connOwned = false
+	// Buffered so a late result never blocks a handler after startHandshake
+	// exits early on cancellation or skipped activation.
 	resultChan := make(chan *connResponse, 1)
 
 	// Kick off the connection process...
@@ -542,10 +555,11 @@ func (s *serverConnection) connect(ctx context.Context) (result *connectionResul
 	s.mu.Unlock()
 
 	debug.Info("establishing player connection with server...")
-	return s.startHandshake(readLoop, resultChan)
+	return s.startHandshake(ctx, readLoop, resultChan)
 }
 
 func (s *serverConnection) startHandshake(
+	ctx context.Context,
 	readLoop func(),
 	resultChan chan *connResponse,
 ) (*connectionResult, error) {
@@ -553,6 +567,13 @@ func (s *serverConnection) startHandshake(
 	if !ok {
 		return nil, netmc.ErrClosedConn
 	}
+	// Close the backend socket if we fail before the read loop owns it.
+	owned := true
+	defer func() {
+		if owned {
+			_ = serverMc.Close()
+		}
+	}()
 
 	// Initiate the handshake.
 	protocol := s.player.Protocol()
@@ -601,11 +622,17 @@ func (s *serverConnection) startHandshake(
 		return nil, fmt.Errorf("error writing ServerLogin packet to server connection: %w", err)
 	}
 	s.setBackendStage(backendStageLogin)
+	owned = false
 	go readLoop()
 
-	// Block until we get a result
-	r := <-resultChan
-	return r.connectionResult, r.error
+	// Block until we get a result or the request context is canceled.
+	select {
+	case r := <-resultChan:
+		return r.connectionResult, r.error
+	case <-ctx.Done():
+		s.disconnect()
+		return nil, ctx.Err()
+	}
 }
 
 func (s *serverConnection) createLegacyForwardingAddress() string {

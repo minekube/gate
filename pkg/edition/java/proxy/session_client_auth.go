@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 
 	"github.com/go-logr/logr"
@@ -37,7 +38,8 @@ type authSessionHandler struct {
 	// when the client acknowledges the LoginSuccess that carries the option.
 	pendingCompressionThreshold int
 
-	connectedPlayer *connectedPlayer
+	connectedPlayer atomic.Pointer[connectedPlayer]
+	disconnectOnce  sync.Once
 }
 
 type authLoginState int
@@ -76,11 +78,13 @@ func newAuthSessionHandler(
 }
 
 func (a *authSessionHandler) Disconnected() {
-	defer a.inbound.cleanup()
-	observeAuthDisconnect(a.inbound.Context())
-	if a.connectedPlayer != nil {
-		a.connectedPlayer.teardown()
-	}
+	a.disconnectOnce.Do(func() {
+		defer a.inbound.cleanup()
+		observeAuthDisconnect(a.inbound.Context())
+		if player := a.connectedPlayer.Load(); player != nil {
+			player.teardown()
+		}
+	})
 }
 
 func observeAuthDisconnect(ctx context.Context) {
@@ -114,7 +118,7 @@ func (a *authSessionHandler) Activated() {
 		a.inbound.IdentifiedKey(),
 		a.sessionHandlerDeps,
 	)
-	a.connectedPlayer = player
+	a.connectedPlayer.Store(player)
 	if !a.registrar.canRegisterConnection(player) {
 		player.Disconnect(alreadyConnected)
 		return
@@ -254,8 +258,8 @@ func (a *authSessionHandler) completeLoginProtocolPhaseAndInitialize(player *con
 
 	if a.inbound.Protocol().Lower(version.Minecraft_1_20_2) {
 		a.loginState.Store(&acknowledgedAuthLoginState)
-		a.connectedPlayer.MinecraftConn.SetActiveSessionHandler(state.Play,
-			newInitialConnectSessionHandler(a.connectedPlayer))
+		player.MinecraftConn.SetActiveSessionHandler(state.Play,
+			newInitialConnectSessionHandler(player))
 
 		a.eventMgr.Fire(&PostLoginEvent{player: player})
 		a.connectToInitialServer(player)
@@ -289,22 +293,26 @@ func (a *authSessionHandler) connectToInitialServer(player *connectedPlayer) {
 func (a *authSessionHandler) Deactivated() {}
 
 func (a *authSessionHandler) HandlePacket(pc *proto.PacketContext) {
+	player := a.connectedPlayer.Load()
 	switch t := pc.Packet.(type) {
 	case *packet.LoginAcknowledged:
-		a.handleLoginAcknowledged()
+		a.handleLoginAcknowledged(player)
 	case *packet.LoginPluginResponse:
 		a.handleLoginPluginResponse(t)
 	case *cookie.CookieResponse:
-		a.handleCookieResponse(t)
+		a.handleCookieResponse(player, t)
 	default:
+		playerName := "<none>"
+		if player != nil {
+			playerName = player.String()
+		}
 		a.log.Info("unexpected packet during auth session",
 			"packet", pc.Packet,
 			"packet_id", pc.PacketID,
-			"player", a.connectedPlayer.String(),
+			"player", playerName,
 		)
 		_ = a.inbound.delegate.Close()
 	}
-
 }
 
 func (a *authSessionHandler) handleLoginPluginResponse(p *packet.LoginPluginResponse) {
@@ -317,8 +325,8 @@ func (a *authSessionHandler) config() *config.Config {
 	return a.configProvider.config()
 }
 
-func (a *authSessionHandler) handleLoginAcknowledged() bool {
-	if *a.loginState.Load() != successSentAuthLoginState {
+func (a *authSessionHandler) handleLoginAcknowledged(player *connectedPlayer) bool {
+	if *a.loginState.Load() != successSentAuthLoginState || player == nil {
 		_ = a.inbound.disconnect(&component.Translation{
 			Key: "multiplayer.disconnect.invalid_player_data",
 		})
@@ -327,28 +335,31 @@ func (a *authSessionHandler) handleLoginAcknowledged() bool {
 		if a.pendingCompressionThreshold >= 0 {
 			// LoginAcknowledged was the last uncompressed packet in both directions;
 			// the client switches compression on for everything after it.
-			if err := a.connectedPlayer.MinecraftConn.SetCompressionThreshold(a.pendingCompressionThreshold); err != nil {
+			if err := player.MinecraftConn.SetCompressionThreshold(a.pendingCompressionThreshold); err != nil {
 				a.log.Error(err, "Error setting compression threshold")
 				_ = a.inbound.disconnect(internalServerConnectionError)
 				return false
 			}
 			a.pendingCompressionThreshold = -1
 		}
-		a.connectedPlayer.MinecraftConn.SetActiveSessionHandler(state.Config,
-			newClientConfigSessionHandler(a.connectedPlayer))
+		player.MinecraftConn.SetActiveSessionHandler(state.Config,
+			newClientConfigSessionHandler(player))
 
-		event.FireParallel(a.eventMgr, &PostLoginEvent{player: a.connectedPlayer}, func(postLoginEvent *PostLoginEvent) {
-			if !a.connectedPlayer.Active() {
+		event.FireParallel(a.eventMgr, &PostLoginEvent{player: player}, func(postLoginEvent *PostLoginEvent) {
+			if !player.Active() {
 				return
 			}
-			a.connectToInitialServer(a.connectedPlayer)
+			a.connectToInitialServer(player)
 		})
 	}
 	return true
 }
 
-func (a *authSessionHandler) handleCookieResponse(p *cookie.CookieResponse) {
-	e := newCookieReceiveEvent(a.connectedPlayer, p.Key, p.Payload)
+func (a *authSessionHandler) handleCookieResponse(player *connectedPlayer, p *cookie.CookieResponse) {
+	if player == nil {
+		return
+	}
+	e := newCookieReceiveEvent(player, p.Key, p.Payload)
 	a.eventMgr.Fire(e)
 	if e.Allowed() {
 		// The received cookie must have been requested by a proxy plugin in login phase,
