@@ -67,12 +67,10 @@ type Proxy struct {
 	servers       map[string]*registeredServer // registered backend servers: by lower case names
 	configServers map[string]bool              // tracks which servers came from config (vs API)
 
-	muP         sync.RWMutex                   // Protects following fields
-	playerNames map[string]*connectedPlayer    // lower case usernames map
-	playerIDs   map[uuid.UUID]*connectedPlayer // uuids map
-
-	sessionIDMu      sync.Mutex
-	currentSessionID uuid.UUID
+	muP              sync.RWMutex                   // Protects following fields
+	playerNames      map[string]*connectedPlayer    // lower case usernames map
+	playerIDs        map[uuid.UUID]*connectedPlayer // uuids map
+	currentSessionID uuid.UUID                      // session id for 26.2+ login, guarded by muP
 
 	backendHandshakeAddresserMu sync.RWMutex
 	backendHandshakeAddresser   BackendHandshakeAddresser
@@ -741,11 +739,11 @@ func (p *Proxy) DisconnectAll(reason component.Component) {
 
 	var wg sync.WaitGroup
 	wg.Add(len(players))
-	for _, p := range players {
-		go func(p *connectedPlayer) {
+	for _, pl := range players {
+		go func(pl *connectedPlayer) {
 			defer wg.Done()
-			p.Disconnect(reason)
-		}(p)
+			pl.Disconnect(reason)
+		}(pl)
 	}
 	wg.Wait()
 }
@@ -1185,30 +1183,25 @@ func (p *Proxy) unregisterConnection(player *connectedPlayer) (found bool) {
 	return found
 }
 
+// sessionID returns the proxy session id shared by 26.2+ logins while the
+// proxy has players. It is guarded by muP, like the player registry: call it
+// without holding muP.
 func (p *Proxy) sessionID() uuid.UUID {
-	p.sessionIDMu.Lock()
-	defer p.sessionIDMu.Unlock()
+	p.muP.Lock()
+	defer p.muP.Unlock()
 	if p.currentSessionID == uuid.Nil {
 		p.currentSessionID = uuid.New()
 	}
 	return p.currentSessionID
 }
 
+// resetSessionIDIfEmpty clears the shared session id once the last player is
+// unregistered, so a later empty proxy starts a fresh session id. The empty
+// check and reset happen under one write lock.
 func (p *Proxy) resetSessionIDIfEmpty() {
-	p.muP.RLock()
-	empty := len(p.playerIDs) == 0
-	p.muP.RUnlock()
-	if !empty {
-		return
-	}
-
-	p.sessionIDMu.Lock()
-	defer p.sessionIDMu.Unlock()
-
-	p.muP.RLock()
-	empty = len(p.playerIDs) == 0
-	p.muP.RUnlock()
-	if empty {
+	p.muP.Lock()
+	defer p.muP.Unlock()
+	if len(p.playerIDs) == 0 {
 		p.currentSessionID = uuid.Nil
 	}
 }
