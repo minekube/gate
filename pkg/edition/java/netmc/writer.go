@@ -2,7 +2,9 @@ package netmc
 
 import (
 	"bufio"
+	"io"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -44,6 +46,10 @@ type writer struct {
 	compressionLevel int
 	c                net.Conn // underlying connection
 	writeBuf         *bufio.Writer
+	// mu serializes deadline arming with the encoder operation it budgets.
+	// Arming before taking this lock lets a second writer overwrite or inherit
+	// an expired deadline while the first is stalled inside the encoder.
+	mu sync.Mutex
 	*codec.Encoder
 }
 
@@ -58,6 +64,11 @@ func (w *writer) armWriteDeadline() error {
 }
 
 func (w *writer) Flush() (err error) {
+	// Serialize deadline arming with the encoder operation it budgets: a
+	// second writer must not arm a deadline while the first still holds the
+	// encoder lock, or it enters the lock with an already-expired budget.
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	// Handle err in case the connection is
 	// already closed and can't write to.
 	if err = w.armWriteDeadline(); err != nil {
@@ -73,6 +84,8 @@ func (w *writer) Flush() (err error) {
 // so without this the budget armed by the last flush (possibly long ago) would
 // already be in the past and a healthy peer would be closed on it.
 func (w *writer) Write(payload []byte) (n int, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if err = w.armWriteDeadline(); err != nil {
 		return 0, err
 	}
@@ -80,6 +93,8 @@ func (w *writer) Write(payload []byte) (n int, err error) {
 }
 
 func (w *writer) WritePacket(packet proto.Packet) (n int, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if err = w.armWriteDeadline(); err != nil {
 		return 0, err
 	}
@@ -87,25 +102,40 @@ func (w *writer) WritePacket(packet proto.Packet) (n int, err error) {
 }
 
 func (w *writer) SetCompressionThreshold(threshold int) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	return w.Encoder.SetCompression(threshold, w.compressionLevel)
 }
 
 // EnableDirectionalEncryption enables encryption with an explicit key and IV
 // (26.4+ sessions).
 func (w *writer) EnableDirectionalEncryption(key, iv []byte) error {
-	encryptWriter, err := codec.NewEncryptWriterIV(w.writeBuf, key, iv)
-	if err != nil {
-		return err
-	}
-	w.Encoder.SetWriter(encryptWriter)
-	return nil
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.Encoder.SwapWriter(func() (io.Writer, error) {
+		// Flush pending plaintext before the cipher is installed so those
+		// bytes are not passed through the cipher (or left as a plaintext
+		// prefix on a stream the peer decrypts from byte 0).
+		if err := w.armWriteDeadline(); err != nil {
+			return nil, err
+		}
+		if err := w.writeBuf.Flush(); err != nil {
+			return nil, err
+		}
+		return codec.NewEncryptWriterIV(w.writeBuf, key, iv)
+	})
 }
 
 func (w *writer) EnableEncryption(secret []byte) error {
-	encryptWriter, err := codec.NewEncryptWriter(w.writeBuf, secret)
-	if err != nil {
-		return err
-	}
-	w.Encoder.SetWriter(encryptWriter)
-	return nil
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.Encoder.SwapWriter(func() (io.Writer, error) {
+		if err := w.armWriteDeadline(); err != nil {
+			return nil, err
+		}
+		if err := w.writeBuf.Flush(); err != nil {
+			return nil, err
+		}
+		return codec.NewEncryptWriter(w.writeBuf, secret)
+	})
 }

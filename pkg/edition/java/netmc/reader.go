@@ -191,9 +191,22 @@ func (r *reader) deadlineAttrs() []any {
 	return attrs
 }
 
+// requireNoBufferedPlaintext refuses to install a cipher while the bufio.Reader
+// still holds bytes. Those bytes would already have been read from the socket as
+// plaintext; decrypting them from byte 0 would garble the stream.
+func (r *reader) requireNoBufferedPlaintext() error {
+	if n := r.readBuf.Buffered(); n > 0 {
+		return fmt.Errorf("cannot enable encryption with %d buffered plaintext bytes", n)
+	}
+	return nil
+}
+
 // EnableDirectionalEncryption enables decryption with an explicit key and IV
 // (26.4+ sessions).
 func (r *reader) EnableDirectionalEncryption(key, iv []byte) error {
+	if err := r.requireNoBufferedPlaintext(); err != nil {
+		return err
+	}
 	decryptReader, err := codec.NewDecryptReaderIV(r.readBuf, key, iv)
 	if err != nil {
 		return err
@@ -203,12 +216,23 @@ func (r *reader) EnableDirectionalEncryption(key, iv []byte) error {
 }
 
 func (r *reader) EnableEncryption(secret []byte) error {
+	if err := r.requireNoBufferedPlaintext(); err != nil {
+		return err
+	}
 	decryptReader, err := codec.NewDecryptReader(r.readBuf, secret)
 	if err != nil {
 		return err
 	}
 	r.Decoder.SetReader(decryptReader)
 	return nil
+}
+
+// disableEncryption restores the decoder to the plaintext socket buffer. It is
+// used to roll back a reader-side encryption toggle when the matching writer
+// cannot install its cipher (for example, when flushing pending plaintext
+// fails).
+func (r *reader) disableEncryption() {
+	r.Decoder.SetReader(r.readBuf)
 }
 
 func (r *reader) SetCompressionThreshold(threshold int) error {

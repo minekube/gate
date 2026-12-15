@@ -54,7 +54,11 @@ type Encoder struct {
 	compression struct {
 		enabled   bool
 		threshold int // No compression if <= 0
-		writer    *zlib.Writer
+		level     int
+		// writer is created lazily by compress on the destination passed for
+		// that frame. It never captures e.wr, so a later SetWriter/SwapWriter
+		// (encryption) cannot leave compressed frames on a stale stream.
+		writer *zlib.Writer
 	}
 }
 
@@ -76,13 +80,25 @@ func (e *Encoder) Direction() proto.Direction {
 
 func (e *Encoder) SetCompression(threshold, level int) (err error) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	if threshold >= 0 {
+		// Validate before mutating encoder state: a failed toggle must not
+		// leave compression enabled without a usable writer.
+		var validate *zlib.Writer
+		if validate, err = zlib.NewWriterLevel(io.Discard, level); err != nil {
+			return err
+		}
+		if err = validate.Close(); err != nil {
+			return err
+		}
+	}
 	e.compression.threshold = threshold
 	e.compression.enabled = threshold >= 0
-	if e.compression.enabled {
-		e.compression.writer, err = zlib.NewWriterLevel(e.wr, level)
-	}
-	e.mu.Unlock()
-	return
+	e.compression.level = level
+	// Do not keep a zlib writer bound to a previous stream: compress creates
+	// one lazily on the frame's own destination and resets it per frame.
+	e.compression.writer = nil
+	return nil
 }
 
 func (e *Encoder) WritePacket(packet proto.Packet) (n int, err error) {
@@ -185,7 +201,14 @@ func (e *Encoder) Write(payload []byte) (n int, err error) {
 var compressedKey = reflect.TypeOf((*complex128)(nil))
 
 func (e *Encoder) compress(payload []byte, w io.Writer) (n int, err error) {
-	e.compression.writer.Reset(w)
+	if e.compression.writer == nil {
+		e.compression.writer, err = zlib.NewWriterLevel(w, e.compression.level)
+		if err != nil {
+			return 0, err
+		}
+	} else {
+		e.compression.writer.Reset(w)
+	}
 	n, err = e.compression.writer.Write(payload)
 	if err != nil {
 		return n, err
@@ -213,6 +236,19 @@ func (e *Encoder) SetWriter(w io.Writer) {
 	e.mu.Lock()
 	e.wr = w
 	e.mu.Unlock()
+}
+
+// SwapWriter replaces the encoder's writer atomically under e.mu.
+// fn runs with the lock held so pending bytes can be flushed before the swap.
+func (e *Encoder) SwapWriter(fn func() (io.Writer, error)) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	wr, err := fn()
+	if err != nil {
+		return err
+	}
+	e.wr = wr
+	return nil
 }
 
 // Sync locks the encoder while running fn,
