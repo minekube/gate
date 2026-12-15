@@ -156,7 +156,7 @@ type connectedPlayer struct {
 	// true for every known Close, not only a kick.
 	disconnecting              atomic.Bool
 	clientsideChannels         *sets.CappedSet[string]
-	pendingConfigurationSwitch bool
+	pendingConfigurationSwitch atomic.Bool
 
 	tabList        internaltablist.InternalTabList // Player's tab list
 	bossBarManager *bossBarManager                 // Boss bar manager for 1.20.2+
@@ -240,6 +240,79 @@ func (p *connectedPlayer) connectionInFlightOrConnectedServer() *serverConnectio
 		return p.connInFlight
 	}
 	return p.connectedServer_
+}
+
+// ownsConnection reports whether conn is the player's in-flight connection or
+// its current connected server. A superseded serverConnection is owned by
+// neither and must not install state, route packets, or drive failover.
+func (p *connectedPlayer) ownsConnection(conn *serverConnection) bool {
+	if conn == nil {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.connInFlight == conn || p.connectedServer_ == conn
+}
+
+// supersededBy reports whether another in-flight or connected server now
+// belongs to the player, so a late result for conn must not disturb it.
+func (p *connectedPlayer) supersededBy(conn *serverConnection) bool {
+	if conn == nil {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return (p.connInFlight != nil && p.connInFlight != conn) ||
+		(p.connectedServer_ != nil && p.connectedServer_ != conn)
+}
+
+// clearConnectedServerIf clears the current connected server only if it is
+// still conn. It prevents a stale switch path from clearing a newer server.
+func (p *connectedPlayer) clearConnectedServerIf(conn *serverConnection) bool {
+	if conn == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.connectedServer_ != conn {
+		return false
+	}
+	p.connectedServer_ = nil
+	return true
+}
+
+// clearInFlightConnectionIf clears the in-flight connection only if it is
+// still conn, so a failed or cancelled request cannot clear its successor.
+func (p *connectedPlayer) clearInFlightConnectionIf(conn *serverConnection) bool {
+	if conn == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.connInFlight != conn {
+		return false
+	}
+	p.connInFlight = nil
+	p.connInFlightStart = time.Time{}
+	return true
+}
+
+// claimInFlightConnection atomically checks the single in-flight/current
+// server invariants and installs a new in-flight connection. Concurrent
+// connection requests cannot both pass the check and overwrite each other.
+func (p *connectedPlayer) claimInFlightConnection(server *registeredServer, previousServer *registeredServer) (*serverConnection, ConnectionStatus, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.connInFlight != nil || (p.connectedServer_ != nil && !p.connectedServer_.completedJoin.Load()) {
+		return nil, InProgressConnectionStatus, false
+	}
+	if p.connectedServer_ != nil && RegisteredServerEqual(p.connectedServer_.Server(), server) {
+		return nil, AlreadyConnectedConnectionStatus, false
+	}
+	conn := newServerConnection(server, previousServer, p)
+	p.connInFlight = conn
+	p.connInFlightStart = time.Now()
+	return conn, SuccessConnectionStatus, true
 }
 
 func (p *connectedPlayer) phase() phase.ClientConnectionPhase {
@@ -795,7 +868,7 @@ func (p *connectedPlayer) switchToConfigState() {
 		p.log.Error(err, "error writing config packet")
 	}
 
-	p.pendingConfigurationSwitch = true
+	p.pendingConfigurationSwitch.Store(true)
 	p.MinecraftConn.Writer().SetState(state.Config)
 	// Make sure we don't send any play packets to the player after update start
 	p.MinecraftConn.EnablePlayPacketQueue()
@@ -918,7 +991,7 @@ func (p *connectedPlayer) CurrentServerEntityID() (int, bool) {
 	if serverConn == nil {
 		return 0, false
 	}
-	return serverConn.entityID, true
+	return serverConn.getEntityID(), true
 }
 
 // CheckServerMatch checks if the other player is on the same server.

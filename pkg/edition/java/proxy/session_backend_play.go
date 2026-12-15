@@ -58,15 +58,19 @@ func newBackendPlaySessionHandler(serverConn *serverConnection) (netmc.SessionHa
 }
 
 func (b *backendPlaySessionHandler) HandlePacket(pc *proto.PacketContext) {
+	if !b.shouldHandle() {
+		return
+	}
 	if !pc.KnownPacket() {
 		// forward unknown packet to player
 		b.forwardToPlayer(pc, nil)
 		return
 	}
-	if !b.shouldHandle() {
-		return
-	}
 	switch p := pc.Packet.(type) {
+	case *packet.JoinGame:
+		// A second JoinGame on the same backend connection is a duplicate;
+		// re-joining would resend the client switch sequence.
+		b.log.V(1).Info("ignoring duplicate JoinGame from backend")
 	case *packet.KeepAlive:
 		b.handleKeepAlive(p, pc)
 	case *config.StartUpdate:
@@ -119,7 +123,7 @@ func (b *backendPlaySessionHandler) shouldHandle() bool {
 }
 
 func (b *backendPlaySessionHandler) Activated() {
-	b.serverConn.server.players.add(b.serverConn.player)
+	b.serverConn.server.players.addConn(b.serverConn, b.serverConn.player)
 	if b.proxy().config().BungeePluginChannelEnabled {
 		serverMc, ok := b.serverConn.ensureConnected()
 		if ok {
@@ -131,8 +135,16 @@ func (b *backendPlaySessionHandler) Activated() {
 }
 
 func (b *backendPlaySessionHandler) Disconnected() {
-	b.serverConn.server.players.remove(b.serverConn.player)
+	// Removal is scoped to this connection: an obsolete connection's teardown
+	// must not evict a newer registration on the same backend server.
+	b.serverConn.server.players.removeConn(b.serverConn, b.serverConn.player)
 	if b.serverConn.gracefulDisconnect.Load() || b.exceptionTriggered.Load() {
+		return
+	}
+	if b.serverConn.player.supersededBy(b.serverConn) || !b.serverConn.player.Active() {
+		// Stale backend teardown: never fail over or disconnect the player
+		// because of a connection they have already left.
+		b.serverConn.disconnect()
 		return
 	}
 	// If Gate itself ended this connection on a configured budget, say so
@@ -146,7 +158,7 @@ func (b *backendPlaySessionHandler) Disconnected() {
 			"backend", b.serverConn.server.ServerInfo().Name())
 	}
 	if b.proxy().Config().FailoverOnUnexpectedServerDisconnect {
-		b.serverConn.player.handleDisconnectWithReason(b.serverConn.server, reason, true)
+		b.serverConn.player.handleDisconnectWithReasonFrom(b.serverConn, b.serverConn.server, reason, true)
 	} else {
 		b.serverConn.player.Disconnect(reason)
 	}
@@ -170,7 +182,7 @@ func (b *backendPlaySessionHandler) handleKeepAlive(p *packet.KeepAlive, pc *pro
 
 func (b *backendPlaySessionHandler) handleDisconnect(p *packet.Disconnect) {
 	b.serverConn.disconnect()
-	b.serverConn.player.handleDisconnect(b.serverConn.server, p, true)
+	b.serverConn.player.handleDisconnectFrom(b.serverConn, b.serverConn.server, p, true)
 }
 
 func (b *backendPlaySessionHandler) handleStartUpdate(_ *config.StartUpdate) {
@@ -184,7 +196,11 @@ func (b *backendPlaySessionHandler) handleStartUpdate(_ *config.StartUpdate) {
 }
 
 func (b *backendPlaySessionHandler) handleClientSettings(p *packet.ClientSettings) {
-	if err := b.serverConn.connection.WritePacket(p); err != nil {
+	conn := b.serverConn.conn()
+	if conn == nil {
+		return
+	}
+	if err := conn.WritePacket(p); err != nil {
 		b.log.V(1).Error(err, "error writing ClientSettings packet to server")
 	}
 }

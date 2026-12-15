@@ -22,6 +22,7 @@ import (
 	"go.minekube.com/gate/pkg/gate/proto"
 	"go.minekube.com/gate/pkg/internal/future"
 	connectiontelemetry "go.minekube.com/gate/pkg/telemetry/connection"
+	"go.uber.org/atomic"
 )
 
 type clientConfigSessionHandler struct {
@@ -29,6 +30,7 @@ type clientConfigSessionHandler struct {
 	log    logr.Logger
 
 	configSwitchDone future.Future[any]
+	finishedUpdate   atomic.Bool
 
 	mu struct {
 		sync.Mutex
@@ -57,6 +59,15 @@ func newClientConfigSessionHandler(
 		player: player,
 		log:    player.log.WithName("clientConfigSessionHandler"),
 	}
+}
+
+// Activated starts a new client configuration cycle; the same handler is
+// reused across 1.20.2+ server switches, so per-cycle state must reset.
+func (h *clientConfigSessionHandler) Activated() {
+	h.finishedUpdate.Store(false)
+	h.mu.Lock()
+	h.mu.readyServer = nil
+	h.mu.Unlock()
 }
 
 // Disconnected is called when the player disconnects.
@@ -89,6 +100,10 @@ func (h *clientConfigSessionHandler) HandlePacket(pc *proto.PacketContext) {
 			h.forwardConfigPacketToBackend(pc)
 		}
 	case *config.FinishedUpdate:
+		if !h.finishedUpdate.CompareAndSwap(false, true) {
+			h.log.V(1).Info("ignoring duplicate config finished update")
+			return
+		}
 		h.player.SetActiveSessionHandler(state.Play, newClientPlaySessionHandler(h.player))
 		h.configSwitchDone.Complete(nil)
 	case *plugin.Message:
@@ -192,10 +207,9 @@ func (h *clientConfigSessionHandler) handlePluginMessage(p *plugin.Message) {
 		return
 	} else if bungeecord.IsBungeeCordMessage(p) {
 		return
-	} else if h.enqueuePluginMessage(h.player.connectionInFlightOrConnectedServer(), p) {
+	} else if serverConn := h.player.connectionInFlightOrConnectedServer(); h.enqueuePluginMessage(serverConn, p) {
 		return
 	} else {
-		serverConn := h.player.connectionInFlightOrConnectedServer()
 		if serverConn == nil {
 			return
 		}
@@ -210,7 +224,7 @@ func (h *clientConfigSessionHandler) handlePluginMessage(p *plugin.Message) {
 
 		// Handling this stuff async means that we should probably pause
 		// the connection while we toss this off into another pool
-		serverConn.player.SetAutoReading(false)
+		h.player.SetAutoReading(false)
 		event.FireParallel(h.event(), &PluginMessageEvent{
 			source:     serverConn,
 			target:     h.player,
@@ -226,7 +240,9 @@ func (h *clientConfigSessionHandler) handlePluginMessage(p *plugin.Message) {
 					})
 				}
 			}
-			serverConn.player.SetAutoReading(true)
+			if h.player.connectionInFlightOrConnectedServer() == serverConn {
+				h.player.SetAutoReading(true)
+			}
 		})
 	}
 }
@@ -356,6 +372,9 @@ func (h *clientConfigSessionHandler) enqueuePluginMessage(target *serverConnecti
 }
 
 func (h *clientConfigSessionHandler) flushQueuedPluginMessagesTo(serverConn *serverConnection) error {
+	if serverConn == nil || !serverConn.owned() {
+		return netmc.ErrClosedConn
+	}
 	smc, ok := serverConn.ensureConnected()
 	if !ok {
 		return netmc.ErrClosedConn
