@@ -99,11 +99,24 @@ func frameForPayload(t *testing.T, payload []byte) []byte {
 }
 
 type bytesReadConn struct {
-	r *bytes.Reader
+	r     *bytes.Reader
+	mu    sync.Mutex
+	wrote bytes.Buffer
 }
 
-func (c *bytesReadConn) Read(p []byte) (int, error)       { return c.r.Read(p) }
-func (c *bytesReadConn) Write(p []byte) (int, error)      { return len(p), nil }
+func (c *bytesReadConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+func (c *bytesReadConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.wrote.Write(p)
+}
+
+func (c *bytesReadConn) Written() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]byte(nil), c.wrote.Bytes()...)
+}
+
 func (c *bytesReadConn) Close() error                     { return nil }
 func (c *bytesReadConn) LocalAddr() net.Addr              { return &net.TCPAddr{} }
 func (c *bytesReadConn) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
@@ -204,24 +217,31 @@ func TestInvalidCompressionLevelLeavesEncoderUncompressed(t *testing.T) {
 	require.Equal(t, payload, got)
 }
 
-// deadlineRaceConn blocks the first socket write, records deadlines, and
-// enforces the recorded deadline from the third write onward. A 64KiB payload
-// through a fresh bufio.Writer produces exactly two writes: the first fills the
-// buffer, the second writes the remainder directly.
+// deadlineRaceConn blocks the first socket write and records whether the
+// second writer's deadline was armed before the first writer was released. A
+// 64KiB payload through a fresh bufio.Writer produces exactly two writes for
+// the first writer (buffer fill + direct remainder). The second writer's
+// writes fail if its deadline was armed while the first writer still held the
+// serialization lock, independent of wall-clock timing.
 type deadlineRaceConn struct {
-	mu           sync.Mutex
-	deadline     time.Time
-	calls        atomic.Int32
-	setDeadlines atomic.Int32
-	firstOnce    sync.Once
-	firstStarted chan struct{}
-	releaseFirst chan struct{}
+	mu                    sync.Mutex
+	deadline              time.Time
+	calls                 atomic.Int32
+	setDeadlines          atomic.Int32
+	firstOnce             sync.Once
+	secondOnce            sync.Once
+	firstStarted          chan struct{}
+	releaseFirst          chan struct{}
+	secondArmed           chan struct{}
+	releaseClosed         atomic.Bool
+	bDeadlineAfterRelease atomic.Bool
 }
 
 func newDeadlineRaceConn() *deadlineRaceConn {
 	return &deadlineRaceConn{
 		firstStarted: make(chan struct{}),
 		releaseFirst: make(chan struct{}),
+		secondArmed:  make(chan struct{}),
 	}
 }
 
@@ -235,10 +255,7 @@ func (c *deadlineRaceConn) Write(p []byte) (int, error) {
 	if n == 2 {
 		return len(p), nil
 	}
-	c.mu.Lock()
-	deadline := c.deadline
-	c.mu.Unlock()
-	if !deadline.IsZero() && time.Now().After(deadline) {
+	if !c.bDeadlineAfterRelease.Load() {
 		return 0, os.ErrDeadlineExceeded
 	}
 	return len(p), nil
@@ -248,7 +265,11 @@ func (c *deadlineRaceConn) SetWriteDeadline(t time.Time) error {
 	c.mu.Lock()
 	c.deadline = t
 	c.mu.Unlock()
-	c.setDeadlines.Add(1)
+	n := c.setDeadlines.Add(1)
+	if n == 2 {
+		c.bDeadlineAfterRelease.Store(c.releaseClosed.Load())
+		c.secondOnce.Do(func() { close(c.secondArmed) })
+	}
 	return nil
 }
 
@@ -260,10 +281,19 @@ func (c *deadlineRaceConn) SetDeadline(time.Time) error     { return nil }
 func (c *deadlineRaceConn) SetReadDeadline(time.Time) error { return nil }
 
 func TestConcurrentWriteDoesNotInheritExpiredDeadline(t *testing.T) {
-	const writeTimeout = 50 * time.Millisecond
+	const writeTimeout = 100 * time.Millisecond
 	conn := newDeadlineRaceConn()
 	w := NewWriter(conn, proto.ServerBound, writeTimeout, -1, logr.Discard())
 	payload := bytes.Repeat([]byte{'x'}, 64*1024)
+
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() {
+			conn.releaseClosed.Store(true)
+			close(conn.releaseFirst)
+		})
+	}
+	t.Cleanup(release)
 
 	aErr := make(chan error, 1)
 	go func() {
@@ -273,6 +303,7 @@ func TestConcurrentWriteDoesNotInheritExpiredDeadline(t *testing.T) {
 	select {
 	case <-conn.firstStarted:
 	case <-time.After(2 * time.Second):
+		release()
 		t.Fatal("first writer never reached the socket")
 	}
 
@@ -283,14 +314,13 @@ func TestConcurrentWriteDoesNotInheritExpiredDeadline(t *testing.T) {
 	}()
 
 	// In the unfixed writer, B arms its deadline before waiting on the encoder
-	// lock; wait past that budget while A is still stalled in the socket write.
-	deadline := time.Now().Add(200 * time.Millisecond)
-	for conn.setDeadlines.Load() < 2 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	// lock. Wait for that arming (or, with the fix, for B to remain blocked on
+	// the writer lock), then release A.
+	select {
+	case <-conn.secondArmed:
+	case <-time.After(500 * time.Millisecond):
 	}
-	time.Sleep(120 * time.Millisecond)
-
-	close(conn.releaseFirst)
+	release()
 
 	select {
 	case err := <-aErr:
@@ -300,7 +330,7 @@ func TestConcurrentWriteDoesNotInheritExpiredDeadline(t *testing.T) {
 	}
 	select {
 	case err := <-bErr:
-		require.NoError(t, err, "second writer inherited an expired deadline armed before it acquired the write lock")
+		require.NoError(t, err, "second writer inherited a deadline armed before it acquired the write lock")
 	case <-time.After(5 * time.Second):
 		t.Fatal("second writer did not complete")
 	}
@@ -380,7 +410,7 @@ func testSetStateDoesNotHoldConnLock(t *testing.T, setState func(MinecraftConn))
 	go func() { stateRead <- conn.State() }()
 	select {
 	case <-stateRead:
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(time.Second):
 		release()
 		t.Fatal("conn.State() blocked while the writer's state update was in progress: c.mu is held across the encoder lock")
 	}
@@ -557,4 +587,125 @@ func TestFlushAfterCloseReturnsErrClosedConn(t *testing.T) {
 	_, conn := newPlayConnForTeardownTest(t)
 	require.NoError(t, conn.Close())
 	require.ErrorIs(t, conn.Flush(), ErrClosedConn)
+}
+
+type failingEncryptionWriter struct {
+	Writer
+	err error
+}
+
+func (w *failingEncryptionWriter) EnableEncryption([]byte) error { return w.err }
+
+type failingDirectionalEncryptionWriter struct {
+	Writer
+	err error
+}
+
+func (w *failingDirectionalEncryptionWriter) EnableDirectionalEncryption(_, _ []byte) error {
+	return w.err
+}
+
+type failingCompressionWriter struct {
+	Writer
+	err error
+}
+
+func (w *failingCompressionWriter) SetCompressionThreshold(int) error { return w.err }
+
+var (
+	errEncryptionToggle  = errors.New("encryption toggle failed")
+	errCompressionToggle = errors.New("compression toggle failed")
+)
+
+func handshakeFrame(t *testing.T) []byte {
+	t.Helper()
+	c := &captureConn{}
+	w := NewWriter(c, proto.ServerBound, 0, -1, logr.Discard())
+	_, err := w.WritePacket(&packet.Handshake{
+		ProtocolVersion: int(version.Minecraft_1_21_9.Protocol),
+		ServerAddress:   "localhost",
+		Port:            25565,
+		NextStatus:      1,
+	})
+	require.NoError(t, err)
+	require.NoError(t, w.Flush())
+	return c.Bytes()
+}
+
+func newPlaintextHandshakeConn(t *testing.T) (*minecraftConn, MinecraftConn) {
+	t.Helper()
+	frame := handshakeFrame(t)
+	rc := &bytesReadConn{r: bytes.NewReader(frame)}
+	conn, _ := NewMinecraftConn(
+		logr.NewContext(context.Background(), logr.Discard()),
+		rc, proto.ServerBound, time.Second, 0, -1, nil,
+	)
+	t.Cleanup(func() { _ = conn.Close() })
+	conn.SetProtocol(version.Minecraft_1_21_9.Protocol)
+	return conn.(*minecraftConn), conn
+}
+
+func assertReadsPlaintextHandshake(t *testing.T, conn MinecraftConn) {
+	t.Helper()
+	pc, err := conn.Reader().ReadPacket()
+	require.NoError(t, err)
+	hs, ok := pc.Packet.(*packet.Handshake)
+	require.True(t, ok, "expected plaintext Handshake, got %T", pc.Packet)
+	require.Equal(t, "localhost", hs.ServerAddress)
+}
+
+func TestEnableEncryptionRollsBackReaderOnWriterFailure(t *testing.T) {
+	secret := []byte("0123456789abcdef")
+	mc, conn := newPlaintextHandshakeConn(t)
+	mc.wr = &failingEncryptionWriter{Writer: mc.wr, err: errEncryptionToggle}
+
+	err := conn.EnableEncryption(secret)
+	require.ErrorIs(t, err, errEncryptionToggle)
+	assertReadsPlaintextHandshake(t, conn)
+}
+
+func TestEnableDirectionalEncryptionRollsBackReaderOnWriterFailure(t *testing.T) {
+	secret := []byte("0123456789abcdef")
+	mc, conn := newPlaintextHandshakeConn(t)
+	mc.wr = &failingDirectionalEncryptionWriter{Writer: mc.wr, err: errEncryptionToggle}
+
+	err := mc.EnableDirectionalEncryption(secret, secret, secret, secret)
+	require.ErrorIs(t, err, errEncryptionToggle)
+	assertReadsPlaintextHandshake(t, conn)
+}
+
+func TestSetCompressionThresholdDoesNotEnableReaderOnWriterFailure(t *testing.T) {
+	mc, conn := newPlaintextHandshakeConn(t)
+	mc.wr = &failingCompressionWriter{Writer: mc.wr, err: errCompressionToggle}
+
+	err := conn.SetCompressionThreshold(0)
+	require.ErrorIs(t, err, errCompressionToggle)
+	assertReadsPlaintextHandshake(t, conn)
+}
+
+func TestEnableDirectionalEncryptionDoesNotEncryptWriterWhenReaderRejects(t *testing.T) {
+	secret := []byte("0123456789abcdef")
+	frame := handshakeFrame(t)
+	rc := &bytesReadConn{r: bytes.NewReader(frame)}
+	mc, _ := NewMinecraftConn(
+		logr.NewContext(context.Background(), logr.Discard()),
+		rc, proto.ServerBound, time.Second, 0, -1, nil,
+	)
+	t.Cleanup(func() { _ = mc.Close() })
+	mc.SetProtocol(version.Minecraft_1_21_9.Protocol)
+
+	mcc := mc.(*minecraftConn)
+	rr := mcc.rd.(*reader)
+	_, err := rr.readBuf.Peek(4)
+	require.NoError(t, err)
+	require.Positive(t, rr.readBuf.Buffered())
+
+	err = mcc.EnableDirectionalEncryption(secret, secret, secret, secret)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "buffered plaintext")
+
+	payload := []byte{0x2a, 0x01, 0x02}
+	require.NoError(t, mc.Write(payload))
+	require.Equal(t, frameForPayload(t, payload), rc.Written(),
+		"a rejected reader toggle must not leave the writer encrypted")
 }

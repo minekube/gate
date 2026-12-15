@@ -227,6 +227,14 @@ func (r *reader) EnableEncryption(secret []byte) error {
 	return nil
 }
 
+// disableEncryption restores the decoder to the plaintext socket buffer. It is
+// used to roll back a reader-side encryption toggle when the matching writer
+// cannot install its cipher (for example, when flushing pending plaintext
+// fails).
+func (r *reader) disableEncryption() {
+	r.Decoder.SetReader(r.readBuf)
+}
+
 func (r *reader) SetCompressionThreshold(threshold int) error {
 	r.Decoder.SetCompressionThreshold(threshold)
 	return nil

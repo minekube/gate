@@ -996,21 +996,31 @@ func (c *minecraftConn) SetCompressionThreshold(threshold int) error {
 	c.log.V(1).Info("update compression", "threshold", threshold)
 	c.codecMu.Lock()
 	defer c.codecMu.Unlock()
-	err := c.rd.SetCompressionThreshold(threshold)
-	if err != nil {
+	// Update the writer first: it validates the level before changing state.
+	// Only enable reader compression after the writer accepted the threshold,
+	// so a rejected toggle cannot leave the two directions out of sync.
+	if err := c.wr.SetCompressionThreshold(threshold); err != nil {
 		return err
 	}
-	return c.wr.SetCompressionThreshold(threshold)
+	return c.rd.SetCompressionThreshold(threshold)
 }
 
 func (c *minecraftConn) EnableEncryption(secret []byte) error {
 	c.codecMu.Lock()
 	defer c.codecMu.Unlock()
-	err := c.rd.EnableEncryption(secret)
-	if err != nil {
+	// The reader validates its key and buffered bytes before mutating. Install
+	// it first, then the writer; if the writer cannot flush/install its cipher,
+	// restore the reader to plaintext so a failed toggle changes neither side.
+	if err := c.rd.EnableEncryption(secret); err != nil {
 		return err
 	}
-	return c.wr.EnableEncryption(secret)
+	if err := c.wr.EnableEncryption(secret); err != nil {
+		if rb, ok := c.rd.(interface{ disableEncryption() }); ok {
+			rb.disableEncryption()
+		}
+		return err
+	}
+	return nil
 }
 
 // SessionEncrypter is implemented by connections that can switch encryption on
@@ -1044,10 +1054,16 @@ func (c *minecraftConn) EnableDirectionalEncryption(sendKey, sendIV, recvKey, re
 	if !ok {
 		return errors.New("connection reader does not support per-direction encryption")
 	}
-	if err := w.EnableDirectionalEncryption(sendKey, sendIV); err != nil {
+	if err := r.EnableDirectionalEncryption(recvKey, recvIV); err != nil {
 		return err
 	}
-	return r.EnableDirectionalEncryption(recvKey, recvIV)
+	if err := w.EnableDirectionalEncryption(sendKey, sendIV); err != nil {
+		if rb, ok := c.rd.(interface{ disableEncryption() }); ok {
+			rb.disableEncryption()
+		}
+		return err
+	}
+	return nil
 }
 
 // ReadBuffered reads the remaining buffered bytes from the underlying Reader.
