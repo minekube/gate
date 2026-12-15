@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.13](https://github.com/minekube/gate/compare/v0.84.12...v0.84.13) (2026-12-15)
+
+
+### Bug Fixes
+
+* **netmc:** prevent close re-entrancy deadlock and writes holding codec lock ([#1438](https://github.com/minekube/gate/issues/1438)) ([04edfd9](https://github.com/minekube/gate/commit/04edfd9f7037baf3c409db61e31eb90c56fcf4de))
+
 ## [0.84.12](https://github.com/minekube/gate/compare/v0.84.11...v0.84.12) (2026-12-15)
 
 
