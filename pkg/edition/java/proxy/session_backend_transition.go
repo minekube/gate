@@ -14,6 +14,7 @@ import (
 	"go.minekube.com/gate/pkg/edition/java/proxy/phase"
 	"go.minekube.com/gate/pkg/edition/java/proxy/tablist"
 	"go.minekube.com/gate/pkg/gate/proto"
+	"go.uber.org/atomic"
 	"reflect"
 	"time"
 )
@@ -25,6 +26,7 @@ type backendTransitionSessionHandler struct {
 	requestCtx                *connRequestCxt
 	bungeeCordMessageRecorder bungeecord.MessageResponder
 	listenDone                backendListenDone
+	joinHandled               atomic.Bool
 	log                       logr.Logger
 }
 
@@ -161,8 +163,17 @@ func (b *backendTransitionSessionHandler) handlePluginMessage(packet *plugin.Mes
 }
 
 func (b *backendTransitionSessionHandler) handleJoinGame(pc *proto.PacketContext, p *packet.JoinGame) {
+	if !b.serverConn.owned() {
+		b.requestCtx.result(nil, errors.New("server connection is no longer active"))
+		return
+	}
+	if !b.joinHandled.CompareAndSwap(false, true) {
+		b.log.V(1).Info("ignoring duplicate JoinGame from backend transition")
+		return
+	}
 	smc, ok := b.serverConn.ensureConnected()
 	if !ok {
+		b.requestCtx.result(nil, errors.New("no backend server connection"))
 		return
 	}
 	previousServer := b.serverConn.previousServer
@@ -170,16 +181,21 @@ func (b *backendTransitionSessionHandler) handleJoinGame(pc *proto.PacketContext
 	failResult := func(format string, a ...any) {
 		err := fmt.Errorf(format, a...)
 		b.log.Error(err, "unable to switch player to new server, disconnecting")
-		b.serverConn.player.Disconnect(internalServerConnectionError)
+		// Only a still-owning transition may disconnect the player. A stale
+		// transition finishing late must not kick the player off the new server.
+		if b.serverConn.owned() {
+			b.serverConn.player.Disconnect(internalServerConnectionError)
+		}
 		b.requestCtx.result(nil, err)
 	}
 
-	b.serverConn.player.mu.Lock()
-	existingConn := b.serverConn.player.connectedServer_
+	existingConn := b.serverConn.player.connectedServer()
 	if existingConn != nil {
+		if !b.serverConn.player.clearConnectedServerIf(existingConn) {
+			b.requestCtx.result(nil, errors.New("current server changed during switch"))
+			return
+		}
 		// Shut down the existing server connection.
-		b.serverConn.player.connectedServer_ = nil
-		b.serverConn.player.mu.Unlock()
 		existingConn.disconnect()
 
 		// Send keep alive to try to avoid timeouts
@@ -193,8 +209,6 @@ func (b *backendTransitionSessionHandler) handleJoinGame(pc *proto.PacketContext
 			failResult("could not clear tablist header and footer, player might have disconnected: %w", err)
 			return
 		}
-	} else {
-		b.serverConn.player.mu.Unlock()
 	}
 
 	p.OnlineMode = b.serverConn.player.OnlineMode()
@@ -218,7 +232,7 @@ func (b *backendTransitionSessionHandler) handleJoinGame(pc *proto.PacketContext
 	b.eventMgr.Fire(connectedEvent)
 	// Make sure we can still transition,
 	// event handler might have disconnected player.
-	if !b.serverConn.player.Active() {
+	if !b.serverConn.player.Active() || !b.serverConn.owned() {
 		failResult("player was disconnected")
 		return
 	}
@@ -272,6 +286,10 @@ func (b *backendTransitionSessionHandler) handleJoinGame(pc *proto.PacketContext
 	if err := playHandler.handleBackendJoinGame(pc, p, b.serverConn); err != nil {
 		failResult("JoinGame packet could not be handled, client-side switching server failed: %w", err)
 		return // not handled
+	}
+	if !b.serverConn.owned() {
+		b.requestCtx.result(nil, errors.New("server connection superseded during JoinGame"))
+		return
 	}
 
 	// Set the new play session handler for the server. We will have nothing more to do

@@ -64,8 +64,14 @@ func TestBackendPlayForwardsUnknownPacketsCoalesced(t *testing.T) {
 		MinecraftConn: playerConn,
 		log:           logr.Discard(),
 	}
+	serverConn := &serverConnection{
+		player:     player,
+		log:        logr.Discard(),
+		connection: &testMinecraftConn{},
+	}
+	player.setConnectedServer(serverConn)
 	handler := &backendPlaySessionHandler{
-		serverConn: &serverConnection{player: player, log: logr.Discard()},
+		serverConn: serverConn,
 		log:        logr.Discard(),
 	}
 
