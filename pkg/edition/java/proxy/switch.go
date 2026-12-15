@@ -123,11 +123,24 @@ type connectionRequest struct {
 	player         *connectedPlayer  // the player to connect to the server
 	previousServer *registeredServer // nil-able
 	initialAttempt bool
+	// conn is the serverConnection this request claimed for its attempt, if any.
+	// It identifies the attempt when reporting a late error after a newer
+	// connection request has taken over the player.
+	conn *serverConnection
+}
+
+// superseded reports whether another in-flight or connected server now belongs
+// to the player, so a late result from this request must not disturb it.
+func (c *connectionRequest) superseded() bool {
+	if c == nil || c.conn == nil || c.player == nil {
+		return false
+	}
+	return c.player.supersededBy(c.conn)
 }
 
 func (c *connectionRequest) connect(ctx context.Context) (*connectionResult, error) {
 	result, err := c.internalConnect(ctx)
-	if err == nil && !result.Status().Successful() {
+	if err == nil && !result.Status().Successful() && !c.superseded() {
 		if !result.safe {
 			// It's not safe to continue the connection, we need to shut it down.
 			// Use the result's reason for the disconnect message.
@@ -135,9 +148,10 @@ func (c *connectionRequest) connect(ctx context.Context) (*connectionResult, err
 			if reason == nil {
 				reason = internalServerConnectionError
 			}
-			c.player.handleDisconnectWithReason(result.attemptedConn, reason, false)
+			// internalConnect already identity-safely released this attempt's
+			// in-flight connection; do not clear a newer request's in-flight.
+			c.player.handleDisconnectWithReasonFrom(c.conn, result.attemptedConn, reason, false)
 		}
-		c.player.resetInFlightConnection()
 	}
 	return result, err
 }
@@ -161,7 +175,9 @@ func (c *connectionRequest) ConnectWithIndication(ctx context.Context) (successf
 			}
 			observeInitialBackendAttempt(c.player, outcome)
 		}
-		c.player.handleConnectionErr(c.server, err, true)
+		if !c.superseded() {
+			c.player.handleConnectionErrFrom(c.conn, c.server, err, true)
+		}
 		return false
 	}
 
@@ -176,11 +192,14 @@ func (c *connectionRequest) ConnectWithIndication(ctx context.Context) (successf
 		if c.initialAttempt {
 			observeInitialBackendAttempt(c.player, connectiontelemetry.BackendFailed)
 		}
+		if c.superseded() {
+			break
+		}
 		reason := result.Reason()
 		if reason == nil {
 			reason = internalServerConnectionError
 		}
-		c.player.handleDisconnectWithReason(c.server, reason, result.safe)
+		c.player.handleDisconnectWithReasonFrom(c.conn, c.server, reason, result.safe)
 	default:
 		// The only remaining value is successful (no need to do anything!)
 	}
@@ -198,6 +217,10 @@ func observeInitialBackendAttempt(player *connectedPlayer, outcome connectiontel
 // server - the server we disconnected from
 // safe - whether we can safely reconnect to a new server
 func (p *connectedPlayer) handleConnectionErr(server RegisteredServer, err error, safe bool) {
+	p.handleConnectionErrFrom(nil, server, err, safe)
+}
+
+func (p *connectedPlayer) handleConnectionErrFrom(origin *serverConnection, server RegisteredServer, err error, safe bool) {
 	log := p.log.WithValues(
 		"serverName", server.ServerInfo().Name(),
 		"serverAddr", server.ServerInfo().Addr())
@@ -217,10 +240,11 @@ func (p *connectedPlayer) handleConnectionErr(server RegisteredServer, err error
 		log.Info("unable to connect to server", "error", err)
 		userMsg = fmt.Sprintf("Unable to connect to %q. Try again later.", server.ServerInfo().Name())
 	}
-	p.handleConnectionErr2(server, nil, &Text{Content: userMsg, S: Style{Color: Red}}, safe)
+	p.handleConnectionErr2From(origin, server, nil, &Text{Content: userMsg, S: Style{Color: Red}}, safe)
 }
 
-func (p *connectedPlayer) handleConnectionErr2(
+func (p *connectedPlayer) handleConnectionErr2From(
+	origin *serverConnection,
 	rs RegisteredServer,
 	kickReason Component,
 	friendlyReason Component,
@@ -237,8 +261,16 @@ func (p *connectedPlayer) handleConnectionErr2(
 		p.Disconnect(friendlyReason)
 		return
 	}
-	currentServer := p.CurrentServer()
-	kickedFromCurrent := currentServer == nil || RegisteredServerEqual(currentServer.Server(), rs)
+	if origin != nil && p.supersededBy(origin) {
+		// The connection this error came from has already been superseded; its
+		// late disconnect must not fail over or disturb the newer connection.
+		return
+	}
+	currentConn := p.connectedServer()
+	kickedFromCurrent := currentConn == nil || RegisteredServerEqual(currentConn.Server(), rs)
+	if origin != nil && currentConn != nil {
+		kickedFromCurrent = currentConn == origin
+	}
 	var result ServerKickResult
 	if kickedFromCurrent {
 		next := p.nextServerToTry(rs)
@@ -248,12 +280,18 @@ func (p *connectedPlayer) handleConnectionErr2(
 			result = &RedirectPlayerKickResult{Server: next}
 		}
 	} else {
-		// If we were kicked by going to another server, the connection should not be in flight
-		p.mu.Lock()
-		if p.connInFlight != nil && RegisteredServerEqual(p.connInFlight.Server(), rs) {
-			p.resetInFlightConnection0()
+		// If we were kicked by going to another server, that connection should
+		// not be in flight anymore. Clear only the matching attempt; a newer
+		// connection's in-flight must survive.
+		if origin != nil {
+			p.clearInFlightConnectionIf(origin)
+		} else {
+			p.mu.Lock()
+			if p.connInFlight != nil && RegisteredServerEqual(p.connInFlight.Server(), rs) {
+				p.resetInFlightConnection0()
+			}
+			p.mu.Unlock()
 		}
-		p.mu.Unlock()
 		result = &NotifyKickResult{Message: friendlyReason}
 	}
 	e := newKickedFromServerEvent(p, rs, kickReason, !kickedFromCurrent, result)
@@ -261,18 +299,19 @@ func (p *connectedPlayer) handleConnectionErr2(
 }
 
 func (p *connectedPlayer) handleKickEvent(e *KickedFromServerEvent, friendlyReason Component, kickedFromCurrent bool) {
+	// Capture the connection being cleared before event handlers run: a handler
+	// may start a new connection, and the stale player record must not clear it.
+	p.mu.RLock()
+	previousConnection := p.connectedServer_
+	p.mu.RUnlock()
+
 	p.proxy.Event().Fire(e)
 
-	// There can't be any connection in flight now.
-	p.setInFlightConnection(nil)
-
-	// Make sure we clear the current connected server as the connection is invalid.
-	p.mu.Lock()
-	previousConnection := p.connectedServer_
 	if kickedFromCurrent {
-		p.connectedServer_ = nil
+		// Clear only the connection that was current before the event. If
+		// another switch already installed a newer server, leave it alone.
+		p.clearConnectedServerIf(previousConnection)
 	}
-	p.mu.Unlock()
 
 	if !p.Active() {
 		// If the connection is no longer active, we don't have to try recover it.
@@ -329,14 +368,23 @@ func (p *connectedPlayer) handleKickEvent(e *KickedFromServerEvent, friendlyReas
 	}
 }
 
-func (p *connectedPlayer) handleDisconnect(server RegisteredServer, disconnect *packet.Disconnect, safe bool) {
-	p.handleDisconnectWithReason(server, disconnect.Reason.AsComponentOrNil(), safe)
+func (p *connectedPlayer) handleDisconnectFrom(origin *serverConnection, server RegisteredServer, disconnect *packet.Disconnect, safe bool) {
+	p.handleDisconnectWithReasonFrom(origin, server, disconnect.Reason.AsComponentOrNil(), safe)
 }
 
 // handles unexpected disconnects
 func (p *connectedPlayer) handleDisconnectWithReason(server RegisteredServer, reason Component, safe bool) {
+	p.handleDisconnectWithReasonFrom(nil, server, reason, safe)
+}
+
+func (p *connectedPlayer) handleDisconnectWithReasonFrom(origin *serverConnection, server RegisteredServer, reason Component, safe bool) {
 	if !p.Active() {
 		// If the connection is no longer active, we don't have to try recover it.
+		return
+	}
+	if origin != nil && p.supersededBy(origin) {
+		// An obsolete backend's disconnect cannot drive failover or mutate the
+		// newer connection/player state.
 		return
 	}
 
@@ -351,7 +399,7 @@ func (p *connectedPlayer) handleDisconnectWithReason(server RegisteredServer, re
 	connected := p.connectedServer()
 	if connected != nil && ServerInfoEqual(connected.server.ServerInfo(), server.ServerInfo()) {
 		log.Info("player was kicked from server")
-		p.handleConnectionErr2(server, reason, &Text{
+		p.handleConnectionErr2From(origin, server, reason, &Text{
 			Content: movedToNewServer.Content,
 			S:       movedToNewServer.S,
 			Extra:   []Component{reason},
@@ -360,15 +408,11 @@ func (p *connectedPlayer) handleDisconnectWithReason(server RegisteredServer, re
 	}
 
 	log.Info("player disconnected from server while connecting")
-	p.handleConnectionErr2(server, reason, &Text{
+	p.handleConnectionErr2From(origin, server, reason, &Text{
 		Content: fmt.Sprintf("Can't connect to server %q: ", server.ServerInfo().Name()),
 		S:       Style{Color: Red},
 		Extra:   []Component{reason},
 	}, safe)
-}
-
-func (p *connectedPlayer) resetInFlightConnection() {
-	p.setInFlightConnection(nil)
 }
 
 // without locking
@@ -436,8 +480,11 @@ func (c *connectionRequest) internalConnect(ctx context.Context) (result *connec
 		return plainConnectionResult(CanceledConnectionStatus, newDest), nil
 	}
 
-	conn := newServerConnection(server, c.previousServer, c.player)
-	c.player.setInFlightConnection(conn)
+	conn, status, ok := c.player.claimInFlightConnection(server, c.previousServer)
+	if !ok {
+		return plainConnectionResult(status, newDest), nil
+	}
+	c.conn = conn
 	defer c.resetIfInFlightIs(conn)
 	return conn.connect(ctx)
 }
