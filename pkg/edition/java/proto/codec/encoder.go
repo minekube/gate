@@ -84,7 +84,11 @@ func (e *Encoder) SetCompression(threshold, level int) (err error) {
 	if threshold >= 0 {
 		// Validate before mutating encoder state: a failed toggle must not
 		// leave compression enabled without a usable writer.
-		if _, err = zlib.NewWriterLevel(io.Discard, level); err != nil {
+		var validate *zlib.Writer
+		if validate, err = zlib.NewWriterLevel(io.Discard, level); err != nil {
+			return err
+		}
+		if err = validate.Close(); err != nil {
 			return err
 		}
 	}
