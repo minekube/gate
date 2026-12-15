@@ -45,11 +45,19 @@ type Players interface {
 
 type players struct {
 	mu   sync.RWMutex // Protects following fields
-	list map[uuid.UUID]*connectedPlayer
+	list map[uuid.UUID]serverPlayer
+}
+
+// serverPlayer records which serverConnection registered the player on this
+// server. Removal is value-scoped to that connection so a stale connection's
+// Disconnected cannot evict the player after reconnecting to the same server.
+type serverPlayer struct {
+	player *connectedPlayer
+	conn   *serverConnection
 }
 
 func newPlayers() *players {
-	return &players{list: map[uuid.UUID]*connectedPlayer{}}
+	return &players{list: map[uuid.UUID]serverPlayer{}}
 }
 
 // Len returns the size of the players list
@@ -64,8 +72,8 @@ func (p *players) Range(fn func(p Player) bool) {
 	p.mu.RLock()
 	list := p.list
 	p.mu.RUnlock()
-	for _, player := range list {
-		if !fn(player) {
+	for _, entry := range list {
+		if !fn(entry.player) {
 			return
 		}
 	}
@@ -87,14 +95,37 @@ func PlayersToSlice[R any](p Players) []R {
 func (p *players) add(players ...*connectedPlayer) {
 	p.mu.Lock()
 	for _, player := range players {
-		p.list[player.ID()] = player
+		p.list[player.ID()] = serverPlayer{player: player}
 	}
+	p.mu.Unlock()
+}
+
+// addConn registers player for a specific backend connection.
+func (p *players) addConn(conn *serverConnection, player *connectedPlayer) {
+	if conn == nil || player == nil {
+		return
+	}
+	p.mu.Lock()
+	p.list[player.ID()] = serverPlayer{player: player, conn: conn}
 	p.mu.Unlock()
 }
 
 func (p *players) remove(players ...*connectedPlayer) {
 	p.mu.Lock()
 	for _, player := range players {
+		delete(p.list, player.ID())
+	}
+	p.mu.Unlock()
+}
+
+// removeConn removes player only if this connection is the one currently
+// registered for them on this server.
+func (p *players) removeConn(conn *serverConnection, player *connectedPlayer) {
+	if conn == nil || player == nil {
+		return
+	}
+	p.mu.Lock()
+	if entry, ok := p.list[player.ID()]; ok && entry.conn == conn {
 		delete(p.list, player.ID())
 	}
 	p.mu.Unlock()
@@ -714,15 +745,36 @@ func (s *serverConnection) ensureConnected() (backend netmc.MinecraftConn, conne
 	return s.connection, s.connection != nil
 }
 
+// owned reports whether this connection is still the player's current or
+// in-flight backend. A superseded serverConnection is owned by neither.
+func (s *serverConnection) owned() bool {
+	return s != nil && s.player != nil && s.player.ownsConnection(s)
+}
+
+func (s *serverConnection) setEntityID(id int) {
+	s.mu.Lock()
+	s.entityID = id
+	s.mu.Unlock()
+}
+
+func (s *serverConnection) getEntityID() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.entityID
+}
+
 // Ensures that this server connection remains "active": the connection is established and not
 // closed, the player is still connected to the server, and the player still remains online.
 func (s *serverConnection) active() bool {
+	if s == nil {
+		return false
+	}
 	s.mu.RLock()
 	conn := s.connection
 	s.mu.RUnlock()
 	return conn != nil && !netmc.Closed(conn) &&
 		!s.gracefulDisconnect.Load() &&
-		s.player.Active()
+		s.player.Active() && s.owned()
 }
 
 // disconnects from the server

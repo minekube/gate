@@ -237,6 +237,9 @@ func canForward(player *connectedPlayer) netmc.MinecraftConn {
 }
 
 func (c *clientPlaySessionHandler) Disconnected() {
+	// Unblock any switch waiting on the client's config handshake when the
+	// player departs before it completes.
+	c.configSwitchFuture.Complete(nil)
 	c.player.teardown()
 }
 
@@ -512,6 +515,9 @@ func (c *clientPlaySessionHandler) getChannels(existingChannels int, msg *plugin
 // Handles the JoinGame packet and is responsible for handling the client-side
 // switching servers in the proxy.
 func (c *clientPlaySessionHandler) handleBackendJoinGame(pc *proto.PacketContext, joinGame *packet.JoinGame, destination *serverConnection) (err error) {
+	if destination == nil || !destination.owned() {
+		return errors.New("backend server connection is no longer active")
+	}
 	serverMc, ok := destination.ensureConnected()
 	if !ok {
 		return errors.New("no backend server connection")
@@ -549,7 +555,7 @@ func (c *clientPlaySessionHandler) handleBackendJoinGame(pc *proto.PacketContext
 	}
 
 	// Store the entity ID for sound API
-	destination.entityID = joinGame.EntityID
+	destination.setEntityID(joinGame.EntityID)
 
 	// Handle boss bars based on protocol version
 	if playerVersion.GreaterEqual(version.Minecraft_1_20_2) {
@@ -613,7 +619,7 @@ func (c *clientPlaySessionHandler) handleBackendJoinGame(pc *proto.PacketContext
 	if err = c.player.Flush(); err != nil {
 		return fmt.Errorf("error flushing buffered player packets: %w", err)
 	}
-	if serverMc.Flush() != nil {
+	if err = serverMc.Flush(); err != nil {
 		return fmt.Errorf("error flushing buffered backend packets: %w", err)
 	}
 	destination.completeJoin()
@@ -990,29 +996,36 @@ func (c *clientPlaySessionHandler) updateTimeKeeper(t time.Time) bool {
 }
 
 func (c *clientPlaySessionHandler) handleFinishedUpdate(p *config.FinishedUpdate) {
-	if !c.player.pendingConfigurationSwitch {
+	if !c.player.pendingConfigurationSwitch.CompareAndSwap(true, false) {
 		c.log.V(1).Info("not expecting reconfiguration")
 		return
 	}
-	// Complete client switch
+	// Complete client switch. A duplicate FinishedUpdate is ignored because the
+	// pending flag was cleared atomically above.
 	if !c.player.MinecraftConn.SwitchSessionHandler(state.Config) {
-		panic("expected client to have config session handler")
+		c.log.Error(errors.New("expected client to have config session handler"), "failed to switch client session handler to config")
+		c.configSwitchFuture.Complete(nil)
+		return
 	}
 	serverConn := c.player.connectedServer()
 	if serverConn != nil {
 		smc, ok := serverConn.ensureConnected()
-		if !ok {
-			return
+		if ok {
+			go func() {
+				if err := smc.WritePacket(p); err != nil {
+					c.log.Error(err, "error writing finished update packet to backend")
+					serverConn.disconnect()
+					return
+				}
+				if !smc.SwitchSessionHandler(state.Config) {
+					err := errors.New("failed to switch session handler")
+					c.log.Error(err, "expected to switch backend session handler to config state")
+					serverConn.disconnect()
+					return
+				}
+				smc.SetAutoReading(true)
+			}()
 		}
-		go func() {
-			_ = smc.WritePacket(p)
-			if !smc.SwitchSessionHandler(state.Config) {
-				err := errors.New("failed to switch session handler")
-				c.log.Error(err, "expected to switch session handler to config state")
-				panic(err)
-			}
-			smc.SetAutoReading(true)
-		}()
 	}
 	c.configSwitchFuture.Complete(nil)
 }
@@ -1043,9 +1056,11 @@ func (c *clientPlaySessionHandler) doSwitch() *future.Future[any] {
 
 	existingConn := c.player.connectedServer()
 	if existingConn != nil {
-		// Shut down the existing server connection.
-		c.player.setConnectedServer(nil)
-		existingConn.disconnect()
+		// Shut down the existing server connection only while it is still the
+		// current one; a concurrent switch may already have installed another.
+		if c.player.clearConnectedServerIf(existingConn) {
+			existingConn.disconnect()
+		}
 
 		// Send keep alive to try to avoid timeouts
 		if netmc.SendKeepAlive(c.player) != nil {
