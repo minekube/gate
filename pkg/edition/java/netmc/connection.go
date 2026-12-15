@@ -224,6 +224,11 @@ type minecraftConn struct {
 	// scheduled, so a burst arms a single timer.
 	coalescedFlushPending atomic.Bool
 
+	// codecMu orders stream-transform toggles (compression/encryption) against
+	// in-flight reads and writes. Codec operations take RLock; toggles take
+	// Lock and swap both directions atomically relative to traffic.
+	codecMu sync.RWMutex
+
 	mu              sync.RWMutex         // Protects following fields
 	state           *state.Registry      // Client state.
 	connType        phase.ConnectionType // Connection type
@@ -261,7 +266,7 @@ func (c *minecraftConn) startReadLoop() {
 		c.autoReading.Wait()
 
 		// Read next packet from underlying connection.
-		packetCtx, err := c.rd.ReadPacket()
+		packetCtx, err := c.readPacket()
 		if err != nil {
 			if errors.Is(err, ErrReadPacketRetry) {
 				// Sleep briefly and try again
@@ -330,6 +335,12 @@ func (c *minecraftConn) startReadLoop() {
 func (c *minecraftConn) Reader() Reader { return c.rd }
 func (c *minecraftConn) Writer() Writer { return c.wr }
 
+func (c *minecraftConn) readPacket() (*proto.PacketContext, error) {
+	c.codecMu.RLock()
+	defer c.codecMu.RUnlock()
+	return c.rd.ReadPacket()
+}
+
 // WriteTimeout returns the configured per-flush write budget of this
 // connection. netmc.CloseWith uses it to bound a farewell write even when the
 // underlying socket ignores SetWriteDeadline.
@@ -343,7 +354,9 @@ func (c *minecraftConn) SetAutoReading(enabled bool) {
 func (c *minecraftConn) Context() context.Context { return c.ctx }
 
 func (c *minecraftConn) Flush() error {
+	c.codecMu.RLock()
 	err := c.wr.Flush()
+	c.codecMu.RUnlock()
 	if err != nil {
 		c.closeOnWriteErr(err)
 	}
@@ -351,24 +364,45 @@ func (c *minecraftConn) Flush() error {
 }
 
 func (c *minecraftConn) WritePacket(p proto.Packet) (err error) {
+	c.codecMu.RLock()
 	if Closed(c) {
+		c.codecMu.RUnlock()
 		return ErrClosedConn
 	}
-	if err = c.BufferPacket(p); err != nil {
+	if err = c.bufferPacket(p, true); err != nil {
+		c.codecMu.RUnlock()
+		c.closeOnWriteErr(err, "bufferPacket", fmt.Sprintf("%T", p))
 		return err
 	}
-	return c.Flush()
+	err = c.wr.Flush()
+	c.codecMu.RUnlock()
+	if err != nil {
+		c.closeOnWriteErr(err)
+	}
+	return err
 }
 
 func (c *minecraftConn) Write(payload []byte) (err error) {
+	c.codecMu.RLock()
 	if Closed(c) {
+		c.codecMu.RUnlock()
 		return ErrClosedConn
 	}
-	if _, err = c.wr.Write(payload); err != nil {
-		c.closeOnWriteErr(err, "writePayloadLen", len(payload))
+	_, err = c.wr.Write(payload)
+	writeFailed := err != nil
+	if err == nil {
+		err = c.wr.Flush()
+	}
+	c.codecMu.RUnlock()
+	if err != nil {
+		if writeFailed {
+			c.closeOnWriteErr(err, "writePayloadLen", len(payload))
+		} else {
+			c.closeOnWriteErr(err)
+		}
 		return err
 	}
-	return c.Flush()
+	return nil
 }
 
 // coalescedFlushDelay bounds how long a WriteCoalesced payload waits in the
@@ -400,23 +434,27 @@ func (c *minecraftConn) flushCoalesced() {
 }
 
 func (c *minecraftConn) BufferPacket(packet proto.Packet) (err error) {
-	return c.bufferPacket(packet, true)
+	c.codecMu.RLock()
+	err = c.bufferPacket(packet, true)
+	c.codecMu.RUnlock()
+	if err != nil {
+		c.closeOnWriteErr(err, "bufferPacket", fmt.Sprintf("%T", packet))
+	}
+	return err
 }
 
 // bufferNoQueue is a helper func to buffer a packet without queuing it.
+// Caller must hold codecMu for reading and handle any returned error.
 func (c *minecraftConn) bufferNoQueue(packet proto.Packet) error {
 	return c.bufferPacket(packet, false)
 }
 
+// bufferPacket buffers packet with the current codec state.
+// Caller must hold codecMu for reading and handle any returned error.
 func (c *minecraftConn) bufferPacket(packet proto.Packet, canQueue bool) (err error) {
 	if Closed(c) {
 		return ErrClosedConn
 	}
-	defer func() {
-		if err != nil {
-			c.closeOnWriteErr(err, "bufferPacket", fmt.Sprintf("%T", packet))
-		}
-	}()
 	if canQueue {
 		queued, queueErr := c.queuePlayPacket(packet)
 		if queueErr != nil {
@@ -447,15 +485,16 @@ func (c *minecraftConn) queuePlayPacket(packet proto.Packet) (bool, error) {
 
 // BufferPayload writes payload (containing packet id + data) to the connection's write buffer.
 func (c *minecraftConn) BufferPayload(payload []byte) (err error) {
+	c.codecMu.RLock()
 	if Closed(c) {
+		c.codecMu.RUnlock()
 		return ErrClosedConn
 	}
-	defer func() {
-		if err != nil {
-			c.closeOnWriteErr(err, "bufferPayloadLen", len(payload))
-		}
-	}()
 	_, err = c.wr.Write(payload)
+	c.codecMu.RUnlock()
+	if err != nil {
+		c.closeOnWriteErr(err, "bufferPayloadLen", len(payload))
+	}
 	return err
 }
 
@@ -772,7 +811,11 @@ func (c *minecraftConn) releasePlayPacketQueue(q *queue.PlayPacketQueue) {
 	if q == nil {
 		return
 	}
-	if err := q.ReleaseQueue(c.bufferNoQueue, c.Flush); err != nil {
+	c.codecMu.RLock()
+	err := q.ReleaseQueue(c.bufferNoQueue, c.wr.Flush)
+	c.codecMu.RUnlock()
+	if err != nil {
+		c.closeOnWriteErr(err, "releasePlayPacketQueue")
 		c.log.Error(err, "error releasing play packet queue")
 	}
 }
@@ -886,6 +929,8 @@ func (c *minecraftConn) SwitchSessionHandler(registry *state.Registry) bool {
 // You are responsible for sending packet.SetCompression beforehand.
 func (c *minecraftConn) SetCompressionThreshold(threshold int) error {
 	c.log.V(1).Info("update compression", "threshold", threshold)
+	c.codecMu.Lock()
+	defer c.codecMu.Unlock()
 	err := c.rd.SetCompressionThreshold(threshold)
 	if err != nil {
 		return err
@@ -894,6 +939,8 @@ func (c *minecraftConn) SetCompressionThreshold(threshold int) error {
 }
 
 func (c *minecraftConn) EnableEncryption(secret []byte) error {
+	c.codecMu.Lock()
+	defer c.codecMu.Unlock()
 	err := c.rd.EnableEncryption(secret)
 	if err != nil {
 		return err
@@ -922,6 +969,8 @@ type directionalEncrypter interface {
 }
 
 func (c *minecraftConn) EnableDirectionalEncryption(sendKey, sendIV, recvKey, recvIV []byte) error {
+	c.codecMu.Lock()
+	defer c.codecMu.Unlock()
 	w, ok := c.wr.(directionalEncrypter)
 	if !ok {
 		return errors.New("connection writer does not support per-direction encryption")
@@ -938,6 +987,8 @@ func (c *minecraftConn) EnableDirectionalEncryption(sendKey, sendIV, recvKey, re
 
 // ReadBuffered reads the remaining buffered bytes from the underlying Reader.
 func (c *minecraftConn) ReadBuffered() ([]byte, error) {
+	c.codecMu.RLock()
+	defer c.codecMu.RUnlock()
 	return c.rd.ReadBuffered()
 }
 
