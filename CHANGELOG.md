@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.11](https://github.com/minekube/gate/compare/v0.84.10...v0.84.11) (2026-12-15)
+
+
+### Bug Fixes
+
+* **netmc:** order compression and encryption toggles against traffic ([#1434](https://github.com/minekube/gate/issues/1434)) ([3e8ff65](https://github.com/minekube/gate/commit/3e8ff65151ecb06abee9bd415ea21b365302b7d6))
+
 ## [0.84.10](https://github.com/minekube/gate/compare/v0.84.9...v0.84.10) (2026-12-14)
 
 
