@@ -1034,7 +1034,9 @@ func (c *clientPlaySessionHandler) handleChatAcknowledgement(p *chat.ChatAcknowl
 	if c.player.CurrentServer() == nil {
 		return
 	}
-	c.player.chatQueue.HandleAcknowledgement(p.Offset)
+	if cq := c.player.currentChatQueue(); cq != nil {
+		cq.HandleAcknowledgement(p.Offset)
+	}
 }
 
 func (c *clientPlaySessionHandler) handleCookieResponse(p *cpacket.CookieResponse) {

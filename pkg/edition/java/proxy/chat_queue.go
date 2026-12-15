@@ -35,18 +35,54 @@ func (cq *chatQueue) queueTask(task func(*ChatState, netmc.MinecraftConn) *futur
 	}
 
 	cq.internalLock.Lock()
-	defer cq.internalLock.Unlock()
-
-	smc, ok := cq.player.ensureBackendConnection()
-	if !ok {
+	if cq.closed.Load() {
+		cq.internalLock.Unlock()
 		return
 	}
-	cq.head = future.ThenCompose(cq.head, func(a any) *future.Future[any] {
-		if cq.closed.Load() {
-			return future.New[any]().Complete(nil)
-		}
-		return task(cq.chatState, smc)
+	previous := cq.head
+	next := future.New[any]()
+	cq.head = next
+	cq.internalLock.Unlock()
+
+	// Chain outside internalLock so a task never runs while the queue lock is
+	// held; the swapped tail still preserves strict FIFO ordering.
+	previous.ThenAccept(func(any) {
+		out := cq.runTask(task)
+		out.ThenAccept(func(v any) {
+			next.Complete(v)
+		})
 	})
+}
+
+// runTask executes a queued task only if the queue and player are still live,
+// resolving the backend at execution time instead of using the enqueue-time
+// connection. A panicking task still completes its future so the queue head
+// always advances.
+func (cq *chatQueue) runTask(task func(*ChatState, netmc.MinecraftConn) *future.Future[any]) (out *future.Future[any]) {
+	out = future.New[any]()
+	defer func() {
+		if r := recover(); r != nil {
+			out.Complete(nil)
+		}
+	}()
+	if cq.closed.Load() || cq.player == nil || !cq.player.Active() {
+		out.Complete(nil)
+		return out
+	}
+	smc, ok := cq.player.activeBackendConnection()
+	if !ok {
+		out.Complete(nil)
+		return out
+	}
+	next := task(cq.chatState, smc)
+	if next == nil {
+		out.Complete(nil)
+		return out
+	}
+	next.ThenAccept(func(v any) {
+		out.Complete(v)
+	})
+	return out
 }
 
 // QueuePacket queues a packet sent from the player - all packets must wait until this processes to send their packets.
@@ -83,15 +119,37 @@ func (cq *chatQueue) HandleAcknowledgement(offset int) {
 	})
 }
 
-func (cq *chatQueue) writePacket(packet proto.Packet, smc proto.PacketWriter) *future.Future[any] {
+func (cq *chatQueue) writePacket(packet proto.Packet, _ proto.PacketWriter) *future.Future[any] {
 	f := future.New[any]()
 	if packet == nil || cq.closed.Load() {
 		f.Complete(nil)
 		return f
 	}
 	go func() {
-		_ = smc.WritePacket(packet)
-		f.Complete(nil)
+		var result any
+		defer func() {
+			if r := recover(); r != nil {
+				result = nil
+			}
+			f.Complete(result)
+		}()
+		if cq.closed.Load() || cq.player == nil || !cq.player.Active() {
+			return
+		}
+		// Re-resolve the backend when the write actually runs: a queued chat
+		// packet must never be sent to a backend the player has switched away
+		// from or that was closed while the task waited behind another entry.
+		smc, ok := cq.player.activeBackendConnection()
+		if !ok {
+			return
+		}
+		if cq.closed.Load() || !cq.player.Active() {
+			return
+		}
+		if err := smc.WritePacket(packet); err != nil {
+			cq.player.log.V(1).Error(err, "error writing queued chat packet to backend")
+			result = err
+		}
 	}()
 	return f
 }

@@ -62,6 +62,7 @@ type Proxy struct {
 	startCtx    context.Context
 	cancelStart context.CancelFunc
 	started     bool
+	closing     atomic.Bool // set before Shutdown disconnects; rejects new registrations
 
 	muS           sync.RWMutex                 // Protects following fields
 	servers       map[string]*registeredServer // registered backend servers: by lower case names
@@ -216,6 +217,7 @@ func (p *Proxy) Start(ctx context.Context) error {
 	defer span.End()
 
 	p.started = true
+	p.closing.Store(false)
 	now := time.Now()
 	p.startTime.Store(&now)
 	p.log = logr.FromContextOrDiscard(ctx)
@@ -368,6 +370,9 @@ func (p *Proxy) Shutdown(reason component.Component) {
 		return // not started or already shutdown
 	}
 	p.started = false
+	// Reject new registrations from here on: any login racing Shutdown must
+	// either be seen by DisconnectAll or refused, never left registered.
+	p.closing.Store(true)
 	p.cancelStart()
 
 	p.log.Info("shutting down the proxy...")
@@ -730,22 +735,51 @@ func (p *Proxy) Unregister(info ServerInfo) bool {
 // DisconnectAll disconnects all current connected players
 // in parallel and waits until all players have been disconnected.
 func (p *Proxy) DisconnectAll(reason component.Component) {
-	p.muP.RLock()
-	players := make([]*connectedPlayer, 0, len(p.playerIDs))
-	for _, player := range p.playerIDs {
-		players = append(players, player)
-	}
-	p.muP.RUnlock()
+	// Repeat snapshots until no registration that appeared after a pass remains.
+	// A player logging in concurrently must not slip past the snapshot;
+	// registrations are also rejected once Shutdown has set closing.
+	seen := make(map[*connectedPlayer]struct{})
+	for {
+		p.muP.RLock()
+		players := make([]*connectedPlayer, 0, len(p.playerIDs))
+		for _, player := range p.playerIDs {
+			if player == nil {
+				continue
+			}
+			players = append(players, player)
+			seen[player] = struct{}{}
+		}
+		p.muP.RUnlock()
+		if len(players) == 0 {
+			return
+		}
 
-	var wg sync.WaitGroup
-	wg.Add(len(players))
-	for _, pl := range players {
-		go func(pl *connectedPlayer) {
-			defer wg.Done()
-			pl.Disconnect(reason)
-		}(pl)
+		var wg sync.WaitGroup
+		wg.Add(len(players))
+		for _, pl := range players {
+			go func(pl *connectedPlayer) {
+				defer wg.Done()
+				pl.Disconnect(reason)
+			}(pl)
+		}
+		wg.Wait()
+
+		p.muP.RLock()
+		newRegistration := false
+		for _, player := range p.playerIDs {
+			if player == nil {
+				continue
+			}
+			if _, ok := seen[player]; !ok {
+				newRegistration = true
+				break
+			}
+		}
+		p.muP.RUnlock()
+		if !newRegistration {
+			return
+		}
 	}
-	wg.Wait()
 }
 
 // listenAndServe starts listening for connections on addr until closed channel receives.
@@ -922,6 +956,9 @@ func (p *Proxy) playerByName(username string) *connectedPlayer {
 }
 
 func (p *Proxy) canRegisterConnection(player *connectedPlayer) bool {
+	if p.closing.Load() {
+		return false
+	}
 	c := p.config()
 	if c.OnlineMode && c.OnlineModeKickExistingPlayers {
 		return true
@@ -1048,6 +1085,10 @@ func (p *Proxy) registerConnection(player *connectedPlayer) bool {
 
 	for attempt := 0; attempt < maxRegisterConnectionAttempts; attempt++ {
 		p.muP.Lock()
+		if p.closing.Load() {
+			p.muP.Unlock()
+			return false
+		}
 		if c.OnlineModeKickExistingPlayers {
 			existing := p.playerIDs[player.ID()]
 			if existing != nil && existing != player {

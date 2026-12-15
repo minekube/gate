@@ -360,11 +360,13 @@ func (p *connectedPlayer) SpoofChatInput(input string) error {
 	}
 
 	if p.Protocol().GreaterEqual(version.Minecraft_1_19) {
-		p.chatQueue.QueuePacketWithFunction(func(chatState *ChatState) proto.Packet {
-			msg.Timestamp = chatState.LastTimestamp()
-			msg.LastSeenMessages = chatState.CreateLastSeen()
-			return msg.ToServer()
-		})
+		if cq := p.currentChatQueue(); cq != nil {
+			cq.QueuePacketWithFunction(func(chatState *ChatState) proto.Packet {
+				msg.Timestamp = chatState.LastTimestamp()
+				msg.LastSeenMessages = chatState.CreateLastSeen()
+				return msg.ToServer()
+			})
+		}
 		return nil
 	}
 
@@ -388,6 +390,42 @@ func (p *connectedPlayer) ensureBackendConnection() (netmc.MinecraftConn, bool) 
 		return nil, false
 	}
 	return serverMc, true
+}
+
+// currentChatQueue returns the player's active chat queue under the player lock.
+func (p *connectedPlayer) currentChatQueue() *chatQueue {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.chatQueue
+}
+
+// closeChatQueue marks the player's current chat queue closed without holding
+// p.mu across the close. teardown uses it so queued writes stop immediately.
+func (p *connectedPlayer) closeChatQueue() {
+	p.mu.RLock()
+	cq := p.chatQueue
+	p.mu.RUnlock()
+	if cq != nil {
+		cq.close()
+	}
+}
+
+// activeBackendConnection returns the player's current owned, live backend
+// connection. Unlike ensureBackendConnection it rejects stale serverConnection
+// values and closed connections, so late chat-queue tasks cannot write to an
+// old backend after a switch or teardown.
+func (p *connectedPlayer) activeBackendConnection() (netmc.MinecraftConn, bool) {
+	p.mu.RLock()
+	sc := p.connectedServer_
+	p.mu.RUnlock()
+	if sc == nil || !sc.active() {
+		return nil, false
+	}
+	mc := sc.conn()
+	if mc == nil || netmc.Closed(mc) {
+		return nil, false
+	}
+	return mc, true
 }
 
 func (p *connectedPlayer) SendResourcePack(info ResourcePackInfo) error {
@@ -638,10 +676,17 @@ func (p *connectedPlayer) getVirtualHostname() string {
 // player's connection is closed at this point,
 // now need to disconnect backend server connection, if any.
 func (p *connectedPlayer) teardown() {
-	p.mu.RLock()
+	p.closeChatQueue()
+
+	p.mu.Lock()
 	connInFlight := p.connInFlight
 	connectedServer := p.connectedServer_
-	p.mu.RUnlock()
+	// Clear ownership before closing the connections: handlers running during
+	// disconnect must observe that this session no longer owns a backend.
+	p.connInFlight = nil
+	p.connInFlightStart = time.Time{}
+	p.connectedServer_ = nil
+	p.mu.Unlock()
 	if connInFlight != nil {
 		connInFlight.disconnect()
 	}
@@ -702,15 +747,20 @@ func (p *connectedPlayer) Disconnect(reason component.Component) {
 // to wait for a client that stopped reading - a duplicate login superseding
 // this session - passes a short budget.
 func (p *connectedPlayer) disconnectWithBudget(reason component.Component, budget time.Duration) {
-	if !p.Active() {
+	if p.disconnecting.Load() || !p.Active() {
+		return
+	}
+	// Only one caller owns the farewell write and close. The atomic claim must
+	// happen before the write so concurrent Disconnect/DisconnectAll callers
+	// cannot both send a disconnect packet.
+	if !p.disconnecting.CompareAndSwap(false, true) {
 		return
 	}
 	reason = normalizeDisconnectReason(reason)
-	// Mark the kick before the farewell write: CloseWith only closes the
-	// connection (and so only runs the teardown that unregisters the player)
-	// after that write returns, and a client that stopped reading can hold it
-	// for the whole write budget, or forever on a build without one.
-	p.disconnecting.Store(true)
+	// disconnecting was claimed above before the farewell write: CloseWith only
+	// closes the connection (and so only runs the teardown that unregisters the
+	// player) after that write returns, and a client that stopped reading can
+	// hold it for the whole write budget, or forever on a build without one.
 
 	var r string
 	b := new(strings.Builder)
@@ -974,10 +1024,13 @@ func (p *connectedPlayer) BackendInFlight() proto.PacketWriter {
 // Discards any messages still being processed by the chat queue, and creates a fresh state for future packets.
 // This should be used on server switches, or whenever the client resets its own 'last seen' state.
 func (p *connectedPlayer) discardChatQueue() {
-	// No need for atomic swap, should only be called from read loop
+	p.mu.Lock()
 	oldChatQueue := p.chatQueue
 	p.chatQueue = newChatQueue(p)
-	oldChatQueue.close()
+	p.mu.Unlock()
+	if oldChatQueue != nil {
+		oldChatQueue.close()
+	}
 }
 
 func (p *connectedPlayer) HandshakeIntent() packet.HandshakeIntent {
