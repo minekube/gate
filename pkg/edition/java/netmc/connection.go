@@ -217,6 +217,9 @@ type minecraftConn struct {
 	cancelCtx       context.CancelFunc
 	closeOnce       sync.Once   // Makes sure the connection is closed once, while blocking proceeding calls.
 	knownDisconnect atomic.Bool // Silences disconnect (any error is known)
+	// closed is set at the top of closeKnown and checked under codecMu by
+	// write paths so a buffered write cannot succeed after teardown starts.
+	closed atomic.Bool
 
 	protocol atomic.Int32 // Client's protocol version.
 
@@ -228,6 +231,10 @@ type minecraftConn struct {
 	// in-flight reads and writes. Codec operations take RLock; toggles take
 	// Lock and swap both directions atomically relative to traffic.
 	codecMu sync.RWMutex
+
+	// stateChangeMu serializes state transitions relative to each other
+	// without holding c.mu across the encoder lock.
+	stateChangeMu sync.Mutex
 
 	mu              sync.RWMutex         // Protects following fields
 	state           *state.Registry      // Client state.
@@ -341,6 +348,12 @@ func (c *minecraftConn) readPacket() (*proto.PacketContext, error) {
 	return c.rd.ReadPacket()
 }
 
+// isClosed reports whether the connection has started closing. Callers on the
+// write path hold codecMu for reading while checking it.
+func (c *minecraftConn) isClosed() bool {
+	return c.closed.Load() || Closed(c)
+}
+
 // WriteTimeout returns the configured per-flush write budget of this
 // connection. netmc.CloseWith uses it to bound a farewell write even when the
 // underlying socket ignores SetWriteDeadline.
@@ -355,7 +368,14 @@ func (c *minecraftConn) Context() context.Context { return c.ctx }
 
 func (c *minecraftConn) Flush() error {
 	c.codecMu.RLock()
+	if c.isClosed() {
+		c.codecMu.RUnlock()
+		return ErrClosedConn
+	}
 	err := c.wr.Flush()
+	if err == nil && c.isClosed() {
+		err = ErrClosedConn
+	}
 	c.codecMu.RUnlock()
 	if err != nil {
 		c.closeOnWriteErr(err)
@@ -365,7 +385,7 @@ func (c *minecraftConn) Flush() error {
 
 func (c *minecraftConn) WritePacket(p proto.Packet) (err error) {
 	c.codecMu.RLock()
-	if Closed(c) {
+	if c.isClosed() {
 		c.codecMu.RUnlock()
 		return ErrClosedConn
 	}
@@ -375,6 +395,9 @@ func (c *minecraftConn) WritePacket(p proto.Packet) (err error) {
 		return err
 	}
 	err = c.wr.Flush()
+	if err == nil && c.isClosed() {
+		err = ErrClosedConn
+	}
 	c.codecMu.RUnlock()
 	if err != nil {
 		c.closeOnWriteErr(err)
@@ -384,7 +407,7 @@ func (c *minecraftConn) WritePacket(p proto.Packet) (err error) {
 
 func (c *minecraftConn) Write(payload []byte) (err error) {
 	c.codecMu.RLock()
-	if Closed(c) {
+	if c.isClosed() {
 		c.codecMu.RUnlock()
 		return ErrClosedConn
 	}
@@ -392,6 +415,9 @@ func (c *minecraftConn) Write(payload []byte) (err error) {
 	writeFailed := err != nil
 	if err == nil {
 		err = c.wr.Flush()
+	}
+	if err == nil && c.isClosed() {
+		err = ErrClosedConn
 	}
 	c.codecMu.RUnlock()
 	if err != nil {
@@ -435,7 +461,14 @@ func (c *minecraftConn) flushCoalesced() {
 
 func (c *minecraftConn) BufferPacket(packet proto.Packet) (err error) {
 	c.codecMu.RLock()
+	if c.isClosed() {
+		c.codecMu.RUnlock()
+		return ErrClosedConn
+	}
 	err = c.bufferPacket(packet, true)
+	if err == nil && c.isClosed() {
+		err = ErrClosedConn
+	}
 	c.codecMu.RUnlock()
 	if err != nil {
 		c.closeOnWriteErr(err, "bufferPacket", fmt.Sprintf("%T", packet))
@@ -452,7 +485,7 @@ func (c *minecraftConn) bufferNoQueue(packet proto.Packet) error {
 // bufferPacket buffers packet with the current codec state.
 // Caller must hold codecMu for reading and handle any returned error.
 func (c *minecraftConn) bufferPacket(packet proto.Packet, canQueue bool) (err error) {
-	if Closed(c) {
+	if c.isClosed() {
 		return ErrClosedConn
 	}
 	if canQueue {
@@ -461,12 +494,18 @@ func (c *minecraftConn) bufferPacket(packet proto.Packet, canQueue bool) (err er
 			return queueErr
 		}
 		if queued {
+			if c.isClosed() {
+				return ErrClosedConn
+			}
 			// Packet was queued, don't write it now
 			c.log.V(1).Info("queued packet", "packet", fmt.Sprintf("%T", packet))
 			return nil
 		}
 	}
 	_, err = c.wr.WritePacket(packet)
+	if err == nil && c.isClosed() {
+		return ErrClosedConn
+	}
 	return err
 }
 
@@ -486,11 +525,14 @@ func (c *minecraftConn) queuePlayPacket(packet proto.Packet) (bool, error) {
 // BufferPayload writes payload (containing packet id + data) to the connection's write buffer.
 func (c *minecraftConn) BufferPayload(payload []byte) (err error) {
 	c.codecMu.RLock()
-	if Closed(c) {
+	if c.isClosed() {
 		c.codecMu.RUnlock()
 		return ErrClosedConn
 	}
 	_, err = c.wr.Write(payload)
+	if err == nil && c.isClosed() {
+		err = ErrClosedConn
+	}
 	c.codecMu.RUnlock()
 	if err != nil {
 		c.closeOnWriteErr(err, "bufferPayloadLen", len(payload))
@@ -564,6 +606,10 @@ var ErrClosedConn = errors.New("connection is closed")
 func (c *minecraftConn) closeKnown(markKnown bool) (err error) {
 	alreadyClosed := true
 	c.closeOnce.Do(func() {
+		// Set the teardown flag before doing anything else: a write that
+		// starts after this point must fail instead of buffering into a
+		// connection that is about to close.
+		c.closed.Store(true)
 		defer c.SetAutoReading(true) // free the read loop in case auto reading is disabled
 
 		alreadyClosed = false
@@ -622,8 +668,17 @@ func CloseWithBudget(c MinecraftConn, packet proto.Packet, budget time.Duration)
 	}
 	stopFarewellBudget := enforceWriteBudgetOnClose(c, budget)
 	defer stopFarewellBudget()
+	var writeErr error
 	defer func() {
-		err = c.Close()
+		closeErr := c.Close()
+		switch {
+		case writeErr != nil && closeErr != nil && !errors.Is(closeErr, ErrClosedConn):
+			err = errors.Join(writeErr, closeErr)
+		case writeErr != nil:
+			err = writeErr
+		default:
+			err = closeErr
+		}
 	}()
 
 	//c.mu.Lock()
@@ -637,7 +692,7 @@ func CloseWithBudget(c MinecraftConn, packet proto.Packet, budget time.Duration)
 	if mc, ok := c.(*minecraftConn); ok {
 		mc.knownDisconnect.Store(true)
 	}
-	_ = c.WritePacket(packet)
+	writeErr = c.WritePacket(packet)
 	//} else {
 	// ??? 1.7.x versions have a race condition with switching protocol versions,
 	// so just explicitly close the connection after a short while.
@@ -743,15 +798,19 @@ func (c *minecraftConn) State() *state.Registry {
 }
 
 func (c *minecraftConn) SetState(s *state.Registry) {
-	c.mu.Lock()
-	prevState := c.state
-	c.state = s
-	// TODO If the connection is LEGACY (<1.6), the decoder and encoder are not set.
+	c.stateChangeMu.Lock()
+	defer c.stateChangeMu.Unlock()
+	// Update codec registries without holding c.mu: the encoder holds its
+	// lock across packet.Encode, and a plugin packet Encode callback may call
+	// c.State() (c.mu.RLock). Holding c.mu here would invert that lock order
+	// and deadlock with a concurrent write.
 	c.rd.SetState(s)
 	c.wr.SetState(s)
 
+	c.mu.Lock()
+	prevState := c.state
+	c.state = s
 	releaseQueue := c.ensurePlayPacketQueue(s.State) // 1.20.2+
-
 	c.mu.Unlock()
 
 	// Release outside c.mu: buffering and flushing may block on the socket and
@@ -765,8 +824,14 @@ func (c *minecraftConn) SetState(s *state.Registry) {
 }
 
 func (c *minecraftConn) SetOutboundState(s *state.Registry) {
-	c.mu.Lock()
+	c.stateChangeMu.Lock()
+	defer c.stateChangeMu.Unlock()
+	// Do not hold c.mu across wr.SetState for the same lock-order reason as
+	// SetState: Encoder.mu is held across packet.Encode, which may read
+	// c.State() under c.mu.RLock.
 	c.wr.SetState(s)
+
+	c.mu.Lock()
 	releaseQueue := c.ensurePlayPacketQueue(s.State)
 	c.mu.Unlock()
 
