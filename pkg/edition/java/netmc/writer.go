@@ -2,6 +2,7 @@ package netmc
 
 import (
 	"bufio"
+	"bytes"
 	"io"
 	"net"
 	"sync"
@@ -29,15 +30,18 @@ type Writer interface {
 
 // NewWriter returns a new packet writer.
 func NewWriter(conn net.Conn, direction proto.Direction, writeTimeout time.Duration, compressionLevel int, log logr.Logger) Writer {
-	writeBuf := bufio.NewWriter(conn)
-	return &writer{
+	w := &writer{
 		log:              log.WithName("writer"),
 		writeTimeout:     writeTimeout,
 		compressionLevel: compressionLevel,
 		c:                conn,
-		writeBuf:         writeBuf,
-		Encoder:          codec.NewEncoder(writeBuf, direction, log.V(2)),
 	}
+	// Encoded frames are staged in memory under w.mu and only written to the
+	// socket by drainLocked while w.flushMu is held. Transform toggles and
+	// packet encoding therefore never wait for a blocked socket write.
+	w.writeBuf = bufio.NewWriter(&w.pending)
+	w.Encoder = codec.NewEncoder(w.writeBuf, direction, log.V(2))
+	return w
 }
 
 type writer struct {
@@ -45,11 +49,18 @@ type writer struct {
 	writeTimeout     time.Duration
 	compressionLevel int
 	c                net.Conn // underlying connection
-	writeBuf         *bufio.Writer
-	// mu serializes deadline arming with the encoder operation it budgets.
-	// Arming before taking this lock lets a second writer overwrite or inherit
-	// an expired deadline while the first is stalled inside the encoder.
-	mu sync.Mutex
+	// mu guards the encoder, writeBuf, pending and compressionLevel. It is
+	// never held across socket I/O.
+	mu       sync.Mutex
+	writeBuf *bufio.Writer // sinks into pending, never directly to c
+	pending  bytes.Buffer
+	// flushMu serializes socket writes, deadline arming and the sticky write
+	// error. It is independent of mu so an encryption/compression toggle can
+	// install a new stream transform while an earlier Flush is stalled in
+	// c.Write; bytes staged by the toggle are drained in order by the active
+	// flusher or the next Flush.
+	flushMu  sync.Mutex
+	writeErr error
 	*codec.Encoder
 }
 
@@ -64,40 +75,69 @@ func (w *writer) armWriteDeadline() error {
 }
 
 func (w *writer) Flush() (err error) {
-	// Serialize deadline arming with the encoder operation it budgets: a
-	// second writer must not arm a deadline while the first still holds the
-	// encoder lock, or it enters the lock with an already-expired budget.
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	// Handle err in case the connection is
-	// already closed and can't write to.
-	if err = w.armWriteDeadline(); err != nil {
-		return err
-	}
-	// Must flush in sync with encoder, or we may get an
-	// io.ErrShortWrite when flushing while encoder is already writing.
-	return w.Encoder.Sync(w.writeBuf.Flush)
+	w.flushMu.Lock()
+	defer w.flushMu.Unlock()
+	return w.drainLocked()
 }
 
-// Write and WritePacket arm the write budget themselves, not only Flush: a
-// payload that does not fit the write buffer is encoded straight to the socket,
-// so without this the budget armed by the last flush (possibly long ago) would
-// already be in the past and a healthy peer would be closed on it.
+// drainLocked writes all staged frames to the socket while holding flushMu.
+// It loops until pending is empty, so plaintext staged by an encryption toggle
+// while an earlier chunk was blocked is written after that chunk and before any
+// ciphertext encoded later.
+// Caller must hold w.flushMu.
+func (w *writer) drainLocked() error {
+	if w.writeErr != nil {
+		return w.writeErr
+	}
+	for {
+		w.mu.Lock()
+		if err := w.writeBuf.Flush(); err != nil {
+			w.mu.Unlock()
+			w.writeErr = err
+			return err
+		}
+		if w.pending.Len() == 0 {
+			w.mu.Unlock()
+			return nil
+		}
+		data := append([]byte(nil), w.pending.Bytes()...)
+		w.pending.Reset()
+		w.mu.Unlock()
+
+		if err := w.armWriteDeadline(); err != nil {
+			w.writeErr = err
+			return err
+		}
+		if err := writeFull(w.c, data); err != nil {
+			w.writeErr = err
+			return err
+		}
+	}
+}
+
+func writeFull(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
 func (w *writer) Write(payload []byte) (n int, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err = w.armWriteDeadline(); err != nil {
-		return 0, err
-	}
 	return w.Encoder.Write(payload)
 }
 
 func (w *writer) WritePacket(packet proto.Packet) (n int, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err = w.armWriteDeadline(); err != nil {
-		return 0, err
-	}
 	return w.Encoder.WritePacket(packet)
 }
 
@@ -113,12 +153,9 @@ func (w *writer) EnableDirectionalEncryption(key, iv []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.Encoder.SwapWriter(func() (io.Writer, error) {
-		// Flush pending plaintext before the cipher is installed so those
-		// bytes are not passed through the cipher (or left as a plaintext
-		// prefix on a stream the peer decrypts from byte 0).
-		if err := w.armWriteDeadline(); err != nil {
-			return nil, err
-		}
+		// Flush pending plaintext into the in-memory staging buffer before the
+		// cipher is installed. No socket I/O happens here: the staged
+		// plaintext precedes every future ciphertext frame in pending.
 		if err := w.writeBuf.Flush(); err != nil {
 			return nil, err
 		}
@@ -130,9 +167,6 @@ func (w *writer) EnableEncryption(secret []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.Encoder.SwapWriter(func() (io.Writer, error) {
-		if err := w.armWriteDeadline(); err != nil {
-			return nil, err
-		}
 		if err := w.writeBuf.Flush(); err != nil {
 			return nil, err
 		}

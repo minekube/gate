@@ -70,8 +70,8 @@ func TestEnableEncryptionFlushesBufferedPlaintext(t *testing.T) {
 	require.Empty(t, conn.Bytes(), "small payload must still be buffered before encryption")
 
 	require.NoError(t, w.EnableEncryption(secret))
-	require.Equal(t, expectedPlain, conn.Bytes(),
-		"bytes buffered before encryption must be flushed as plaintext before the cipher is installed")
+	require.Empty(t, conn.Bytes(),
+		"encryption toggle stages plaintext in memory without touching the socket")
 
 	_, err = w.Write(post)
 	require.NoError(t, err)
@@ -253,6 +253,9 @@ func (c *deadlineRaceConn) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	if n == 2 {
+		if !c.bDeadlineAfterRelease.Load() {
+			return 0, os.ErrDeadlineExceeded
+		}
 		return len(p), nil
 	}
 	if !c.bDeadlineAfterRelease.Load() {
@@ -280,7 +283,7 @@ func (c *deadlineRaceConn) RemoteAddr() net.Addr            { return &net.TCPAdd
 func (c *deadlineRaceConn) SetDeadline(time.Time) error     { return nil }
 func (c *deadlineRaceConn) SetReadDeadline(time.Time) error { return nil }
 
-func TestConcurrentWriteDoesNotInheritExpiredDeadline(t *testing.T) {
+func TestConcurrentFlushDoesNotInheritExpiredDeadline(t *testing.T) {
 	const writeTimeout = 100 * time.Millisecond
 	conn := newDeadlineRaceConn()
 	w := NewWriter(conn, proto.ServerBound, writeTimeout, -1, logr.Discard())
@@ -295,11 +298,15 @@ func TestConcurrentWriteDoesNotInheritExpiredDeadline(t *testing.T) {
 	}
 	t.Cleanup(release)
 
+	writeAndFlush := func() error {
+		if _, err := w.Write(payload); err != nil {
+			return err
+		}
+		return w.Flush()
+	}
+
 	aErr := make(chan error, 1)
-	go func() {
-		_, err := w.Write(payload)
-		aErr <- err
-	}()
+	go func() { aErr <- writeAndFlush() }()
 	select {
 	case <-conn.firstStarted:
 	case <-time.After(2 * time.Second):
@@ -308,14 +315,10 @@ func TestConcurrentWriteDoesNotInheritExpiredDeadline(t *testing.T) {
 	}
 
 	bErr := make(chan error, 1)
-	go func() {
-		_, err := w.Write(payload)
-		bErr <- err
-	}()
+	go func() { bErr <- writeAndFlush() }()
 
-	// In the unfixed writer, B arms its deadline before waiting on the encoder
-	// lock. Wait for that arming (or, with the fix, for B to remain blocked on
-	// the writer lock), then release A.
+	// The second flusher must not arm its deadline while the first is still
+	// stalled in the socket write; it waits on the writer's flush order instead.
 	select {
 	case <-conn.secondArmed:
 	case <-time.After(500 * time.Millisecond):
@@ -330,11 +333,11 @@ func TestConcurrentWriteDoesNotInheritExpiredDeadline(t *testing.T) {
 	}
 	select {
 	case err := <-bErr:
-		require.NoError(t, err, "second writer inherited a deadline armed before it acquired the write lock")
+		require.NoError(t, err, "second writer inherited a deadline armed before it acquired the flush lock")
 	case <-time.After(5 * time.Second):
 		t.Fatal("second writer did not complete")
 	}
-	require.GreaterOrEqual(t, conn.calls.Load(), int32(3))
+	require.GreaterOrEqual(t, conn.calls.Load(), int32(2))
 }
 
 var errFarewellWrite = errors.New("farewell write failed")
