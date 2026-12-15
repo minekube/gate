@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.12](https://github.com/minekube/gate/compare/v0.84.11...v0.84.12) (2026-12-15)
+
+
+### Bug Fixes
+
+* **netmc:** close remaining codec boundary and teardown findings ([#1436](https://github.com/minekube/gate/issues/1436)) ([de941a4](https://github.com/minekube/gate/commit/de941a4907e961de1d1ae9a386c09cc5e9c00509))
+
 ## [0.84.11](https://github.com/minekube/gate/compare/v0.84.10...v0.84.11) (2026-12-15)
 
 
