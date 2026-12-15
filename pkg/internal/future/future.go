@@ -19,48 +19,69 @@ func New[T any]() *Future[T] {
 }
 
 // ThenAccept registers a callback to be called when the Future is completed.
+// Callbacks run outside f.mu, so a callback may complete or register on the
+// same future without deadlocking.
 func (f *Future[T]) ThenAccept(callback func(T)) *Future[T] {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	// If the Future is already completed, call the callback
 	if f.completed {
-		callback(f.value)
-	} else {
-		// Append the new callback to the slice of callbacks
-		f.callback = append(f.callback, callback)
+		value := f.value
+		f.mu.Unlock()
+		callFutureCallback(callback, value)
+		return f
 	}
-
+	f.callback = append(f.callback, callback)
+	f.mu.Unlock()
 	return f
 }
 
 // ThenCompose registers a callback to be called when the Future is completed and returns a new Future.
+// A panicking or nil-returning callback still completes the composed future so
+// downstream waiters never hang.
 func ThenCompose[T any, U any](f *Future[T], callback func(T) *Future[U]) *Future[U] {
 	out := New[U]()
 	f.ThenAccept(func(value T) {
-		callback(value).ThenAccept(func(value U) {
-			out.Complete(value)
+		defer func() {
+			if r := recover(); r != nil {
+				var zero U
+				out.Complete(zero)
+			}
+		}()
+		next := callback(value)
+		if next == nil {
+			var zero U
+			out.Complete(zero)
+			return
+		}
+		next.ThenAccept(func(v U) {
+			out.Complete(v)
 		})
 	})
 	return out
 }
 
 // Complete sets the value and calls the registered callbacks if they haven't been called yet.
+// Callbacks run outside f.mu, and each callback is isolated so a panic cannot
+// strand later callbacks.
 func (f *Future[T]) Complete(value T) *Future[T] {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	// Check if the Future is already completed
 	if f.completed {
+		f.mu.Unlock()
 		return f
 	}
-
-	// Set the value and call the callbacks
 	f.value = value
 	f.completed = true
-	for _, fn := range f.callback {
-		fn(value)
+	callbacks := f.callback
+	f.callback = nil
+	f.mu.Unlock()
+	for _, fn := range callbacks {
+		callFutureCallback(fn, value)
 	}
-
 	return f
+}
+
+func callFutureCallback[T any](callback func(T), value T) {
+	defer func() {
+		_ = recover()
+	}()
+	callback(value)
 }

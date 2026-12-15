@@ -80,7 +80,7 @@ func (c *chatHandler) handleSessionChat(packet *chat.SessionPlayerChat, unsigned
 		return future.New[proto.Packet]().Complete(p)
 	}
 
-	c.player.chatQueue.QueuePacket(func(newLastSeenMessages *chat.LastSeenMessages) *future.Future[proto.Packet] {
+	c.player.currentChatQueue().QueuePacket(func(newLastSeenMessages *chat.LastSeenMessages) *future.Future[proto.Packet] {
 		if !evt.Allowed() {
 			if packet.Signed {
 				c.invalidCancel(c.log, c.player)
@@ -137,13 +137,16 @@ func (c *chatHandler) handleKeyedChat(packet *chat.KeyedPlayerChat) error {
 			Timestamp: packet.Expiry,
 		}).ToServer()
 	}
-	c.player.chatQueue.QueuePacket(
-		func(*chat.LastSeenMessages) *future.Future[proto.Packet] {
-			return future.New[proto.Packet]().Complete(msg)
-		},
-		packet.Expiry,
-		nil,
-	)
+	cq := c.player.currentChatQueue()
+	if cq != nil {
+		cq.QueuePacket(
+			func(*chat.LastSeenMessages) *future.Future[proto.Packet] {
+				return future.New[proto.Packet]().Complete(msg)
+			},
+			packet.Expiry,
+			nil,
+		)
+	}
 
 	return nil
 }
