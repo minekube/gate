@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.14](https://github.com/minekube/gate/compare/v0.84.13...v0.84.14) (2026-12-15)
+
+
+### Bug Fixes
+
+* **proxy:** enforce backend switch ownership and idempotent handoff ([#1442](https://github.com/minekube/gate/issues/1442)) ([516b3b4](https://github.com/minekube/gate/commit/516b3b46f4356b1720660ba10b4e69ea109577f7))
+
 ## [0.84.13](https://github.com/minekube/gate/compare/v0.84.12...v0.84.13) (2026-12-15)
 
 
