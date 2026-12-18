@@ -68,9 +68,18 @@ func (b *backendPlaySessionHandler) HandlePacket(pc *proto.PacketContext) {
 	}
 	switch p := pc.Packet.(type) {
 	case *packet.JoinGame:
-		// A second JoinGame on the same backend connection is a duplicate;
-		// re-joining would resend the client switch sequence.
-		b.log.V(1).Info("ignoring duplicate JoinGame from backend")
+		// A second JoinGame on an established backend connection is only
+		// legitimate when a proxy-style reconfiguration cycle just completed on
+		// this same connection (the backend is a proxy behind Gate, e.g. a Connect
+		// tunnel, switching the player to another of its own servers): the client
+		// was moved into CONFIGURATION and this is the new server's JoinGame.
+		// Otherwise it is a duplicate; re-joining would resend the client switch
+		// sequence.
+		if !b.serverConn.switchJoinPending.CompareAndSwap(true, false) {
+			b.log.V(1).Info("ignoring duplicate JoinGame from backend")
+			return
+		}
+		b.forwardToPlayer(pc, nil)
 	case *packet.KeepAlive:
 		b.handleKeepAlive(p, pc)
 	case *config.StartUpdate:
@@ -186,6 +195,9 @@ func (b *backendPlaySessionHandler) handleDisconnect(p *packet.Disconnect) {
 }
 
 func (b *backendPlaySessionHandler) handleStartUpdate(_ *config.StartUpdate) {
+	// A new reconfiguration cycle begins; a pending switch JoinGame from an
+	// earlier cycle is stale until this cycle's configuration actually finishes.
+	b.serverConn.switchJoinPending.Store(false)
 	smc, ok := b.serverConn.ensureConnected()
 	if !ok {
 		return
