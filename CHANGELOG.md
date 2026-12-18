@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.84.15](https://github.com/minekube/gate/compare/v0.84.14...v0.84.15) (2026-12-18)
+
+
+### Bug Fixes
+
+* **proxy:** forward a proxy-style switch JoinGame on a reused backend connection ([#1445](https://github.com/minekube/gate/issues/1445)) ([7f31dd9](https://github.com/minekube/gate/commit/7f31dd91d1b23dedb476c52326231638b800925c))
+* reset finishedUpdate in backendConfigSessionHandler.Activated; arm a one-shot switchJoinPending on the serverConnection when a proxy-style reconfiguration cycle for the already-connected server completes, and let exactly that next backend JoinGame through (consumed on use, cleared when a new StartUpdate cycle begins). True duplicates are still dropped. ([7f31dd9](https://github.com/minekube/gate/commit/7f31dd91d1b23dedb476c52326231638b800925c))
+
 ## [0.84.14](https://github.com/minekube/gate/compare/v0.84.13...v0.84.14) (2026-12-15)
 
 
