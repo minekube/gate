@@ -341,6 +341,14 @@ func TestConnectTunnelBackendSwitchCompletes(t *testing.T) {
 	// the backend's switch sequence starts from a fully established session.
 	startSwitch := make(chan struct{})
 	backendRes := make(chan error, 1)
+	// finish keeps the scripted backend socket open until the client
+	// assertions are done: closing a socket with unread inbound data (Gate sends
+	// its own packets to a backend) raises a reset that can discard the last
+	// written packets before the client reads them (seen on Windows CI).
+	finish := make(chan struct{})
+	var finishOnce sync.Once
+	release := func() { finishOnce.Do(func() { close(finish) }) }
+	t.Cleanup(release)
 	t.Cleanup(func() {
 		select {
 		case err := <-backendRes:
@@ -463,6 +471,7 @@ func TestConnectTunnelBackendSwitchCompletes(t *testing.T) {
 		}
 		logf("BACKEND wrote KeepAlive")
 		backendRes <- nil
+		<-finish
 	}()
 
 	clientConn := swStartProxy(t, backendLn.Addr().String(), playerUUID, playerName)
@@ -521,6 +530,7 @@ func TestConnectTunnelBackendSwitchCompletes(t *testing.T) {
 	if err := <-backendRes; err != nil {
 		t.Fatalf("backend: %v", err)
 	}
+	release()
 	t.Logf("switch completed; client trace: %v", c.seq)
 }
 
@@ -553,6 +563,14 @@ func TestConnectTunnelBackendSpuriousJoinGameIsNotForwarded(t *testing.T) {
 
 	startSwitch := make(chan struct{})
 	backendRes := make(chan error, 1)
+	// finish keeps the scripted backend socket open until the client
+	// assertions are done: closing a socket with unread inbound data (Gate sends
+	// its own packets to a backend) raises a reset that can discard the last
+	// written packets before the client reads them (seen on Windows CI).
+	finish := make(chan struct{})
+	var finishOnce sync.Once
+	release := func() { finishOnce.Do(func() { close(finish) }) }
+	t.Cleanup(release)
 
 	go func() {
 		conn, err := backendLn.Accept()
@@ -632,6 +650,7 @@ func TestConnectTunnelBackendSpuriousJoinGameIsNotForwarded(t *testing.T) {
 			return
 		}
 		backendRes <- nil
+		<-finish
 	}()
 
 	clientConn := swStartProxy(t, backendLn.Addr().String(), playerUUID, playerName)
@@ -696,5 +715,6 @@ func TestConnectTunnelBackendSpuriousJoinGameIsNotForwarded(t *testing.T) {
 	if err := <-backendRes; err != nil {
 		t.Fatalf("backend: %v", err)
 	}
+	release()
 	t.Logf("duplicate dropped and switch completed; client trace: %v", c.seq)
 }
