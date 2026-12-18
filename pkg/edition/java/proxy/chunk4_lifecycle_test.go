@@ -287,6 +287,38 @@ func TestDuplicateJoinGameOnEstablishedBackendIsDropped(t *testing.T) {
 	require.Empty(t, clientConn.coalescedPayloads, "duplicate JoinGame was forwarded to the player")
 }
 
+// The duplicate-JoinGame guard must still let a proxy-style switch's JoinGame
+// through: when the reconfiguration cycle on the same backend connection has
+// completed, exactly the next JoinGame is forwarded to the client, and any
+// further JoinGame on that connection is dropped again.
+func TestSwitchJoinGameForwardedOnceAfterBackendConfigCycle(t *testing.T) {
+	p := newDuplicateLoginTestProxy()
+	clientConn := newDuplicateLoginTestConn(state.Play)
+	player := newDuplicateLoginTestPlayer(p, clientConn, "SwitchJoin", uuid.New())
+	server := newRegisteredServer(NewServerInfo("lobby", chunk4Addr(25565)))
+	conn := newServerConnection(server, nil, player)
+	conn.connection = &testMinecraftConn{}
+	player.setConnectedServer(conn)
+	handler := &backendPlaySessionHandler{
+		serverConn:                 conn,
+		bungeeCordMessageResponder: bungeecord.NopMessageResponder,
+		log:                        logr.Discard(),
+	}
+
+	// Unarmed: a second JoinGame on an established connection is a duplicate.
+	handler.HandlePacket(&proto.PacketContext{Packet: &packet.JoinGame{}, Payload: []byte{0x01}})
+	require.Empty(t, clientConn.coalescedPayloads, "duplicate JoinGame was forwarded to the player")
+
+	// A proxy-style reconfiguration cycle on the same connection completed
+	// (armed by backendConfigSessionHandler.handleFinishedUpdate).
+	conn.switchJoinPending.Store(true)
+	handler.HandlePacket(&proto.PacketContext{Packet: &packet.JoinGame{}, Payload: []byte{0x02}})
+	handler.HandlePacket(&proto.PacketContext{Packet: &packet.JoinGame{}, Payload: []byte{0x03}})
+	require.Len(t, clientConn.coalescedPayloads, 1, "exactly the switch's JoinGame must be forwarded")
+	require.Equal(t, []byte{0x02}, clientConn.coalescedPayloads[0])
+	require.False(t, conn.switchJoinPending.Load(), "switch JoinGame one-shot was not consumed")
+}
+
 // Duplicate finish-update signals on the play and config client handlers must
 // be idempotent: they must not repeat the handler switch or resend state.
 func TestDuplicateFinishedUpdateIsIdempotent(t *testing.T) {

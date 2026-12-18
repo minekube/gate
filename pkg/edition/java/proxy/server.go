@@ -247,7 +247,13 @@ type serverConnection struct {
 
 	completedJoin      atomic.Bool
 	gracefulDisconnect atomic.Bool
-	pendingPings       *lru.SyncCache[int64, time.Time]
+	// switchJoinPending is armed when a proxy-style reconfiguration cycle on this
+	// reused backend connection completed (the backend is a proxy behind Gate,
+	// e.g. a Connect tunnel, doing a /server switch). The next JoinGame from the
+	// backend is the switch's JoinGame and must be forwarded to the client; any
+	// later one is a duplicate.
+	switchJoinPending atomic.Bool
+	pendingPings      *lru.SyncCache[int64, time.Time]
 
 	entityID int // entity ID of the player on this server connection
 

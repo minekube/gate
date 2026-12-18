@@ -125,6 +125,11 @@ func (b *backendConfigSessionHandler) shouldHandle() bool {
 
 // Activated is called when the session handler is activated.
 func (b *backendConfigSessionHandler) Activated() {
+	// The same handler is reused when a proxy behind Gate reconfigures an already
+	// connected player on this backend connection (e.g. a /server switch on a
+	// Connect tunnel), so per-cycle state must reset like the client config
+	// handler's does.
+	b.finishedUpdate.Store(false)
 	player := b.serverConn.player
 	if player.Protocol() == version.Minecraft_1_20_2.Protocol {
 		b.resourcePackToApply = player.resourcePackHandler.FirstAppliedPack()
@@ -199,6 +204,13 @@ func (b *backendConfigSessionHandler) handleFinishedUpdate(p *config.FinishedUpd
 		}
 
 		if b.serverConn == player.connectedServer() {
+			// This connection is a proxy behind Gate reconfiguring an already
+			// connected player on the same connection (e.g. a /server switch on a
+			// Connect tunnel). The switch's JoinGame will arrive on this
+			// connection right behind the configuration phase, so arm the one-shot
+			// that lets that legitimate JoinGame through instead of dropping it as
+			// a duplicate.
+			b.serverConn.switchJoinPending.Store(true)
 			if !smc.SwitchSessionHandler(state.Play) {
 				err := errors.New("failed to switch session handler")
 				b.log.Error(err, "expected to switch session handler to play state")
