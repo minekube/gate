@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.17](https://github.com/minekube/gate/compare/v0.84.16...v0.84.17) (2026-12-20)
+
+
+### Bug Fixes
+
+* bound dynamic ViaLite translation runtimes (maxDynamicBackends + dynamicBackendMemoryMB) ([#1449](https://github.com/minekube/gate/issues/1449)) ([48e26f8](https://github.com/minekube/gate/commit/48e26f8ff64d0bb2d1498c2db335299c5155c711))
+
 ## [0.84.16](https://github.com/minekube/gate/compare/v0.84.15...v0.84.16) (2026-12-20)
 
 
