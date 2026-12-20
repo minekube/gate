@@ -135,6 +135,10 @@ func New(options Options) (gate *Gate, err error) {
 		return nil, err
 	}
 
+	if err = gate.proc.Add(setupMemoryPressureProfile(newMemProfilerFromEnv())); err != nil {
+		return nil, err
+	}
+
 	return gate, nil
 }
 
