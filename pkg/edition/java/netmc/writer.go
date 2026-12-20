@@ -3,6 +3,7 @@ package netmc
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -12,6 +13,18 @@ import (
 	"go.minekube.com/gate/pkg/edition/java/proto/codec"
 	"go.minekube.com/gate/pkg/gate/proto"
 )
+
+// ErrWriteBufferFull is returned when a connection has staged more than
+// maxPendingBytes in its write buffer without any of it reaching the socket.
+var ErrWriteBufferFull = errors.New("write buffer full: peer is not draining")
+
+// maxPendingBytes bounds the bytes a connection may stage in memory while its
+// socket is not draining. Coalesced writes deliberately do not block the
+// caller on socket I/O (a transform toggle must stay reachable while a write
+// is stalled), so without a bound a backpressured peer makes the staged buffer
+// grow for as long as the backend keeps sending. 16 MiB covers large chunk
+// bursts while keeping one stalled session from exhausting a proxy machine.
+const maxPendingBytes = 16 << 20
 
 // Writer is a packet writer.
 type Writer interface {
@@ -129,16 +142,33 @@ func writeFull(w io.Writer, data []byte) error {
 	return nil
 }
 
+// checkPendingLocked rejects writes that would stage more than maxPendingBytes.
+// Caller must hold w.mu.
+func (w *writer) checkPendingLocked() error {
+	if w.pending.Len()+w.writeBuf.Buffered() > maxPendingBytes {
+		return ErrWriteBufferFull
+	}
+	return nil
+}
+
 func (w *writer) Write(payload []byte) (n int, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.Encoder.Write(payload)
+	n, err = w.Encoder.Write(payload)
+	if err != nil {
+		return n, err
+	}
+	return n, w.checkPendingLocked()
 }
 
 func (w *writer) WritePacket(packet proto.Packet) (n int, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.Encoder.WritePacket(packet)
+	n, err = w.Encoder.WritePacket(packet)
+	if err != nil {
+		return n, err
+	}
+	return n, w.checkPendingLocked()
 }
 
 func (w *writer) SetCompressionThreshold(threshold int) error {
