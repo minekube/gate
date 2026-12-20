@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.16](https://github.com/minekube/gate/compare/v0.84.15...v0.84.16) (2026-12-20)
+
+
+### Bug Fixes
+
+* **netmc:** bound the staged write buffer for a stalled peer ([#1447](https://github.com/minekube/gate/issues/1447)) ([907ccbd](https://github.com/minekube/gate/commit/907ccbd9c67177f6a5b1fb57a20acdab407a916b))
+
 ## [0.84.15](https://github.com/minekube/gate/compare/v0.84.14...v0.84.15) (2026-12-18)
 
 
