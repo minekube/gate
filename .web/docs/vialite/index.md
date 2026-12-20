@@ -47,6 +47,33 @@ Subprocess mode is the portable default. Embedded mode is available where the
 native shared library is supported. See
 [Multi-Version Support](/guide/multi-version) for the basic enablement config.
 
+### Bounding Dynamic Translation Processes
+
+In subprocess mode every dynamic (API-registered) backend is its own native
+ViaLite runtime process. Each one costs memory on its own (measured ~204 MB Pss
+idle for a GraalVM native image; ~89 MB of that is the image's file-backed
+code). Two keys bound that cost:
+
+```yaml
+config:
+  via:
+    # Concurrent dynamic backends (each is one runtime process in subprocess
+    # mode). 0 = unlimited, the default. A registration beyond the cap fails
+    # instead of forking another runtime.
+    #maxDynamicBackends: 2
+    # Per-dynamic-backend runtime heap/direct-memory cap in MB. 0 = runtime
+    # default (a share of host memory times CPU count); minimum 16. Configured
+    # (static) servers are not affected: one static runtime serves every
+    # player connected through it.
+    #dynamicBackendMemoryMB: 128
+```
+
+With `dynamicBackendMemoryMB: 128` a dynamic runtime measured 148 MB Pss
+(idle) against 204 MB unset, and 19 file descriptors instead of 392. Current
+count is logged on every registration (`vialite: dynamic backend registered`
+with `dynamicBackends` / `maxDynamicBackends`) and exported as the
+`gate.vialite_dynamic_backends` / `gate.vialite_dynamic_backend_limit` gauges.
+
 ## Which Runtime Runs
 
 `config.via.version` decides which ViaLite release the proxy actually runs:

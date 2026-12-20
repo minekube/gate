@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -1164,4 +1165,108 @@ func (w *captureWriter) Write(p []byte) (int, error) {
 	w.capture.lines = append(w.capture.lines, strings.TrimSpace(string(p)))
 	w.capture.mu.Unlock()
 	return len(p), nil
+}
+
+func TestViaManagedRunnerOptionsMapDynamicBackendBounds(t *testing.T) {
+	cfg := &config.Config{
+		Via: config.Via{
+			Enabled:                true,
+			MaxDynamicBackends:     3,
+			DynamicBackendMemoryMB: 128,
+		},
+	}
+	opts, err := newViaManagedRunner(cfg).options()
+	if err != nil {
+		t.Fatalf("options: %v", err)
+	}
+	if opts.MaxDynamicBackends != 3 {
+		t.Fatalf("MaxDynamicBackends = %d, want 3", opts.MaxDynamicBackends)
+	}
+	if opts.DynamicBackendMemoryMB != 128 {
+		t.Fatalf("DynamicBackendMemoryMB = %d, want 128", opts.DynamicBackendMemoryMB)
+	}
+}
+
+// TestProxyRegisterSurfacesDynamicViaCapacityExhaustion guards that the memory
+// bound is enforced at registration: when the runtime refuses a dynamic
+// backend because the configured cap is in use, Register must fail with that
+// error (not treat it as "translation unsupported", which would register the
+// server untranslated), leave nothing registered, and log the limit.
+func TestProxyRegisterSurfacesDynamicViaCapacityExhaustion(t *testing.T) {
+	logs := captureDefaultLogs(t)
+	cfg := &config.Config{
+		Via:  config.Via{Enabled: true, Mode: "subprocess", MaxDynamicBackends: 2},
+		Lite: liteconfig.Config{Enabled: false},
+	}
+	info := NewServerInfo("connect-session-1", mustParseAddr("127.0.0.1:25566"))
+	via := &viaManagedRunner{
+		cfg: cfg,
+		server: &fakeVialiteServer{
+			backends: map[string]string{},
+			addErr: fmt.Errorf("%w: 2 of 2 dynamic backend slots in use, refusing %s",
+				vialite.ErrDynamicBackendsExhausted, info.Name()),
+		},
+		activeBackends:  map[string]struct{}{},
+		dynamicBackends: map[string]*viaDynamicBackend{},
+	}
+	p := &Proxy{
+		log:           logr.Discard(),
+		cfg:           cfg,
+		event:         event.Nop,
+		servers:       make(map[string]*registeredServer),
+		configServers: make(map[string]bool),
+		via:           via,
+	}
+
+	_, err := p.Register(info)
+	if !errors.Is(err, vialite.ErrDynamicBackendsExhausted) {
+		t.Fatalf("Register error = %v, want ErrDynamicBackendsExhausted", err)
+	}
+	if len(p.servers) != 0 {
+		t.Fatalf("servers registered = %d, want 0 after a refused translation registration", len(p.servers))
+	}
+	if got := via.DynamicBackendCount(); got != 0 {
+		t.Fatalf("DynamicBackendCount = %d, want 0", got)
+	}
+	if got := via.DynamicBackendLimit(); got != 2 {
+		t.Fatalf("DynamicBackendLimit = %d, want 2", got)
+	}
+	logs.waitFor(t, "dynamic translation capacity exhausted", time.Second)
+}
+
+func TestViaManagedRunnerDynamicBackendCountTracksAddsAndRemoves(t *testing.T) {
+	cfg := &config.Config{
+		Via:  config.Via{Enabled: true, MaxDynamicBackends: 2},
+		Lite: liteconfig.Config{Enabled: false},
+	}
+	via := &viaManagedRunner{
+		cfg:             cfg,
+		server:          &fakeVialiteServer{backends: map[string]string{}},
+		activeBackends:  map[string]struct{}{},
+		dynamicBackends: map[string]*viaDynamicBackend{},
+	}
+	if got := via.DynamicBackendCount(); got != 0 {
+		t.Fatalf("initial DynamicBackendCount = %d, want 0", got)
+	}
+	info := NewServerInfo("connect-session-1", mustParseAddr("127.0.0.1:25566"))
+	if enabled, err := via.AddBackend(context.Background(), info); err != nil || !enabled {
+		t.Fatalf("AddBackend = (%v, %v), want (true, nil)", enabled, err)
+	}
+	if got := via.DynamicBackendCount(); got != 1 {
+		t.Fatalf("DynamicBackendCount after add = %d, want 1", got)
+	}
+	if err := via.RemoveBackend(context.Background(), info.Name()); err != nil {
+		t.Fatalf("RemoveBackend: %v", err)
+	}
+	if got := via.DynamicBackendCount(); got != 0 {
+		t.Fatalf("DynamicBackendCount after remove = %d, want 0", got)
+	}
+	// A zero-value runner (no runtime) must not panic the metric callbacks.
+	var nilRunner *viaManagedRunner
+	if got := nilRunner.DynamicBackendCount(); got != 0 {
+		t.Fatalf("nil DynamicBackendCount = %d, want 0", got)
+	}
+	if got := nilRunner.DynamicBackendLimit(); got != 0 {
+		t.Fatalf("nil DynamicBackendLimit = %d, want 0", got)
+	}
 }

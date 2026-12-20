@@ -803,3 +803,37 @@ status:
 func TestStatusVersionNameDefaultsToEmpty(t *testing.T) {
 	require.Empty(t, DefaultConfig.Status.VersionName)
 }
+
+func TestViaConfigDynamicBackendBoundsValidate(t *testing.T) {
+	valid := Via{Enabled: true, MaxDynamicBackends: 2, DynamicBackendMemoryMB: 128}
+	t.Run("accepts a cap and a memory bound", func(t *testing.T) {
+		cfg := DefaultConfig
+		cfg.Servers = map[string]string{"lobby": "127.0.0.1:25566"}
+		cfg.Try = []string{"lobby"}
+		cfg.Via = valid
+		_, errs := cfg.Validate()
+		require.Empty(t, errs)
+	})
+	t.Run("accepts zero as unlimited/runtime default", func(t *testing.T) {
+		cfg := DefaultConfig
+		cfg.Servers = map[string]string{"lobby": "127.0.0.1:25566"}
+		cfg.Try = []string{"lobby"}
+		cfg.Via = Via{Enabled: true}
+		_, errs := cfg.Validate()
+		require.Empty(t, errs)
+	})
+	for name, via := range map[string]Via{
+		"negative maxDynamicBackends":     {Enabled: true, MaxDynamicBackends: -1},
+		"negative dynamicBackendMemoryMB": {Enabled: true, DynamicBackendMemoryMB: -8},
+		"dynamicBackendMemoryMB below 16": {Enabled: true, DynamicBackendMemoryMB: 8},
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			cfg := DefaultConfig
+			cfg.Servers = map[string]string{"lobby": "127.0.0.1:25566"}
+			cfg.Try = []string{"lobby"}
+			cfg.Via = via
+			_, errs := cfg.Validate()
+			require.NotEmpty(t, errs)
+		})
+	}
+}
