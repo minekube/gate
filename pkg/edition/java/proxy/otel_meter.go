@@ -45,6 +45,33 @@ func (p *Proxy) initMeter() error {
 	if err != nil {
 		return err
 	}
+	// ViaLite dynamic backends: in subprocess mode every dynamic (API-registered)
+	// backend is its own native runtime process, so this is the translation
+	// process count. The limit gauge is the configured cap (0 = unlimited).
+	_, err = meter.Int64ObservableGauge(
+		"gate.vialite_dynamic_backends",
+		metric.WithInt64Callback(func(ctx context.Context, o metric.Int64Observer) error {
+			o.Observe(int64(p.via.DynamicBackendCount()))
+			return nil
+		}),
+		metric.WithDescription("Current dynamic ViaLite backends (one native translation process each in subprocess mode)"),
+		metric.WithUnit("1"),
+	)
+	if err != nil {
+		return err
+	}
+	_, err = meter.Int64ObservableGauge(
+		"gate.vialite_dynamic_backend_limit",
+		metric.WithInt64Callback(func(ctx context.Context, o metric.Int64Observer) error {
+			o.Observe(int64(p.via.DynamicBackendLimit()))
+			return nil
+		}),
+		metric.WithDescription("Configured cap on concurrent dynamic ViaLite backends (0 = unlimited)"),
+		metric.WithUnit("1"),
+	)
+	if err != nil {
+		return err
+	}
 
 	return nil
 }

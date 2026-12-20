@@ -317,6 +317,18 @@ type (
 		// Offline disables runtime downloads entirely: BinaryPath/LibraryPath, an
 		// embedded artifact, or one on $PATH must be present.
 		Offline bool `yaml:"offline,omitempty" json:"offline,omitempty"`
+		// MaxDynamicBackends bounds how many dynamic (API-registered) ViaLite
+		// backends may be registered at once. In subprocess mode each dynamic
+		// backend is its own native runtime process, so this is the cap on
+		// concurrent translation processes (and their memory). 0 means
+		// unlimited (the default). A registration beyond the cap fails instead
+		// of forking another runtime.
+		MaxDynamicBackends int `yaml:"maxDynamicBackends,omitempty" json:"maxDynamicBackends,omitempty"`
+		// DynamicBackendMemoryMB caps the managed heap and direct memory of
+		// each dynamic-backend runtime process (subprocess mode). 0 leaves the
+		// runtime's own default, which grows with the host's memory and CPU
+		// count. Static (configured) servers are not affected.
+		DynamicBackendMemoryMB int `yaml:"dynamicBackendMemoryMB,omitempty" json:"dynamicBackendMemoryMB,omitempty"`
 	}
 	Compression struct {
 		Threshold int `yaml:"threshold"`
@@ -688,6 +700,12 @@ func validateVia(c *Config, e func(string, ...any)) {
 		if err := validation.ValidHostPort(c.Via.Bind); err != nil {
 			e("Invalid via bind %q: %v", c.Via.Bind, err)
 		}
+	}
+	if c.Via.MaxDynamicBackends < 0 {
+		e("Invalid via maxDynamicBackends %d: must be >= 0 (0 = unlimited)", c.Via.MaxDynamicBackends)
+	}
+	if c.Via.DynamicBackendMemoryMB < 0 || (c.Via.DynamicBackendMemoryMB > 0 && c.Via.DynamicBackendMemoryMB < 16) {
+		e("Invalid via dynamicBackendMemoryMB %d: must be 0 (runtime default) or at least 16", c.Via.DynamicBackendMemoryMB)
 	}
 }
 

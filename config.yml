@@ -167,6 +167,15 @@ config:
     #libraryPath: /opt/vialite/libvialite.so
     #binaryPath: /opt/vialite/vialite
     #offline: false
+    # Optional bounds for dynamic (API-registered) ViaLite backends. In subprocess
+    # mode every dynamic backend is its own native runtime process (measured
+    # ~204 MB Pss idle; ~148 MB with a 128 MB memory cap), so a cap bounds the
+    # concurrent translation memory and a registration beyond it fails instead of
+    # forking another runtime. 0 = unlimited (the default).
+    #maxDynamicBackends: 2
+    # Per-dynamic-backend runtime heap/direct-memory cap in MB (0 = runtime
+    # default, minimum 16). Configured (static) servers are not affected.
+    #dynamicBackendMemoryMB: 128
   # Proxy protocol (HA-Proxy) determines whether Gate should support proxy protocol for players.
   # Do not enable this if you don't know what it is.
   proxyProtocol: false

@@ -41,6 +41,15 @@ func (r *viaManagedRunner) AddBackend(context.Context, ServerInfo) (bool, error)
 
 func (r *viaManagedRunner) RemoveBackend(context.Context, string) error { return nil }
 
+func (r *viaManagedRunner) DynamicBackendCount() int { return 0 }
+
+func (r *viaManagedRunner) DynamicBackendLimit() int {
+	if r == nil || r.cfg == nil {
+		return 0
+	}
+	return r.cfg.Via.MaxDynamicBackends
+}
+
 type viaServerInfo struct {
 	ServerInfo
 }
