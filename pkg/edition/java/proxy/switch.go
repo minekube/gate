@@ -213,13 +213,6 @@ func observeInitialBackendAttempt(player *connectedPlayer, outcome connectiontel
 	}
 }
 
-// Handles unexpected disconnects.
-// server - the server we disconnected from
-// safe - whether we can safely reconnect to a new server
-func (p *connectedPlayer) handleConnectionErr(server RegisteredServer, err error, safe bool) {
-	p.handleConnectionErrFrom(nil, server, err, safe)
-}
-
 // connectionErrFriendlyReason logs the connection error and returns the
 // player-facing reason, or false when the player is no longer active.
 func (p *connectedPlayer) connectionErrFriendlyReason(server RegisteredServer, err error) (Component, bool) {
