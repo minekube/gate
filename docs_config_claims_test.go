@@ -169,3 +169,61 @@ func TestGeyserLiteBedrockCurrencyDocumented(t *testing.T) {
 		"v0.75.10",
 	})
 }
+
+// TestMemoryPressureProfileCaptureDocumented guards the operator contract for
+// the built-in heap capture: the tuning env vars and their defaults are
+// documented where an operator looks when memory climbs, and the page states
+// the durability rule that the default /tmp directory is lost on restart,
+// replacement and OOM, so captures must be exported while the instance is
+// alive or the directory placed on a persistent volume.  Without that last
+// fact an operator reads "captures are written" as "captures survive".
+func TestMemoryPressureProfileCaptureDocumented(t *testing.T) {
+	const doc = ".web/docs/guide/troubleshooting.md"
+	requireDocContains(t, doc, []string{
+		"## Memory-pressure heap profile captures",
+		"`GATE_MEMPROFILE_DIR`",
+		"os.TempDir()",
+		"`GATE_MEMPROFILE_HEAP_BYTES`",
+		"536870912",
+		"`GATE_MEMPROFILE_INTERVAL`",
+		"`GATE_MEMPROFILE_MIN_INTERVAL`",
+		"`GATE_MEMPROFILE_MAX_DUMPS`",
+		"gate-memprofile-<unix>",
+		"`heap.pprof`",
+		"`goroutine.pprof`",
+		"`memstats.txt`",
+		"watching Go heap for memory pressure profiles",
+		"captured memory pressure profiles",
+		"failed to capture memory pressure profiles",
+		"### `/tmp` captures are lost on restart, replacement and OOM",
+		"ephemeral",
+		"export the directory from the live instance",
+		"persistent volume",
+		"Go's `go_memstats_heap_alloc_bytes`",
+	})
+
+	// The documented defaults and file names must still be the ones compiled
+	// into Gate; the doc is not allowed to describe a watcher we no longer ship.
+	src := readRepoFile(t, "pkg/gate/memprofile.go")
+	for _, needle := range []string{
+		`"GATE_MEMPROFILE_DIR"`,
+		`"GATE_MEMPROFILE_HEAP_BYTES"`,
+		`"GATE_MEMPROFILE_INTERVAL"`,
+		`"GATE_MEMPROFILE_MIN_INTERVAL"`,
+		`"GATE_MEMPROFILE_MAX_DUMPS"`,
+		"512 << 20",
+		"30 * time.Second",
+		"10 * time.Minute",
+		"defaultMemProfileMaxDumps    = 4",
+		`memProfileDirPrefix          = "gate-memprofile-"`,
+		`"heap.pprof"`,
+		`"goroutine.pprof"`,
+		`"memstats.txt"`,
+		`"captured memory pressure profiles"`,
+		`"failed to capture memory pressure profiles"`,
+	} {
+		if !strings.Contains(src, needle) {
+			t.Fatalf("pkg/gate/memprofile.go drifted from the documented capture contract: missing %q", needle)
+		}
+	}
+}
