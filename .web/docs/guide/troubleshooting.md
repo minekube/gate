@@ -68,6 +68,81 @@ line itself, next to the signal (source file and line vary by release):
 INFO Received os signal {"signal": "quit", "hint": "SIGQUIT is a graceful shutdown and prints no goroutine dump; for a goroutine dump use kill -ABRT <pid> (it ends the Gate run, so capture the console first)"}
 ```
 
+## Memory-pressure heap profile captures
+
+Because there is no `net/http/pprof` endpoint and an OOM-killed process cannot
+be attached to, Gate captures heap diagnostics itself. A background watcher
+samples the Go heap and, when the live heap crosses a threshold, writes a heap
+profile, a goroutine profile and a small MemStats summary to disk. It runs by
+default (the defaults are the usable values); set these environment variables
+to tune or disable it:
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `GATE_MEMPROFILE_DIR` | `os.TempDir()` (`/tmp`) | parent directory for capture directories |
+| `GATE_MEMPROFILE_HEAP_BYTES` | `536870912` (512 MiB) | dump once runtime `MemStats.HeapAlloc` is at or above this |
+| `GATE_MEMPROFILE_INTERVAL` | `30s` | how often the heap is sampled |
+| `GATE_MEMPROFILE_MIN_INTERVAL` | `10m` | minimum time between two captures |
+| `GATE_MEMPROFILE_MAX_DUMPS` | `4` | captures kept in the directory (older ones are pruned, best effort) |
+
+Capture is disabled when `GATE_MEMPROFILE_HEAP_BYTES=0`, `GATE_MEMPROFILE_DIR`
+is empty, or `GATE_MEMPROFILE_MAX_DUMPS=0`. At startup an enabled watcher logs
+`watching Go heap for memory pressure profiles` with the directory, threshold,
+interval and `maxDumps`; each capture logs `captured memory pressure profiles`
+with `dir`, `heapAllocBytes`, `heapObjects`, `heapSysBytes`, `goroutines` and
+`numGC` (a failure logs `failed to capture memory pressure profiles` with
+`dir`, `heapAllocBytes`, `heapObjects`).
+
+Each capture directory is `$GATE_MEMPROFILE_DIR/gate-memprofile-<unix>` and
+contains:
+
+| File | Content |
+| --- | --- |
+| `heap.pprof` | `pprof.Lookup("heap")` dump, read with `go tool pprof -top heap.pprof` |
+| `goroutine.pprof` | `pprof.Lookup("goroutine")` dump (all goroutine stacks) |
+| `memstats.txt` | `timestamp`, `heapAllocBytes`, `heapObjects`, `heapSysBytes`, `stackInuseBytes`, `goroutines`, `numGC` |
+
+### `/tmp` captures are lost on restart, replacement and OOM
+
+The default directory is `os.TempDir()` — `/tmp` in the container or on the
+VM's node-local filesystem. That filesystem is **ephemeral**:
+
+- a process restart, a container recreate, or a host/VM/machine replacement
+  (including any rolling deploy that creates a new instance) discards it;
+- an OOM kill followed by a restart discards it — the capture is gone at the
+  exact moment the evidence matters most;
+- a Kubernetes pod eviction or node drain discards it because `/tmp` is not on
+  a volume.
+
+A capture therefore survives only while **that** Gate process/instance is
+still alive. Before restarting, rolling, resizing or replacing the instance
+that wrote a capture, export the directory from the live instance, for example:
+
+```sh
+# Kubernetes: copy the capture directory out before the pod is replaced
+kubectl cp <pod>:/tmp/gate-memprofile-<unix> ./gate-memprofile-<unix>
+
+# Docker
+docker cp <container>:/tmp/gate-memprofile-<unix> ./gate-memprofile-<unix>
+
+# Fly Machines (authenticated by your Fly token)
+flyctl sftp get -a <app> --machine <machine-id> --recursive \
+  /tmp/gate-memprofile-<unix> ./gate-memprofile-<unix>
+```
+
+To keep captures on the instance across an in-place process restart, or to
+make them survive a replacement, point `GATE_MEMPROFILE_DIR` at a directory on
+a persistent volume (for example a mounted Kubernetes PVC or a Fly volume) and
+make sure the same volume is mounted at the same path on the replacement
+instance. Gate itself never uploads or forwards captures; choosing a durable
+store (volume or an external copy step before shutdown/replacement) and
+exporting captures from it is the operator's responsibility.
+
+If you alert on heap growth, alert on a metric that is scraped before the OOM
+(Go's `go_memstats_heap_alloc_bytes` for the Gate process) at or below the
+capture threshold, so the alert gives you time to export while the instance is
+still alive.
+
 ## Forwarding the console to Discord
 
 Gate has no webhook output of its own, so the console only reaches Discord if something relays it:
