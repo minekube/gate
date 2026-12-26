@@ -23,8 +23,8 @@ func TestProtocolRegistryFallsBackToNearestKnownVersion(t *testing.T) {
 		want     proto.Protocol
 	}{
 		{"known protocol is used as-is", version.Minecraft_26_2.Protocol, version.Minecraft_26_2.Protocol},
-		{"newest release is used as-is", 777, 777},
-		{"one above the table clamps to the newest known version", 778, version.MaximumVersion.Protocol},
+		{"newest release is used as-is", 779, 779},
+		{"one above the table clamps to the newest known version", 780, version.MaximumVersion.Protocol},
 		{"far above the table clamps to the newest known version", 900, version.MaximumVersion.Protocol},
 		{"below the minimum falls back to the oldest known version", 3, version.MinimumVersion.Protocol},
 		{"legacy falls back to the oldest known version", version.Legacy.Protocol, version.MinimumVersion.Protocol},

@@ -26,6 +26,7 @@ func TestLoginHelloEncoding26_4(t *testing.T) {
 		protocol proto.Protocol
 	}{
 		{"26.4 (778)", version.Minecraft_26_4.Protocol},
+		{"26.4.1 (779)", version.Minecraft_26_4_1.Protocol},
 		{"unknown newer protocol (900) keeps the newest known layout", 900},
 	}
 
