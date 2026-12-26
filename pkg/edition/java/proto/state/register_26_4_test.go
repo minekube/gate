@@ -126,10 +126,29 @@ func TestConfigurationCommandsIsForwardedUntouched_26_4(t *testing.T) {
 		"config 0x15 (Commands) must stay unregistered so it is forwarded verbatim")
 }
 
-// TestMaximumVersionIs26_4 pins that a 26.4 client is a known, supported version
-// instead of falling back to the newest-known layout of an older release.
-func TestMaximumVersionIs26_4(t *testing.T) {
-	require.Equal(t, "26.4", version.MaximumVersion.String())
-	require.Equal(t, proto.Protocol(778), version.MaximumVersion.Protocol)
-	require.True(t, version.Protocol(778).Supported())
+// TestMaximumVersionIs26_4_1 pins that a 26.4.1 client is a known, supported
+// version and inherits the 26.4 packet mappings without changing any packet id.
+func TestMaximumVersionIs26_4_1(t *testing.T) {
+	require.Equal(t, "26.4.1", version.MaximumVersion.String())
+	require.Equal(t, proto.Protocol(779), version.MaximumVersion.Protocol)
+	require.True(t, version.Protocol(779).Supported())
+
+	for _, tc := range []struct {
+		name string
+		reg  *PacketRegistry
+		pkt  proto.Packet
+	}{
+		{"login ApplyOptions", Login.ClientBound, &p.ApplyOptions{}},
+		{"login OptionsApplied", Login.ServerBound, &p.OptionsApplied{}},
+		{"play JoinGame", Play.ClientBound, &p.JoinGame{}},
+		{"play Transfer", Play.ClientBound, &p.Transfer{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id264, ok264 := tc.reg.ProtocolRegistry(version.Minecraft_26_4.Protocol).PacketID(tc.pkt)
+			id2641, ok2641 := tc.reg.ProtocolRegistry(version.Minecraft_26_4_1.Protocol).PacketID(tc.pkt)
+			require.True(t, ok264)
+			require.True(t, ok2641)
+			require.Equal(t, id264, id2641)
+		})
+	}
 }

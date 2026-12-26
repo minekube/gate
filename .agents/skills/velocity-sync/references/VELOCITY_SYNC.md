@@ -307,6 +307,21 @@ log:
       start from 843a47e2, not from 031ddf8a (tracked in gate#1400; full 26.4 port in gate#1401). No upstream commit landed in Gate, so the verified sync
       point is unchanged.
 
+  - date: 2026-12-26
+    kind: review
+    upstream_range: b825fe6e304751fb03d8fd67a7f22370779cb2a1..e91d99da3b8f62f3e668799ea81037338589d08a
+    upstream_commit_count: 20
+    ported: Minecraft 26.4.1 protocol version entry (779, "26.4.1") matching 97e42f5b.
+    summary: >-
+      Minecraft 26.4.1 check against PaperMC/Velocity default branch dev/4.0.0 head e91d99da.
+      Commit 5fd5a650 (PR #1935, 2026-12-13) preliminarily added "26.4.1" to protocol 778, and
+      follow-up commit 97e42f5b (2026-12-15) split it out as MINECRAFT_26_4_1(779, "26.4.1") with
+      no packet id or wire-format changes. Gate's protocol >= Minecraft_26_4 branches already apply
+      to protocol 779, so only the new version constant and test updates are needed. The other
+      commits in the range (release plumbing, pearl console, JLine, Netty/crumple dependency
+      bumps, Java API changes, and proxy behavior tweaks such as #1942/#1926/#1891/#1944) were
+      not ported here. Verified sync point is unchanged.
+
 ```
 
 ## The log
