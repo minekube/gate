@@ -662,6 +662,84 @@ EOF
     esac
 }
 
+test_update_probe_uses_version_flag() {
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+
+    mkdir -p "$tmp/bin" "$tmp/install"
+    write_fake_uname "$tmp/bin"
+    write_fake_sha256sum "$tmp/bin"
+
+    # An existing install that behaves like the real gate CLI: only
+    # --version answers; a bare "version" argument is not a command.
+    cat >"$tmp/install/gate" <<'GATE'
+#!/bin/sh
+printf '%s\n' "$*" >> "$PROBE_LOG"
+case "${1:-}" in
+    --version)
+        echo "gate version 0.84.16"
+        exit 0
+        ;;
+esac
+exit 1
+GATE
+    chmod +x "$tmp/install/gate"
+
+    cat >"$tmp/bin/curl" <<'EOF'
+#!/bin/sh
+case "$*" in
+    *"https://api.github.com/repos/minekube/gate/releases?per_page=10"*)
+        printf '[{"tag_name":"v1.0.0","prerelease":false}]\n'
+        exit 0
+        ;;
+    *"v1.0.0/gate_1.0.0_linux_amd64"*)
+        if [ "$#" -gt 0 ] && [ "$1" = "-fsSIL" ]; then
+            exit 0
+        fi
+        previous=
+        for arg in "$@"; do
+            if [ "$previous" = "--output" ] || [ "$previous" = "-o" ]; then
+                cat >"$arg" <<'GATE'
+#!/bin/sh
+echo "gate version 1.0.0"
+GATE
+                exit 0
+            fi
+            previous="$arg"
+        done
+        exit 2
+        ;;
+    *"v1.0.0/checksums.txt"*)
+        if [ "$#" -gt 0 ] && [ "$1" = "-fsSIL" ]; then
+            exit 0
+        fi
+        previous=
+        for arg in "$@"; do
+            if [ "$previous" = "--output" ] || [ "$previous" = "-o" ]; then
+                printf 'test-sha  gate_1.0.0_linux_amd64\n' >"$arg"
+                exit 0
+            fi
+            previous="$arg"
+        done
+        exit 2
+        ;;
+esac
+exit 2
+EOF
+    chmod +x "$tmp/bin/curl"
+
+    PROBE_LOG="$tmp/probe.log" \
+    GATE_INSTALL_DIR="$tmp/install" \
+    GATE_INSTALLER_ASSUME_GLIBC=1 \
+    PATH="$tmp/bin:$PATH" \
+        bash "$ROOT_DIR/.web/docs/public/install" >"$tmp/install.out" 2>&1
+
+    [ "$(cat "$tmp/probe.log")" = "--version" ] || fail "update probe invoked the installed gate as '$(cat "$tmp/probe.log")', want '--version'"
+    grep -q "Updating Gate from version 0.84.16 to 1.0.0" "$tmp/install.out" || fail "update message did not report the installed version"
+    "$tmp/install/gate" --version | grep -q "gate version 1.0.0" || fail "update did not install the new binary"
+}
+
+run_test test_update_probe_uses_version_flag
 run_test test_skips_release_without_assets
 run_test test_download_uses_fail_flag
 run_test test_verifies_installed_binary
