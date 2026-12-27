@@ -7,6 +7,10 @@
 
 * **java:** support Minecraft 26.4.1 (protocol 779) ([#1459](https://github.com/minekube/gate/issues/1459)) ([fb15342](https://github.com/minekube/gate/commit/fb153421bbd0a93a429aa725fde699210728a843))
 
+### Contributors
+
+* Thanks to [@fabirednik](https://github.com/fabirednik), who diagnosed the 26.4.1 protocol bump and opened the first fix PR ([#1455](https://github.com/minekube/gate/pull/1455)).
+
 ## [0.84.18](https://github.com/minekube/gate/compare/v0.84.17...v0.84.18) (2026-12-27)
 
 
