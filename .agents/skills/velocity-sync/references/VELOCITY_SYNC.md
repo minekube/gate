@@ -307,6 +307,51 @@ log:
       start from 843a47e2, not from 031ddf8a (tracked in gate#1400; full 26.4 port in gate#1401). No upstream commit landed in Gate, so the verified sync
       point is unchanged.
 
+  - date: 2026-12-08
+    kind: sync
+    upstream_commit: b825fe6e304751fb03d8fd67a7f22370779cb2a1
+    gate_commit: 9c0ba69572aa5afa9603809b345afe46767d7cd7
+    gate_pr: 1408
+    summary: >-
+      Ported PaperMC/Velocity PR #1913 (Minecraft 26.4, protocol 778) from the resolved
+      dev/4.0.0 head b825fe6e (merged 2026-12-07, 25 commits / 35 files). Wire-visible
+      behavior ported into Gate: the X25519 + HKDF-SHA256 login key exchange with
+      per-direction session keys and a base32hex hasJoined server id, encryption enabled
+      only after hasJoined via ApplyOptions/OptionsApplied, threshold-only SetCompression
+      with activation at LoginAcknowledged and the new LoginSuccess options byte (client and
+      backend connections), JoinGame/Respawn dropping partialHashedSeed and isDebug, Transfer
+      carrying Map<String,String> properties, the 1024-byte handshake host limit, the
+      clientbound play renumbering from the inserted AddEntityMotion at 0x02, the renumbered
+      brigadier argument-type registry (with the string split and minecraft:pattern), and the
+      once-per-session minecraft:mod_list replay. Deliberately not ported: the Java
+      SessionKeyExchange/KeyExchange class hierarchy (Gate implements the flow directly over
+      Go crypto/ecdh and crypto/hkdf), Adventure API churn, and the JUnit fixture scaffolding
+      (the same cases are covered as Go table tests). Two unregistered-passthrough decisions
+      match upstream: clientbound play AddEntityMotion and configuration Commands are never
+      decoded by Gate, so forwarding them as unknown packets is byte-exact. The verified sync
+      point above is left unchanged: advancing it needs the merge commit, which did not exist
+      when this entry was written.
+
+  - date: 2026-12-27
+    kind: review
+    upstream_range: b825fe6e304751fb03d8fd67a7f22370779cb2a1..e91d99da3b8f62f3e668799ea81037338589d08a
+    upstream_commit_count: 20
+    ported: >-
+      The Minecraft 26.4.1 protocol version entry (779, "26.4.1") from 97e42f5b; nothing else.
+    summary: >-
+      Minecraft 26.4.1 check against PaperMC/Velocity default branch dev/4.0.0, whose head
+      resolves to e91d99da (2026-12-24). The range holds the #1913 merge commit (the 26.4 port
+      reviewed on 2026-12-08) plus 19 later commits. Commit 5fd5a650 (#1935, 2026-12-13) first
+      added "26.4.1" as an alias on protocol 778, and follow-up 97e42f5b (2026-12-15) split it
+      out as MINECRAFT_26_4_1(779, "26.4.1") after 26.4.1-rc-3 bumped the protocol number, with
+      no packet id or codec change. The 26.4.1 client jar registers the same protocol classes in
+      the same order as 26.4 (no packet id moved), and Gate's protocol >= Minecraft_26_4
+      branches already cover 779, so only the version table entry and the derived test
+      expectations change. The remaining commits in the range (release plumbing, netty 4.2.22,
+      the pearl and crumple dependency swaps, #1891 late client settings, #1926 locale matcher,
+      #1942 kick reason, #1944 play flushes, #1941 native encryption, #1947 JLine and the
+      AGENTS/CONTRIBUTING docs) are not ported here. The verified sync point is unchanged.
+
 ```
 
 ## The log
@@ -358,28 +403,3 @@ non-portable and can be filtered out on sight; only wire-format and protocol cha
 - `AGENTS.md` — Gate's project agent memory, which points here.
 - `upstream_sync_test.go` at the repo root — the guard over this file. It checks shape, not truth; read its header
   comment for exactly what it does and does not prove.
-
-  - date: 2026-12-08
-    kind: sync
-    upstream_commit: b825fe6e304751fb03d8fd67a7f22370779cb2a1
-    gate_commit: 9c0ba69572aa5afa9603809b345afe46767d7cd7
-    gate_pr: 1408
-    summary: >-
-      Ported PaperMC/Velocity PR #1913 (Minecraft 26.4, protocol 778) from the resolved
-      dev/4.0.0 head b825fe6e (merged 2026-12-07, 25 commits / 35 files). Wire-visible
-      behavior ported into Gate: the X25519 + HKDF-SHA256 login key exchange with
-      per-direction session keys and a base32hex hasJoined server id, encryption enabled
-      only after hasJoined via ApplyOptions/OptionsApplied, threshold-only SetCompression
-      with activation at LoginAcknowledged and the new LoginSuccess options byte (client and
-      backend connections), JoinGame/Respawn dropping partialHashedSeed and isDebug, Transfer
-      carrying Map<String,String> properties, the 1024-byte handshake host limit, the
-      clientbound play renumbering from the inserted AddEntityMotion at 0x02, the renumbered
-      brigadier argument-type registry (with the string split and minecraft:pattern), and the
-      once-per-session minecraft:mod_list replay. Deliberately not ported: the Java
-      SessionKeyExchange/KeyExchange class hierarchy (Gate implements the flow directly over
-      Go crypto/ecdh and crypto/hkdf), Adventure API churn, and the JUnit fixture scaffolding
-      (the same cases are covered as Go table tests). Two unregistered-passthrough decisions
-      match upstream: clientbound play AddEntityMotion and configuration Commands are never
-      decoded by Gate, so forwarding them as unknown packets is byte-exact. The verified sync
-      point above is left unchanged: advancing it needs the merge commit, which did not exist
-      when this entry was written.

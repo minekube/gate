@@ -36,7 +36,7 @@ func TestUnsupportedProtocolIsRefusedWithDecodableDisconnect(t *testing.T) {
 		name     string
 		protocol int
 	}{
-		{"one above the table (779)", 779},
+		{"one above the table (780)", 780},
 		{"far above the table (900)", 900},
 	}
 
@@ -80,6 +80,55 @@ func TestUnsupportedProtocolIsRefusedWithDecodableDisconnect(t *testing.T) {
 			reason := encodeRefusal(t, tt.protocol, disconnect)
 			if !strings.Contains(reason, "multiplayer.disconnect.outdated_client") {
 				t.Fatalf("refusal reason = %q, want the multiplayer.disconnect.outdated_client translation", reason)
+			}
+		})
+	}
+}
+
+// TestSupportedProtocolStartsLogin_26_4_1 pins the other side of the gate: a
+// Minecraft 26.4.1 client (protocol 779) must not be refused like an unknown
+// protocol - it enters the login state with the login session handler, so its
+// login goes through the 26.4+ wire path rather than the outdated_client excuse.
+func TestSupportedProtocolStartsLogin_26_4_1(t *testing.T) {
+	tests := []struct {
+		name     string
+		protocol int
+	}{
+		{"26.4 (778)", 778},
+		{"26.4.1 (779)", 779},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !version.Protocol(tt.protocol).Supported() {
+				t.Fatalf("protocol %d is reported as unsupported", tt.protocol)
+			}
+
+			conn := newRefusalTestConn(proto.Protocol(tt.protocol))
+			handler := newRefusalTestHandler(conn)
+			inbound := newInitialInbound(conn, netutil.NewAddr("minekube.net:25565", "tcp"), packet.LoginHandshakeIntent)
+
+			handler.handleLogin(&packet.Handshake{
+				ServerAddress:   "minekube.net",
+				Port:            25565,
+				NextStatus:      2, // login intent
+				ProtocolVersion: tt.protocol,
+			}, inbound)
+
+			if len(conn.writes) != 0 {
+				t.Fatalf("wrote %d packets to a supported client, want none", len(conn.writes))
+			}
+			if conn.closed {
+				t.Fatal("a supported client must not be closed by the handshake handler")
+			}
+			if len(conn.handlers) != 1 {
+				t.Fatalf("activated %d session handlers, want exactly 1", len(conn.handlers))
+			}
+			if conn.state != state.Login {
+				t.Fatalf("connection state = %v, want login", conn.state)
+			}
+			if _, ok := conn.handlers[0].handler.(*initialLoginSessionHandler); !ok {
+				t.Fatalf("activated handler = %T, want *initialLoginSessionHandler", conn.handlers[0].handler)
 			}
 		})
 	}
