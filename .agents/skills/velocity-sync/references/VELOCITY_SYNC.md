@@ -383,3 +383,22 @@ non-portable and can be filtered out on sight; only wire-format and protocol cha
       decoded by Gate, so forwarding them as unknown packets is byte-exact. The verified sync
       point above is left unchanged: advancing it needs the merge commit, which did not exist
       when this entry was written.
+
+  - date: 2026-12-23
+    kind: review
+    upstream_range: eba7cf385e800df57bad2d5a25b9e436d31ae3fc..32671574c384672593f4a94d509f3dc048777238
+    upstream_commit_count: 17
+    ported: none
+    summary: >-
+      Reviewed the 17 commits on dev/4.0.0 after Minecraft 26.4 (#1913, eba7cf385e) through the
+      resolved head 32671574c3 as the upstream check for this Gate backend kick-redirect fix.
+      Behavior candidates considered and not ported: bcf7357803 adds a friendly-kick-message
+      getter to KickedFromServerEvent (Java API addition only; Gate already passes the friendly
+      reason privately into handleKickEvent and its result types); ae6aa76ccf forwards late client
+      settings during configuration (separate client configuration flow, outside backend kick
+      handling); d05dcf9802 consolidates PLAY flushes per event-loop iteration (Velocity's
+      event-loop write model has no Gate equivalent); bd322e876b preserves exact locales in
+      ClosestLocaleMatcher (Java locale helper, no Gate counterpart). The remaining commits are
+      the 26.4.1 protocol version bump (5fd5a6508e, 97e42f5bcd), dependency/tooling moves (netty,
+      pearl, crumple, release workflows), release/snapshot commits and Java API deprecation
+      markers. No upstream commit landed in Gate, so the verified sync point is unchanged.

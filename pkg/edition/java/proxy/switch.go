@@ -213,14 +213,9 @@ func observeInitialBackendAttempt(player *connectedPlayer, outcome connectiontel
 	}
 }
 
-// Handles unexpected disconnects.
-// server - the server we disconnected from
-// safe - whether we can safely reconnect to a new server
-func (p *connectedPlayer) handleConnectionErr(server RegisteredServer, err error, safe bool) {
-	p.handleConnectionErrFrom(nil, server, err, safe)
-}
-
-func (p *connectedPlayer) handleConnectionErrFrom(origin *serverConnection, server RegisteredServer, err error, safe bool) {
+// connectionErrFriendlyReason logs the connection error and returns the
+// player-facing reason, or false when the player is no longer active.
+func (p *connectedPlayer) connectionErrFriendlyReason(server RegisteredServer, err error) (Component, bool) {
 	log := p.log.WithValues(
 		"serverName", server.ServerInfo().Name(),
 		"serverAddr", server.ServerInfo().Addr())
@@ -228,19 +223,30 @@ func (p *connectedPlayer) handleConnectionErrFrom(origin *serverConnection, serv
 
 	if !p.Active() {
 		// If the connection is no longer active, we don't have to try recover it.
-		return
+		return nil, false
 	}
 
-	var userMsg string
 	connectedServer := p.CurrentServer()
 	if connectedServer != nil && RegisteredServerEqual(connectedServer.Server(), server) {
-		userMsg = fmt.Sprintf("Your connection to %q encountered an error.",
-			server.ServerInfo().Name())
-	} else {
-		log.Info("unable to connect to server", "error", err)
-		userMsg = fmt.Sprintf("Unable to connect to %q. Try again later.", server.ServerInfo().Name())
+		return &Text{
+			Content: fmt.Sprintf("Your connection to %q encountered an error.",
+				server.ServerInfo().Name()),
+			S: Style{Color: Red},
+		}, true
 	}
-	p.handleConnectionErr2From(origin, server, nil, &Text{Content: userMsg, S: Style{Color: Red}}, safe)
+	log.Info("unable to connect to server", "error", err)
+	return &Text{
+		Content: fmt.Sprintf("Unable to connect to %q. Try again later.", server.ServerInfo().Name()),
+		S:       Style{Color: Red},
+	}, true
+}
+
+func (p *connectedPlayer) handleConnectionErrFrom(origin *serverConnection, server RegisteredServer, err error, safe bool) {
+	friendlyReason, ok := p.connectionErrFriendlyReason(server, err)
+	if !ok {
+		return
+	}
+	p.handleConnectionErr2From(origin, server, nil, friendlyReason, safe)
 }
 
 func (p *connectedPlayer) handleConnectionErr2From(
@@ -250,21 +256,39 @@ func (p *connectedPlayer) handleConnectionErr2From(
 	friendlyReason Component,
 	safe bool,
 ) {
+	e, kickedFromCurrent := p.newKickedEventFrom(origin, rs, kickReason, friendlyReason, safe)
+	if e == nil {
+		return
+	}
+	p.handleKickEvent(e, friendlyReason, kickedFromCurrent)
+}
+
+// newKickedEventFrom applies the failover/notify decision for a backend error
+// or disconnect and returns the KickedFromServerEvent to handle. It returns nil
+// when the player is already inactive, the connection was superseded, or an
+// unsafe disconnect was performed instead.
+func (p *connectedPlayer) newKickedEventFrom(
+	origin *serverConnection,
+	rs RegisteredServer,
+	kickReason Component,
+	friendlyReason Component,
+	safe bool,
+) (*KickedFromServerEvent, bool) {
 	if !p.Active() {
 		// If the connection is no longer active, we don't have to try recover it.
-		return
+		return nil, false
 	}
 	if !safe {
 		// /!\ IT IS UNSAFE TO CONTINUE /!\
 		//
 		// This is usually triggered by a failed Forge handshake.
 		p.Disconnect(friendlyReason)
-		return
+		return nil, false
 	}
 	if origin != nil && p.supersededBy(origin) {
 		// The connection this error came from has already been superseded; its
 		// late disconnect must not fail over or disturb the newer connection.
-		return
+		return nil, false
 	}
 	currentConn := p.connectedServer()
 	kickedFromCurrent := currentConn == nil || RegisteredServerEqual(currentConn.Server(), rs)
@@ -294,77 +318,99 @@ func (p *connectedPlayer) handleConnectionErr2From(
 		}
 		result = &NotifyKickResult{Message: friendlyReason}
 	}
-	e := newKickedFromServerEvent(p, rs, kickReason, !kickedFromCurrent, result)
-	p.handleKickEvent(e, friendlyReason, kickedFromCurrent)
+	return newKickedFromServerEvent(p, rs, kickReason, !kickedFromCurrent, result), kickedFromCurrent
 }
 
 func (p *connectedPlayer) handleKickEvent(e *KickedFromServerEvent, friendlyReason Component, kickedFromCurrent bool) {
-	// Capture the connection being cleared before event handlers run: a handler
-	// may start a new connection, and the stale player record must not clear it.
-	p.mu.RLock()
-	previousConnection := p.connectedServer_
-	p.mu.RUnlock()
+	for {
+		// Capture the connection being cleared before event handlers run: a handler
+		// may start a new connection, and the stale player record must not clear it.
+		p.mu.RLock()
+		previousConnection := p.connectedServer_
+		p.mu.RUnlock()
 
-	p.proxy.Event().Fire(e)
+		p.proxy.Event().Fire(e)
 
-	if kickedFromCurrent {
-		// Clear only the connection that was current before the event. If
-		// another switch already installed a newer server, leave it alone.
-		p.clearConnectedServerIf(previousConnection)
-	}
+		if kickedFromCurrent {
+			// Clear only the connection that was current before the event. If
+			// another switch already installed a newer server, leave it alone.
+			p.clearConnectedServerIf(previousConnection)
+		}
 
-	if !p.Active() {
-		// If the connection is no longer active, we don't have to try recover it.
-		return
-	}
-
-	switch result := e.Result().(type) {
-	case *DisconnectPlayerKickResult:
-		p.Disconnect(result.Reason)
-	case *RedirectPlayerKickResult:
-		ctx, cancel := withConnectionTimeout(context.Background(), p.config())
-		defer cancel()
-		redirect, err := p.createConnectionRequestWith(result.Server, previousConnection).connect(ctx)
-		if err != nil {
-			p.handleConnectionErr(result.Server, err, true)
+		if !p.Active() {
+			// If the connection is no longer active, we don't have to try recover it.
 			return
 		}
 
-		switch redirect.Status() {
-		// Impossible/nonsensical cases
-		case AlreadyConnectedConnectionStatus, InProgressConnectionStatus:
-		// Fatal case
-		case CanceledConnectionStatus:
-			reason := redirect.Reason()
-			if reason == nil {
-				reason = result.Message
+		switch result := e.Result().(type) {
+		case *DisconnectPlayerKickResult:
+			p.Disconnect(result.Reason)
+			return
+		case *RedirectPlayerKickResult:
+			ctx, cancel := withConnectionTimeout(context.Background(), p.config())
+			redirect, err := p.createConnectionRequestWith(result.Server, previousConnection).connect(ctx)
+			cancel()
+			if err != nil {
+				friendly, ok := p.connectionErrFriendlyReason(result.Server, err)
+				if !ok {
+					return
+				}
+				next, kicked := p.newKickedEventFrom(nil, result.Server, nil, friendly, true)
+				if next == nil {
+					return
+				}
+				// Handle the follow-up kick in this loop instead of calling
+				// handleKickEvent from inside this frame: an always-redirecting
+				// listener whose redirect target fails would otherwise nest one
+				// live connection attempt, and its state, per timeout.
+				e, friendlyReason, kickedFromCurrent = next, friendly, kicked
+				continue
 			}
-			if reason == nil {
-				reason = friendlyReason
+
+			switch redirect.Status() {
+			// Impossible/nonsensical cases
+			case AlreadyConnectedConnectionStatus, InProgressConnectionStatus:
+			// Fatal case
+			case CanceledConnectionStatus:
+				reason := redirect.Reason()
+				if reason == nil {
+					reason = result.Message
+				}
+				if reason == nil {
+					reason = friendlyReason
+				}
+				p.Disconnect(reason)
+			case ServerDisconnectedConnectionStatus:
+				reason := redirect.Reason()
+				if reason == nil {
+					reason = internalServerConnectionError
+				}
+				next, friendly, kicked := p.newKickedEventFromDisconnect(nil, result.Server, reason, redirect.safe)
+				if next == nil {
+					return
+				}
+				e, friendlyReason, kickedFromCurrent = next, friendly, kicked
+				continue
+			case SuccessConnectionStatus:
+				requestedMessage := result.Message
+				if requestedMessage == nil {
+					requestedMessage = friendlyReason
+				}
+				_ = p.SendMessage(requestedMessage)
 			}
-			p.Disconnect(reason)
-		case ServerDisconnectedConnectionStatus:
-			reason := redirect.Reason()
-			if reason == nil {
-				reason = internalServerConnectionError
+			return
+		case *NotifyKickResult:
+			if e.KickedDuringServerConnect() && previousConnection != nil {
+				_ = p.SendMessage(result.Message)
+			} else {
+				p.Disconnect(result.Message)
 			}
-			p.handleDisconnectWithReason(result.Server, reason, redirect.safe)
-		case SuccessConnectionStatus:
-			requestedMessage := result.Message
-			if requestedMessage == nil {
-				requestedMessage = friendlyReason
-			}
-			_ = p.SendMessage(requestedMessage)
+			return
+		default:
+			// In case someone gets creative, assume we want to disconnect the player.
+			p.Disconnect(friendlyReason)
+			return
 		}
-	case *NotifyKickResult:
-		if e.KickedDuringServerConnect() && previousConnection != nil {
-			_ = p.SendMessage(result.Message)
-		} else {
-			p.Disconnect(result.Message)
-		}
-	default:
-		// In case someone gets creative, assume we want to disconnect the player.
-		p.Disconnect(friendlyReason)
 	}
 }
 
@@ -378,14 +424,25 @@ func (p *connectedPlayer) handleDisconnectWithReason(server RegisteredServer, re
 }
 
 func (p *connectedPlayer) handleDisconnectWithReasonFrom(origin *serverConnection, server RegisteredServer, reason Component, safe bool) {
+	e, friendlyReason, kickedFromCurrent := p.newKickedEventFromDisconnect(origin, server, reason, safe)
+	if e == nil {
+		return
+	}
+	p.handleKickEvent(e, friendlyReason, kickedFromCurrent)
+}
+
+// newKickedEventFromDisconnect builds the KickedFromServerEvent for a backend
+// disconnect, or returns nil when the player is inactive, the connection was
+// superseded, or an unsafe disconnect was performed instead.
+func (p *connectedPlayer) newKickedEventFromDisconnect(origin *serverConnection, server RegisteredServer, reason Component, safe bool) (*KickedFromServerEvent, Component, bool) {
 	if !p.Active() {
 		// If the connection is no longer active, we don't have to try recover it.
-		return
+		return nil, nil, false
 	}
 	if origin != nil && p.supersededBy(origin) {
 		// An obsolete backend's disconnect cannot drive failover or mutate the
 		// newer connection/player state.
-		return
+		return nil, nil, false
 	}
 
 	log := p.log.WithValues("server", server.ServerInfo().Name())
@@ -397,22 +454,24 @@ func (p *connectedPlayer) handleDisconnectWithReasonFrom(origin *serverConnectio
 	}
 
 	connected := p.connectedServer()
+	var friendlyReason Component
 	if connected != nil && ServerInfoEqual(connected.server.ServerInfo(), server.ServerInfo()) {
 		log.Info("player was kicked from server")
-		p.handleConnectionErr2From(origin, server, reason, &Text{
+		friendlyReason = &Text{
 			Content: movedToNewServer.Content,
 			S:       movedToNewServer.S,
 			Extra:   []Component{reason},
-		}, safe)
-		return
+		}
+	} else {
+		log.Info("player disconnected from server while connecting")
+		friendlyReason = &Text{
+			Content: fmt.Sprintf("Can't connect to server %q: ", server.ServerInfo().Name()),
+			S:       Style{Color: Red},
+			Extra:   []Component{reason},
+		}
 	}
-
-	log.Info("player disconnected from server while connecting")
-	p.handleConnectionErr2From(origin, server, reason, &Text{
-		Content: fmt.Sprintf("Can't connect to server %q: ", server.ServerInfo().Name()),
-		S:       Style{Color: Red},
-		Extra:   []Component{reason},
-	}, safe)
+	e, kickedFromCurrent := p.newKickedEventFrom(origin, server, reason, friendlyReason, safe)
+	return e, friendlyReason, kickedFromCurrent
 }
 
 // without locking
