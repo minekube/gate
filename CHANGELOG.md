@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.85.0](https://github.com/minekube/gate/compare/v0.84.18...v0.85.0) (2026-12-27)
+
+
+### Features
+
+* **java:** support Minecraft 26.4.1 (protocol 779) ([#1459](https://github.com/minekube/gate/issues/1459)) ([fb15342](https://github.com/minekube/gate/commit/fb153421bbd0a93a429aa725fde699210728a843))
+
 ## [0.84.18](https://github.com/minekube/gate/compare/v0.84.17...v0.84.18) (2026-12-27)
 
 
