@@ -360,7 +360,8 @@ install_gate() {
 
     # Inform if updating
     if [ -f "$INSTALL_PATH" ]; then
-        current_version=$("$INSTALL_PATH" version 2>/dev/null || echo "unknown")
+        current_version=$("$INSTALL_PATH" --version 2>/dev/null || echo "unknown")
+        current_version=${current_version#gate version }
         if [ "$current_version" != "unknown" ]; then
             print_warning "🔄 Updating Gate from version $current_version to $VERSION at $INSTALL_PATH"
         else
