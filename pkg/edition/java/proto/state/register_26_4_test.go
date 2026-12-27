@@ -126,10 +126,34 @@ func TestConfigurationCommandsIsForwardedUntouched_26_4(t *testing.T) {
 		"config 0x15 (Commands) must stay unregistered so it is forwarded verbatim")
 }
 
-// TestMaximumVersionIs26_4 pins that a 26.4 client is a known, supported version
-// instead of falling back to the newest-known layout of an older release.
-func TestMaximumVersionIs26_4(t *testing.T) {
-	require.Equal(t, "26.4", version.MaximumVersion.String())
-	require.Equal(t, proto.Protocol(778), version.MaximumVersion.Protocol)
+// TestMaximumVersionIs26_4_1 pins that a 26.4.1 client (protocol 779) is a known,
+// supported version and inherits the 26.4 packet mappings unchanged: Mojang's
+// 26.4.1 client jar registers the same protocol classes in the same order (no
+// packet id moved) and Velocity's 97e42f5b split 26.4.1 out as its own protocol
+// number with no codec or registry changes.
+func TestMaximumVersionIs26_4_1(t *testing.T) {
+	require.Equal(t, "26.4.1", version.MaximumVersion.String())
+	require.Equal(t, proto.Protocol(779), version.MaximumVersion.Protocol)
+	require.True(t, version.Protocol(779).Supported())
 	require.True(t, version.Protocol(778).Supported())
+
+	for _, tc := range []struct {
+		name string
+		reg  *PacketRegistry
+		pkt  proto.Packet
+	}{
+		{"login ApplyOptions", Login.ClientBound, &p.ApplyOptions{}},
+		{"login OptionsApplied", Login.ServerBound, &p.OptionsApplied{}},
+		{"config CodeOfConduct", Config.ClientBound, &config.CodeOfConductPacket{}},
+		{"play JoinGame", Play.ClientBound, &p.JoinGame{}},
+		{"play Transfer", Play.ClientBound, &p.Transfer{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id264, ok264 := tc.reg.ProtocolRegistry(version.Minecraft_26_4.Protocol).PacketID(tc.pkt)
+			id2641, ok2641 := tc.reg.ProtocolRegistry(proto.Protocol(779)).PacketID(tc.pkt)
+			require.True(t, ok264)
+			require.True(t, ok2641)
+			require.Equal(t, id264, id2641)
+		})
+	}
 }
