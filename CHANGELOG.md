@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.18](https://github.com/minekube/gate/compare/v0.84.17...v0.84.18) (2026-12-27)
+
+
+### Bug Fixes
+
+* **install:** probe gate --version in the Linux install script ([#1457](https://github.com/minekube/gate/issues/1457)) ([771cc3b](https://github.com/minekube/gate/commit/771cc3bf5f146f837c5db91e0087af50ecb0cbc9))
+
 ## [0.84.17](https://github.com/minekube/gate/compare/v0.84.16...v0.84.17) (2026-12-20)
 
 
