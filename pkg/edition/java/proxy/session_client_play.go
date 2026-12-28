@@ -308,44 +308,56 @@ func sendKeepAliveToBackend(serverConn *serverConnection, player *connectedPlaye
 	if serverConn == nil {
 		return false
 	}
-	sentTime, ok := consumePendingKeepAlive(serverConn, p.RandomID)
+	pending, ok := consumePendingKeepAlive(serverConn, p.RandomID)
 	if !ok {
 		return false
 	}
-	// A matching pending ID proves this reply belongs to this backend. Encode it
-	// with the backend connection state; during 1.20.2+ switches the client and
-	// backend can briefly be in different CONFIG/PLAY states.
+	// A matching pending ID proves this reply belongs to this backend, so
+	// consume it and update ping regardless of whether it can still be
+	// forwarded. Only write it to the backend if the backend is still in the
+	// same CONFIG/PLAY state that issued the challenge: Paper/Leaf maintain
+	// separate keep-alive state for configuration and play listeners, so
+	// forwarding a CONFIG reply after the backend enters PLAY (or vice versa)
+	// causes a "without matching challenge" disconnect.
+	player.ping.Store(time.Since(pending.sentTime))
 	serverMc := serverConn.conn()
 	if serverMc != nil && !netmc.Closed(serverMc) {
 		backendState := serverMc.State()
-		if backendState == state.Config || backendState == state.Play {
-			player.ping.Store(time.Since(sentTime))
+		if (backendState == state.Config || backendState == state.Play) &&
+			(pending.state == nil || pending.state == backendState) {
 			_ = serverMc.WritePacket(p)
 		}
 	}
 	return true
 }
 
-func consumePendingKeepAlive(serverConn *serverConnection, randomID int64) (time.Time, bool) {
+func consumePendingKeepAlive(serverConn *serverConnection, randomID int64) (pendingKeepAlive, bool) {
 	serverConn.mu.Lock()
 	defer serverConn.mu.Unlock()
 
-	sentTime, ok := serverConn.pendingPings.Get(randomID)
+	pending, ok := serverConn.pendingPings.Get(randomID)
 	if !ok {
-		return time.Time{}, false
+		return pendingKeepAlive{}, false
 	}
 	// We removed this pending ping, so it is ours: consume it regardless of
 	// whether it can be forwarded, so it is not re-dispatched to another
 	// connection or forwarded twice by concurrent handlers.
 	serverConn.pendingPings.Delete(randomID)
-	return sentTime, true
+	return pending, true
 }
 
 func recordBackendKeepAlive(serverConn *serverConnection, p *packet.KeepAlive) {
 	serverConn.mu.Lock()
 	defer serverConn.mu.Unlock()
 
-	serverConn.pendingPings.Set(p.RandomID, time.Now())
+	var backendState *state.Registry
+	if serverConn.connection != nil {
+		backendState = serverConn.connection.State()
+	}
+	serverConn.pendingPings.Set(p.RandomID, pendingKeepAlive{
+		sentTime: time.Now(),
+		state:    backendState,
+	})
 }
 
 func (c *clientPlaySessionHandler) handlePluginMessage(packet *plugin.Message) {

@@ -35,7 +35,7 @@ func newKeepAliveFixture(clientState, backendState *state.Registry) (*connectedP
 	sc := &serverConnection{
 		player:       player,
 		log:          logr.Discard(),
-		pendingPings: lru.NewSync[int64, time.Time](lru.WithCapacity(pendingKeepAliveCapacity)),
+		pendingPings: lru.NewSync[int64, pendingKeepAlive](lru.WithCapacity(pendingKeepAliveCapacity)),
 	}
 	sc.connection = backend
 	return player, sc, backend
@@ -46,7 +46,7 @@ func newKeepAliveFixture(clientState, backendState *state.Registry) (*connectedP
 func TestSendKeepAliveForwardsWhenStatesMatch(t *testing.T) {
 	player, sc, backend := newKeepAliveFixture(state.Play, state.Play)
 	const id = int64(777)
-	sc.pendingPings.Set(id, time.Now().Add(-5*time.Millisecond))
+	sc.pendingPings.Set(id, pendingKeepAlive{sentTime: time.Now().Add(-5 * time.Millisecond), state: state.Play})
 
 	if !sendKeepAliveToBackend(sc, player, &packet.KeepAlive{RandomID: id}) {
 		t.Fatal("expected keep-alive to be consumed (true)")
@@ -62,7 +62,7 @@ func TestSendKeepAliveForwardsWhenStatesMatch(t *testing.T) {
 func TestSendKeepAliveForwardsWhenClientPlayBackendConfig(t *testing.T) {
 	player, sc, backend := newKeepAliveFixture(state.Play, state.Config)
 	const id = int64(888)
-	sc.pendingPings.Set(id, time.Now())
+	sc.pendingPings.Set(id, pendingKeepAlive{sentTime: time.Now(), state: state.Config})
 
 	if !sendKeepAliveToBackend(sc, player, &packet.KeepAlive{RandomID: id}) {
 		t.Fatal("expected keep-alive to be consumed (true)")
@@ -75,13 +75,46 @@ func TestSendKeepAliveForwardsWhenClientPlayBackendConfig(t *testing.T) {
 func TestSendKeepAliveForwardsWhenClientConfigBackendPlay(t *testing.T) {
 	player, sc, backend := newKeepAliveFixture(state.Config, state.Play)
 	const id = int64(889)
-	sc.pendingPings.Set(id, time.Now())
+	sc.pendingPings.Set(id, pendingKeepAlive{sentTime: time.Now(), state: state.Play})
 
 	if !sendKeepAliveToBackend(sc, player, &packet.KeepAlive{RandomID: id}) {
 		t.Fatal("expected keep-alive to be consumed (true)")
 	}
 	if len(backend.written) != 1 {
 		t.Fatalf("expected keep-alive forwarded once, got %d writes", len(backend.written))
+	}
+}
+
+// If a backend sent a keep-alive during CONFIG and has since transitioned to
+// PLAY, forwarding the late reply into PLAY makes Paper/Leaf disconnect the
+// player for sending a keep-alive response without a matching challenge.
+func TestSendKeepAliveDropsConfigPingAfterBackendEntersPlay(t *testing.T) {
+	player, sc, backend := newKeepAliveFixture(state.Play, state.Config)
+	const id = int64(890)
+	recordBackendKeepAlive(sc, &packet.KeepAlive{RandomID: id})
+	backend.st = state.Play
+
+	if !sendKeepAliveToBackend(sc, player, &packet.KeepAlive{RandomID: id}) {
+		t.Fatal("expected stale CONFIG keep-alive to be consumed (true)")
+	}
+	if len(backend.written) != 0 {
+		t.Fatalf("expected stale CONFIG keep-alive not to be forwarded to PLAY backend, got %d writes", len(backend.written))
+	}
+}
+
+// Symmetric case: a PLAY keep-alive reply arriving after the backend re-entered
+// CONFIG must be consumed without forwarding into CONFIG.
+func TestSendKeepAliveDropsPlayPingAfterBackendEntersConfig(t *testing.T) {
+	player, sc, backend := newKeepAliveFixture(state.Config, state.Play)
+	const id = int64(891)
+	recordBackendKeepAlive(sc, &packet.KeepAlive{RandomID: id})
+	backend.st = state.Config
+
+	if !sendKeepAliveToBackend(sc, player, &packet.KeepAlive{RandomID: id}) {
+		t.Fatal("expected stale PLAY keep-alive to be consumed (true)")
+	}
+	if len(backend.written) != 0 {
+		t.Fatalf("expected stale PLAY keep-alive not to be forwarded to CONFIG backend, got %d writes", len(backend.written))
 	}
 }
 
@@ -99,7 +132,7 @@ func TestSendKeepAliveIgnoresUnknownPing(t *testing.T) {
 func TestConsumePendingKeepAliveConsumesOnce(t *testing.T) {
 	_, sc, _ := newKeepAliveFixture(state.Play, state.Play)
 	const id = int64(1001)
-	sc.pendingPings.Set(id, time.Now())
+	sc.pendingPings.Set(id, pendingKeepAlive{sentTime: time.Now(), state: state.Play})
 
 	if _, ok := consumePendingKeepAlive(sc, id); !ok {
 		t.Fatal("expected first consume to find pending keep-alive")
@@ -138,7 +171,7 @@ func TestForwardKeepAliveFallsBackToInFlightConnection(t *testing.T) {
 	player.connInFlight = inFlight
 
 	const id = int64(42)
-	inFlight.pendingPings.Set(id, time.Now())
+	inFlight.pendingPings.Set(id, pendingKeepAlive{sentTime: time.Now(), state: state.Config})
 
 	forwardKeepAlive(&packet.KeepAlive{RandomID: id}, player)
 

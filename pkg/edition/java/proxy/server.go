@@ -253,7 +253,7 @@ type serverConnection struct {
 	// backend is the switch's JoinGame and must be forwarded to the client; any
 	// later one is a duplicate.
 	switchJoinPending atomic.Bool
-	pendingPings      *lru.SyncCache[int64, time.Time]
+	pendingPings      *lru.SyncCache[int64, pendingKeepAlive]
 
 	entityID int // entity ID of the player on this server connection
 
@@ -274,6 +274,11 @@ type serverConnection struct {
 	bridgeDialFailure func() error
 }
 
+type pendingKeepAlive struct {
+	sentTime time.Time
+	state    *state.Registry
+}
+
 const pendingKeepAliveCapacity = 64
 
 func newServerConnection(server *registeredServer, previousServer *registeredServer, player *connectedPlayer) *serverConnection {
@@ -281,7 +286,7 @@ func newServerConnection(server *registeredServer, previousServer *registeredSer
 		server:         server,
 		player:         player,
 		previousServer: previousServer,
-		pendingPings:   lru.NewSync[int64, time.Time](lru.WithCapacity(pendingKeepAliveCapacity)),
+		pendingPings:   lru.NewSync[int64, pendingKeepAlive](lru.WithCapacity(pendingKeepAliveCapacity)),
 		log: player.log.WithName("serverConn").WithValues(
 			"serverName", server.info.Name(),
 			"serverAddr", server.info.Addr()),
