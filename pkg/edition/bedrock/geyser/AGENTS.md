@@ -1,11 +1,11 @@
 # pkg/edition/bedrock/geyser agent notes
 
 The managed Geyser transport rules live in `pkg/edition/bedrock/config`
-(`EffectiveBedrockTransport`), and **both** managed engines render them:
-geyserlite through `ConfigOverrides` and the java engine through the config.yml
-template it writes. They cannot live in either engine package - `managed` is a
+(`EffectiveBedrockTransport`), and **every** managed engine renders them:
+geyserlite through `ConfigOverrides`, and the java and geyserite engines through
+the config.yml they write. They cannot live in either engine package - `managed` is a
 subpackage of `geyser`, and the geyserlite half is compiled out on musl builds
-while the java engine still runs there. The rendered transport is `both` by
+while the other engines still run there. The rendered transport is `both` by
 default, with `webrtc-port` derived as `bedrock.port + 1`. Geyser 26.70 made
 NetherNet the default and removed RakNet-only, so a runtime that leaves the
 transport unset is healthy on the UDP port the probe has always checked while

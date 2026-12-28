@@ -80,7 +80,7 @@ func (r *liteManagedRunner) Start(ctx context.Context) error {
 	// is spawned. Report it now instead of letting the runtime spin unbound
 	// until liteManagedStartupTimeout, which only delays the proxy shutdown
 	// that drops every connected Java player.
-	if err := r.checkBedrockListenPort(); err != nil {
+	if err := checkManagedBedrockPorts(r.cfg.GetManaged().ConfigOverrides); err != nil {
 		r.mu.Unlock()
 		return err
 	}
