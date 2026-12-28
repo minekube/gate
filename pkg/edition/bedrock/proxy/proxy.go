@@ -277,7 +277,8 @@ func requiresRestart(prev, curr *config.Config) bool {
 		prevManaged.Mirror != currManaged.Mirror ||
 		prevManaged.Version != currManaged.Version ||
 		prevManaged.Offline != currManaged.Offline ||
-		!reflect.DeepEqual(prevManaged.ExtraArgs, currManaged.ExtraArgs) {
+		!reflect.DeepEqual(prevManaged.ExtraArgs, currManaged.ExtraArgs) ||
+		!reflect.DeepEqual(prevManaged.Geyserite, currManaged.Geyserite) {
 		return true
 	}
 

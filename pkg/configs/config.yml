@@ -405,7 +405,9 @@ config:
       enabled: false
 
       # Managed engine. "geyserlite" is the default native engine.
-      # Set to "java" to use the current Java Geyser Standalone JAR runner.
+      # Set to "java" to use the current Java Geyser Standalone JAR runner, or to
+      # "geyserite" to run a Geyserite program that you installed yourself.
+      # This is the only setting to change to go from one engine to another.
       # Default: "geyserlite"
       #engine: "geyserlite"
 
@@ -455,8 +457,30 @@ config:
         #  - "-Xmx1G"
         #  - "-XX:+UseG1GC"
 
-      # Backward compatibility: the engine-specific fields above are also still
-      # accepted directly under managed, but the nested form is clearer.
+      # Geyserite-specific managed settings.
+      # These fields only affect engine: "geyserite".
+      geyserite:
+        # The Geyserite program, as a path or a name from PATH.
+        # Gate does not download it.
+        # Default: "geyserite"
+        #binaryPath: "/opt/geyserite/geyserite"
+
+        # Directory for its data (config, NetherNet identity, caches, logs).
+        # Keep it between starts, Gate must be able to write to it.
+        # Default: ".geyserite"
+        #dataDir: ".geyserite"
+
+        # The most memory it may use, such as "512m". Without it, Geyserite
+        # stays within the memory of its container or of the machine.
+        # Default: ""
+        #memoryLimit: "512m"
+
+        # Additional arguments. There is no JVM, so JVM options do nothing.
+        # Default: []
+        #extraArgs: []
+
+      # Backward compatibility: the geyserlite and java fields above are also
+      # still accepted directly under managed, but the nested form is clearer.
 
       # Custom overrides for the auto-generated Geyser config.
       # This allows you to customize the Geyser config.
@@ -469,13 +493,13 @@ config:
           port: 19132
           # Geyser 26.70 made NetherNet the default transport and removed
           # RakNet-only, which would stop this UDP port serving RakNet clients.
-          # Gate always renders an explicit transport for BOTH managed engines
-          # (geyserlite and java): "both" keeps RakNet on this UDP port and adds
+          # Gate always renders an explicit transport for EVERY managed engine
+          # (see engine above): "both" keeps RakNet on this UDP port and adds
           # NetherNet on TCP <port> (built-in signaling) and UDP <port+1>
           # (WebRTC), so open all three. Set "nethernet" for NetherNet only, or
-          # set webrtc-port to move the WebRTC UDP port. Only the geyserlite
-          # engine pre-checks these sockets before starting; the java engine
-          # reports the same bind failure from Geyser itself.
+          # set webrtc-port to move the WebRTC UDP port. The geyserlite and
+          # geyserite engines pre-check these sockets before starting; the java
+          # engine reports the same bind failure from Geyser itself.
           # See https://gate.minekube.com/guide/bedrock
           #transport: both
           #webrtc-port: 19133

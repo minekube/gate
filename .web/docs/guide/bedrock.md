@@ -167,9 +167,9 @@ Note: All connections are authenticated via Floodgate keys regardless of the bin
 
 Bedrock Edition is moving from RakNet to NetherNet, and Geyser 26.70 made
 NetherNet the default transport while removing the RakNet-only one. Gate does not
-leave that choice to Geyser's default: **both** managed engines - the default
-GeyserLite engine and the `java` engine that runs a Geyser Standalone jar - are
-rendered an explicit `transport: both`, so a managed Gate keeps serving RakNet
+leave that choice to Geyser's default: **every** managed engine - the default
+GeyserLite engine, the `java` engine that runs a Geyser Standalone jar, and the
+[`geyserite` engine](#the-geyserite-engine) - is rendered an explicit `transport: both`, so a managed Gate keeps serving RakNet
 clients *and* accepts current NetherNet clients.
 
 `both` means one Bedrock port number serves three sockets. With the default
@@ -209,9 +209,9 @@ bedrock:
           # should advertise.
 ```
 
-The sockets are the same for both managed engines, because Gate renders the
-transport for both. What differs is how a held port is reported. The pre-flight
-probe described below applies to the GeyserLite engine. The `java` engine starts
+The sockets are the same for every managed engine, because Gate renders the
+transport for all of them. What differs is how a held port is reported. The
+pre-flight probe described below applies to the GeyserLite and Geyserite engines. The `java` engine starts
 Geyser Standalone as a child process, so a port another process holds surfaces as
 that process's own bind error and then as Gate's startup timeout rather than as a
 named Gate error. The `java` engine is also the engine most exposed to this
@@ -219,7 +219,7 @@ class: it downloads `download.geysermc.org/.../latest` with `autoUpdate: true`,
 so the jar it runs is whatever Geyser released last - which is why it must not
 inherit Geyser's default transport either.
 
-For the GeyserLite engine, Gate probes these sockets before it starts the runtime
+For the GeyserLite and Geyserite engines, Gate probes these sockets before it starts the runtime
 and refuses to start with a named error (`RakNet`, `NetherNet (WebRTC)`,
 `NetherNet (built-in signaling)`) when another process already holds one, instead
 of coming up healthy while half the Bedrock clients are refused.
@@ -232,7 +232,56 @@ on startup - the rendered `bedrock.transport` and `bedrock.webrtc-port` survive
 that migration, which is checked against a current Geyser Standalone jar and not
 just assumed.
 
+### The Geyserite engine
+
+Geyserite is a port of Geyser Standalone to a single native program: no Java, no
+JVM options, and no library to load. Gate runs it as a child process when you
+select it, and GeyserLite stays the default. Gate does not download Geyserite, so
+install the program first:
+
+```yaml
+bedrock:
+  managed:
+    enabled: true
+    engine: geyserite # [!code focus]
+    geyserite:
+      binaryPath: /opt/geyserite/geyserite
+      dataDir: /var/lib/geyserite
+      memoryLimit: 512m
+```
+
+| Option        | Description                                                                     | Default      |
+| ------------- | ------------------------------------------------------------------------------- | ------------ |
+| `binaryPath`  | The program, as a path or a name from `PATH`                                    | `geyserite`  |
+| `dataDir`     | Directory for its config, NetherNet identity, caches and logs                   | `.geyserite` |
+| `memoryLimit` | The most memory it may use. Empty means the limit of the container or the machine | `""`         |
+| `extraArgs`   | Additional arguments                                                            | `[]`         |
+
+Everything else stays as it is: `configOverrides` and the Floodgate key work for
+Geyserite, too. To go back, set `engine` to `geyserlite` and restart Gate. The
+settings of the other engines may stay in the file, Gate only reads those of the
+engine it runs. The fields directly under `managed`, such as `managed.binaryPath`,
+belong to the other engines, and Geyserite does not use them.
+
+Gate starts to accept Bedrock players once `geyserite --health` says that they can
+join, and keeps asking every 30 seconds:
+
+- If the first start fails, so does the start of Gate, with the reason. Like for
+  the other engines, this shows a mistake in the config right away.
+- If Geyserite ends later, or fails three checks in a row, Gate starts it again:
+  after one second at first, and at most a minute apart if it keeps failing.
+  Bedrock players are disconnected and can join again, Java players notice nothing.
+- When Gate stops, it asks Geyserite to stop, which tells the players why they
+  leave. After 30 seconds Gate ends it.
+
+Gate writes the `config.yml` in `dataDir` at every start, so change it with
+`configOverrides`. Keep the directory between starts: it has the NetherNet identity
+of the server. The log of Geyserite is part of Gate's log, as component
+`geyserite.managed`.
+
 ### Managed Mode Options
+
+These are the options of the `java` engine:
 
 | Option       | Description                        | Default   |
 | ------------ | ---------------------------------- | --------- |

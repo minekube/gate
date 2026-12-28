@@ -67,6 +67,24 @@ func (r *javaManagedRunner) Done() <-chan struct{} { return r.runner.Done() }
 
 func (r *javaManagedRunner) Err() error { return r.runner.Err() }
 
+// geyseriteManagedRunner adds the check of the Bedrock ports, which it shares with
+// the geyserlite engine.
+type geyseriteManagedRunner struct {
+	*managed.GeyseriteRunner
+	cfg *config.Config
+}
+
+func newGeyseriteManagedRunner(cfg *config.Config) *geyseriteManagedRunner {
+	return &geyseriteManagedRunner{GeyseriteRunner: managed.NewGeyserite(cfg), cfg: cfg}
+}
+
+func (r *geyseriteManagedRunner) Start(ctx context.Context) error {
+	if err := checkManagedBedrockPorts(r.cfg.GetManaged().ConfigOverrides); err != nil {
+		return err
+	}
+	return r.GeyseriteRunner.Start(ctx)
+}
+
 func newManagedRunner(cfg *config.Config) (managedRunner, error) {
 	managedConfig := cfg.GetManaged()
 	switch managedConfig.Engine {
@@ -74,9 +92,11 @@ func newManagedRunner(cfg *config.Config) (managedRunner, error) {
 		return newLiteManagedRunner(cfg), nil
 	case config.ManagedEngineJava:
 		return newJavaManagedRunner(cfg), nil
+	case config.ManagedEngineGeyserite:
+		return newGeyseriteManagedRunner(cfg), nil
 	default:
-		return nil, fmt.Errorf("unknown managed geyser engine %q (want %q or %q)",
-			managedConfig.Engine, config.ManagedEngineGeyserlite, config.ManagedEngineJava)
+		return nil, fmt.Errorf("unknown managed geyser engine %q (want %q, %q or %q)",
+			managedConfig.Engine, config.ManagedEngineGeyserlite, config.ManagedEngineGeyserite, config.ManagedEngineJava)
 	}
 }
 

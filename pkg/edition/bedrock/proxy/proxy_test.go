@@ -205,6 +205,19 @@ func TestRequiresRestart(t *testing.T) {
 			description:   "Managed engine change should trigger restart",
 		},
 		{
+			name: "geyserite settings change",
+			modifyConfig: func(cfg *config.Config) *config.Config {
+				newCfg := *cfg
+				managed := *cfg.Managed
+				managed.Engine = config.ManagedEngineGeyserite
+				managed.Geyserite = &config.Geyserite{MemoryLimit: "256m"}
+				newCfg.Managed = &managed
+				return &newCfg
+			},
+			shouldRestart: true,
+			description:   "Geyserite reads its settings only when it starts",
+		},
+		{
 			name: "bedrock port change in configOverrides",
 			modifyConfig: func(cfg *config.Config) *config.Config {
 				modified := *cfg

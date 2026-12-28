@@ -1,5 +1,3 @@
-//go:build !musl
-
 package geyser
 
 import (
@@ -12,7 +10,7 @@ import (
 	bconfig "go.minekube.com/gate/pkg/edition/bedrock/config"
 )
 
-// The managed GeyserLite runtime binds the Bedrock UDP listener itself, so a
+// The managed runtime binds the Bedrock UDP listener itself, so a
 // second Bedrock listener on the same port on the same host is unrecoverable:
 // the runtime starts, fails to bind, and never serves - the RakNet front door
 // simply never answers.
@@ -25,7 +23,8 @@ import (
 // with that derivation.
 //
 // The defaults and the port/address coercion live in pkg/edition/bedrock/config
-// with the transport rules, so both managed engines read a config the same way.
+// with the transport rules, so all managed engines read a config the same way.
+// Gate renders the config of Geyserite itself, from the same defaults.
 const (
 	managedBedrockDefaultAddress = bconfig.DefaultBedrockAddress
 	managedBedrockDefaultPort    = bconfig.DefaultBedrockPort
@@ -113,7 +112,7 @@ func addrInUse(err error) bool {
 	return errors.As(err, &errno) && errno == wsaEAddrInUse
 }
 
-// checkBedrockListenPort reports whether the managed runtime can still bind
+// checkManagedBedrockPorts reports whether the managed runtime can still bind
 // every Bedrock socket its rendered transport needs, so a foreign listener is
 // reported within milliseconds instead of as a startup timeout after
 // liteManagedStartupTimeout - or, worse, hidden behind a healthy runtime that
@@ -123,7 +122,7 @@ func addrInUse(err error) bool {
 // this host does not own, descriptor limits) is left to the runtime and the
 // startup timeout: the probe must never fabricate a port conflict. An override
 // map that cannot be modelled is likewise left to the runtime, and a validation
-// error surfaces from options() instead.
+// error surfaces when the config is rendered instead.
 //
 // The probe binds each socket and closes it again before the runtime starts, so
 // it never holds a port the runtime needs. It does not set SO_REUSEADDR, and
@@ -133,11 +132,11 @@ func addrInUse(err error) bool {
 // BindException: Address in use), while a free port reaches
 // "Started Geyser on UDP port 19132". A probe that cannot bind therefore
 // cannot disagree with the runtime.
-func (r *liteManagedRunner) checkBedrockListenPort() error {
-	overrides, err := effectiveManagedBedrockOverrides(r.cfg.GetManaged().ConfigOverrides)
+func checkManagedBedrockPorts(configOverrides map[string]any) error {
+	overrides, err := effectiveManagedBedrockOverrides(configOverrides)
 	if err != nil {
-		// options() reports the same validation error; the probe only speaks
-		// about sockets.
+		// The runner reports the same validation error when it renders the config;
+		// the probe only speaks about sockets.
 		return nil
 	}
 	listeners, ok := managedBedrockListeners(overrides)

@@ -1,5 +1,3 @@
-//go:build !musl
-
 package geyser
 
 import (
@@ -12,15 +10,14 @@ import (
 
 // The transport rules themselves live in pkg/edition/bedrock/config
 // (BedrockTransportBoth, ReadBedrockTransportSettings,
-// EffectiveBedrockTransport) because both managed engines render them and this
-// file cannot be that home: `managed` is a subpackage of this one, and on musl
-// builds this whole file is compiled out while the java engine still needs the
-// rules. The doc comment there explains why Gate never lets Geyser's NetherNet
-// default decide the transport.
+// EffectiveBedrockTransport) because all managed engines render them and this
+// file cannot be that home: `managed` is a subpackage of this one. The doc
+// comment there explains why Gate never lets Geyser's NetherNet default decide
+// the transport.
 //
-// This file keeps the geyserlite half: the names the rest of the package uses,
-// and the sockets the managed runtime binds, which Gate probes before it spawns
-// it.
+// This file keeps the names the rest of the package uses, and the sockets the
+// geyserlite and geyserite runtimes bind, which Gate probes before it spawns
+// them.
 const (
 	// managedBedrockTransportBoth serves RakNet and NetherNet.
 	managedBedrockTransportBoth = bconfig.BedrockTransportBoth
@@ -39,7 +36,7 @@ const (
 	managedBedrockRoleSignaling = "NetherNet (built-in signaling)"
 )
 
-// managedBedrockListener is one socket the managed geyserlite runtime binds for
+// managedBedrockListener is one socket the managed runtime binds for
 // Bedrock clients. Gate probes exactly these before spawning the runtime.
 type managedBedrockListener struct {
 	// Network is "udp" or "tcp", the two services Geyser splits the Bedrock
@@ -79,8 +76,7 @@ func effectiveManagedBedrockOverrides(overrides map[string]any) (map[string]any,
 	return effective, nil
 }
 
-// managedBedrockListeners returns the sockets the managed geyserlite runtime
-// binds for the effective override map. It reports false when the shape cannot
+// managedBedrockListeners returns the sockets the managed runtime binds for the effective override map. It reports false when the shape cannot
 // be modelled, so the caller leaves the proof to the runtime.
 //
 // This is the whole point of the transport pin: the UDP port Gate has always
