@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"go.minekube.com/gate/pkg/edition/java/proto/codec"
+	"go.minekube.com/gate/pkg/edition/java/proto/state"
 	"go.minekube.com/gate/pkg/gate/proto"
 )
 
@@ -169,6 +170,16 @@ func (w *writer) WritePacket(packet proto.Packet) (n int, err error) {
 		return n, err
 	}
 	return n, w.checkPendingLocked()
+}
+
+func (w *writer) WritePacketInState(expectedState *state.Registry, packet proto.Packet) (n int, written bool, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n, written, err = w.Encoder.WritePacketInState(expectedState, packet)
+	if err != nil || !written {
+		return n, written, err
+	}
+	return n, true, w.checkPendingLocked()
 }
 
 func (w *writer) SetCompressionThreshold(threshold int) error {

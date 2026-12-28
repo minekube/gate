@@ -104,6 +104,23 @@ func (e *Encoder) SetCompression(threshold, level int) (err error) {
 func (e *Encoder) WritePacket(packet proto.Packet) (n int, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.writePacketLocked(packet)
+}
+
+// WritePacketInState encodes packet only if the encoder is currently in
+// expectedState. The state check and encoding execute atomically under e.mu so
+// a concurrent SetState cannot encode packet under a different state's registry.
+func (e *Encoder) WritePacketInState(expectedState *state.Registry, packet proto.Packet) (n int, written bool, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if expectedState != nil && e.state != expectedState {
+		return 0, false, nil
+	}
+	n, err = e.writePacketLocked(packet)
+	return n, err == nil, err
+}
+
+func (e *Encoder) writePacketLocked(packet proto.Packet) (n int, err error) {
 	packetID, found := e.registry.PacketID(packet)
 	if !found {
 		return n, fmt.Errorf("packet id for type %T in protocol %s not registered in the %s %s state registry",

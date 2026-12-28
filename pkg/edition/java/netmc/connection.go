@@ -420,6 +420,50 @@ func (c *minecraftConn) WritePacket(p proto.Packet) (err error) {
 	return err
 }
 
+// WritePacketInState encodes and flushes p only if the connection's encoder is
+// currently in expectedState. The state check and encoding happen atomically
+// under the encoder lock, preventing a concurrent SetState from encoding p
+// under a different state's registry.
+func (c *minecraftConn) WritePacketInState(expectedState *state.Registry, p proto.Packet) (written bool, err error) {
+	w, ok := c.wr.(interface {
+		WritePacketInState(*state.Registry, proto.Packet) (int, bool, error)
+	})
+	if !ok {
+		if expectedState != nil && c.State() != expectedState {
+			return false, nil
+		}
+		err = c.WritePacket(p)
+		return err == nil, err
+	}
+	c.codecMu.RLock()
+	if c.isClosed() {
+		c.codecMu.RUnlock()
+		return false, ErrClosedConn
+	}
+	_, written, err = w.WritePacketInState(expectedState, p)
+	if err != nil {
+		c.codecMu.RUnlock()
+		c.closeOnWriteErr(err, "WritePacketInState", fmt.Sprintf("%T", p))
+		return false, err
+	}
+	if !written {
+		c.codecMu.RUnlock()
+		return false, nil
+	}
+	if c.isClosed() {
+		c.codecMu.RUnlock()
+		c.closeOnWriteErr(ErrClosedConn, "WritePacketInState", fmt.Sprintf("%T", p))
+		return false, ErrClosedConn
+	}
+	c.codecMu.RUnlock()
+	err = c.flushWriter()
+	if err != nil {
+		c.closeOnWriteErr(err)
+		return false, err
+	}
+	return true, nil
+}
+
 func (c *minecraftConn) Write(payload []byte) (err error) {
 	c.codecMu.RLock()
 	if c.isClosed() {

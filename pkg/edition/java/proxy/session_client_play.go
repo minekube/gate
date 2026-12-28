@@ -322,10 +322,19 @@ func sendKeepAliveToBackend(serverConn *serverConnection, player *connectedPlaye
 	player.ping.Store(time.Since(pending.sentTime))
 	serverMc := serverConn.conn()
 	if serverMc != nil && !netmc.Closed(serverMc) {
-		backendState := serverMc.State()
-		if (backendState == state.Config || backendState == state.Play) &&
-			(pending.state == nil || pending.state == backendState) {
-			_ = serverMc.WritePacket(p)
+		if pending.state == state.Config || pending.state == state.Play {
+			if sw, ok := serverMc.(interface {
+				WritePacketInState(*state.Registry, proto.Packet) (bool, error)
+			}); ok {
+				_, _ = sw.WritePacketInState(pending.state, p)
+			} else if serverMc.State() == pending.state {
+				_ = serverMc.WritePacket(p)
+			}
+		} else if pending.state == nil {
+			backendState := serverMc.State()
+			if backendState == state.Config || backendState == state.Play {
+				_ = serverMc.WritePacket(p)
+			}
 		}
 	}
 	return true
@@ -352,7 +361,15 @@ func recordBackendKeepAlive(serverConn *serverConnection, p *packet.KeepAlive) {
 
 	var backendState *state.Registry
 	if serverConn.connection != nil {
-		backendState = serverConn.connection.State()
+		// Prefer the decoder's state over connection.State(): during CONFIG->PLAY
+		// completion, Reader().SetState(state.Play) runs before SwitchSessionHandler
+		// publishes Play on the connection, so a PLAY challenge arriving in that
+		// window was decoded in Play even while State() still returns Config.
+		if rd, ok := serverConn.connection.Reader().(interface{ State() *state.Registry }); ok {
+			backendState = rd.State()
+		} else {
+			backendState = serverConn.connection.State()
+		}
 	}
 	serverConn.pendingPings.Set(p.RandomID, pendingKeepAlive{
 		sentTime: time.Now(),

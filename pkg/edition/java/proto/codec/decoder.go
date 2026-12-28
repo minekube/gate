@@ -91,6 +91,11 @@ type fullReader struct{ io.Reader }
 
 func (fr *fullReader) Read(p []byte) (int, error) { return io.ReadFull(fr.Reader, p) }
 
+// State returns the decoder's current protocol state.
+func (d *Decoder) State() *state.Registry {
+	return d.state.Load()
+}
+
 // SetState changes the decoder's protocol state (e.g., Login → Play).
 // This is safe to call while Decode is blocked on network I/O in another
 // goroutine — the new state takes effect on the next packet decode.

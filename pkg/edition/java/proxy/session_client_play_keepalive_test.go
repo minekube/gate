@@ -12,15 +12,29 @@ import (
 	"go.minekube.com/gate/pkg/gate/proto"
 )
 
+type keepAliveTestReader struct {
+	netmc.Reader
+	st *state.Registry
+}
+
+func (r *keepAliveTestReader) State() *state.Registry { return r.st }
+
 // keepAliveTestConn is a MinecraftConn whose protocol state is configurable and
 // which records written packets.
 type keepAliveTestConn struct {
 	*testMinecraftConn
 	st      *state.Registry
+	rd      *keepAliveTestReader
 	written []proto.Packet
 }
 
 func (c *keepAliveTestConn) State() *state.Registry { return c.st }
+func (c *keepAliveTestConn) Reader() netmc.Reader {
+	if c.rd != nil {
+		return c.rd
+	}
+	return nil
+}
 func (c *keepAliveTestConn) WritePacket(p proto.Packet) error {
 	c.written = append(c.written, p)
 	return nil
@@ -197,5 +211,25 @@ func TestBackendTransitionKeepAliveTracksAndForwardsToPlayer(t *testing.T) {
 	}
 	if _, ok := sc.pendingPings.Get(1234); !ok {
 		t.Fatal("expected transition keep-alive to be tracked as pending")
+	}
+}
+
+// During CONFIG->PLAY completion, Reader().SetState(state.Play) runs before
+// SwitchSessionHandler publishes state.Play on the connection. A PLAY keep-alive
+// challenge decoded in that window must be recorded with the reader's Play state
+// so the client's reply is forwarded once the backend connection is in Play.
+func TestRecordBackendKeepAliveUsesReaderStateDuringConfigToPlayTransition(t *testing.T) {
+	player, sc, backend := newKeepAliveFixture(state.Play, state.Config)
+	backend.rd = &keepAliveTestReader{st: state.Play}
+
+	const id = int64(892)
+	recordBackendKeepAlive(sc, &packet.KeepAlive{RandomID: id})
+	backend.st = state.Play
+
+	if !sendKeepAliveToBackend(sc, player, &packet.KeepAlive{RandomID: id}) {
+		t.Fatal("expected PLAY keep-alive recorded during CONFIG->PLAY handoff to be consumed")
+	}
+	if len(backend.written) != 1 {
+		t.Fatalf("expected PLAY keep-alive forwarded once, got %d writes", len(backend.written))
 	}
 }
