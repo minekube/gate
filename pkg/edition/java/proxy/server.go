@@ -244,6 +244,8 @@ type serverConnection struct {
 	log    logr.Logger
 
 	previousServer *registeredServer // nil-able
+	// replaces is the connection the player leaves if this one succeeds, guarded by player.mu
+	replaces *serverConnection
 
 	completedJoin      atomic.Bool
 	gracefulDisconnect atomic.Bool
