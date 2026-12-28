@@ -109,7 +109,7 @@ type Integration struct {
 	config         *config.Config
 	floodgate      *floodgate.Floodgate
 	profileManager *ProfileManager
-	connections    map[net.Addr]*GeyserConnection
+	connections    map[*GeyserConnection]struct{} // those that are open
 	mu             sync.RWMutex
 	unsubs         []func()
 	unregisterHook func()
@@ -155,7 +155,7 @@ func NewIntegration(ctx context.Context, p *proxy.Proxy, cfg *config.Config) (*I
 		proxy:          p,
 		config:         cfg,
 		profileManager: NewProfileManager(),
-		connections:    make(map[net.Addr]*GeyserConnection),
+		connections:    make(map[*GeyserConnection]struct{}),
 		runtimeErr:     make(chan error, 1),
 	}
 
@@ -288,11 +288,11 @@ func (i *Integration) Stop() {
 		}
 	}
 	i.unsubs = nil
+	i.disconnectPlayers()
 	// Close any tracked connections
 	i.mu.Lock()
-	for addr, c := range i.connections {
+	for c := range i.connections {
 		_ = c.Close()
-		delete(i.connections, addr)
 	}
 	i.mu.Unlock()
 	// Stop managed process if running
@@ -307,6 +307,28 @@ func (i *Integration) Stop() {
 		i.unregisterMessageFilterHook()
 		i.unregisterMessageFilterHook = nil
 	}
+}
+
+// disconnectPlayers tells the Bedrock players why they leave. Their connections
+// are closed right after, so the proxy's own farewell would come too late.
+func (i *Integration) disconnectPlayers() {
+	if i.proxy == nil {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, player := range i.proxy.Players() {
+		if conn, ok := FromContext(player.Context()); ok && i.owns(conn) {
+			wg.Go(func() { player.Disconnect(i.proxy.Config().ShutdownReason.T()) })
+		}
+	}
+	wg.Wait()
+}
+
+func (i *Integration) owns(conn *GeyserConnection) bool {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	_, ok := i.connections[conn]
+	return ok
 }
 
 func (i *Integration) listen() (net.Listener, error) {
@@ -373,11 +395,18 @@ func (i *Integration) handleConnection(conn net.Conn) {
 			_ = conn.Close()
 		},
 	}
-	geyserConn.Context = withBedrockContext(i.ctx, geyserConn)
+	// The end of i.ctx would close the connection before anybody could tell the
+	// player why. Stop does both.
+	geyserConn.Context = withBedrockContext(context.WithoutCancel(i.ctx), geyserConn)
 
 	i.mu.Lock()
-	i.connections[geyserConn.RemoteAddr()] = geyserConn
+	i.connections[geyserConn] = struct{}{}
 	i.mu.Unlock()
+	defer func() {
+		i.mu.Lock()
+		delete(i.connections, geyserConn)
+		i.mu.Unlock()
+	}()
 
 	// Handle the connection through Gate's Java proxy
 	i.proxy.HandleLoopbackConn(geyserConn.Context, geyserConn)
