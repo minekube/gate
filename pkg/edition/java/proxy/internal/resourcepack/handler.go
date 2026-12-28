@@ -103,7 +103,9 @@ func handleResponseResult(queued *Info, bundle *ResponseBundle, player Player) (
 	if !handled {
 		backend := player.BackendInFlight()
 		if backend != nil {
-			return handled, backend.WritePacket(bundle.ResponsePacket())
+			// The answer is on its way. Unhandled, the session handler would forward
+			// it to the same backend again, for which Paper kicks the player.
+			return true, backend.WritePacket(bundle.ResponsePacket())
 		}
 	}
 	return handled, nil
