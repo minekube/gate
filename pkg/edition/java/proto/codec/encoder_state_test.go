@@ -2,6 +2,8 @@ package codec
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"sync"
 	"testing"
 
@@ -43,6 +45,13 @@ func TestEncoderWritePacketInStateConcurrentSetState(t *testing.T) {
 	enc.SetProtocol(version.Minecraft_1_21_11.Protocol)
 	enc.SetState(state.Config)
 
+	configReg := state.FromDirection(proto.ServerBound, state.Config, version.Minecraft_1_21_11.Protocol)
+	configKeepAliveID, ok := configReg.PacketID(&packet.KeepAlive{})
+	if !ok {
+		t.Fatal("KeepAlive packet ID not found in Config registry")
+	}
+
+	var writtenCount int
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -55,11 +64,40 @@ func TestEncoderWritePacketInStateConcurrentSetState(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := range 200 {
-			if _, _, err := enc.WritePacketInState(state.Config, &packet.KeepAlive{RandomID: int64(i)}); err != nil {
+			_, written, err := enc.WritePacketInState(state.Config, &packet.KeepAlive{RandomID: int64(i)})
+			if err != nil {
 				t.Errorf("unexpected error: %v", err)
 				return
+			}
+			if written {
+				writtenCount++
 			}
 		}
 	}()
 	wg.Wait()
+
+	dec := NewDecoder(&buf, proto.ServerBound, logr.Discard())
+	dec.SetProtocol(version.Minecraft_1_21_11.Protocol)
+	dec.SetState(state.Config)
+
+	decodedCount := 0
+	for {
+		pc, err := dec.Decode()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("failed to decode frame %d in Config state: %v", decodedCount, err)
+		}
+		if pc.PacketID != configKeepAliveID {
+			t.Fatalf("frame %d encoded with packet ID %#x, expected Config KeepAlive ID %#x", decodedCount, pc.PacketID, configKeepAliveID)
+		}
+		if _, ok := pc.Packet.(*packet.KeepAlive); !ok {
+			t.Fatalf("frame %d decoded as %T, expected *packet.KeepAlive", decodedCount, pc.Packet)
+		}
+		decodedCount++
+	}
+	if decodedCount != writtenCount {
+		t.Fatalf("decoded %d frames, expected %d written frames", decodedCount, writtenCount)
+	}
 }

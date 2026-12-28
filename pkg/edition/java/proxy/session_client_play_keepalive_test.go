@@ -105,7 +105,7 @@ func TestSendKeepAliveForwardsWhenClientConfigBackendPlay(t *testing.T) {
 func TestSendKeepAliveDropsConfigPingAfterBackendEntersPlay(t *testing.T) {
 	player, sc, backend := newKeepAliveFixture(state.Play, state.Config)
 	const id = int64(890)
-	recordBackendKeepAlive(sc, &packet.KeepAlive{RandomID: id})
+	sc.pendingPings.Set(id, pendingKeepAlive{sentTime: time.Now().Add(-5 * time.Millisecond), state: state.Config})
 	backend.st = state.Play
 
 	if !sendKeepAliveToBackend(sc, player, &packet.KeepAlive{RandomID: id}) {
@@ -114,6 +114,12 @@ func TestSendKeepAliveDropsConfigPingAfterBackendEntersPlay(t *testing.T) {
 	if len(backend.written) != 0 {
 		t.Fatalf("expected stale CONFIG keep-alive not to be forwarded to PLAY backend, got %d writes", len(backend.written))
 	}
+	if player.ping.Load() <= 0 {
+		t.Fatal("expected stale CONFIG keep-alive to update player ping")
+	}
+	if _, ok := sc.pendingPings.Get(id); ok {
+		t.Fatal("expected stale CONFIG keep-alive to be removed from pending pings")
+	}
 }
 
 // Symmetric case: a PLAY keep-alive reply arriving after the backend re-entered
@@ -121,7 +127,7 @@ func TestSendKeepAliveDropsConfigPingAfterBackendEntersPlay(t *testing.T) {
 func TestSendKeepAliveDropsPlayPingAfterBackendEntersConfig(t *testing.T) {
 	player, sc, backend := newKeepAliveFixture(state.Config, state.Play)
 	const id = int64(891)
-	recordBackendKeepAlive(sc, &packet.KeepAlive{RandomID: id})
+	sc.pendingPings.Set(id, pendingKeepAlive{sentTime: time.Now().Add(-5 * time.Millisecond), state: state.Play})
 	backend.st = state.Config
 
 	if !sendKeepAliveToBackend(sc, player, &packet.KeepAlive{RandomID: id}) {
@@ -129,6 +135,12 @@ func TestSendKeepAliveDropsPlayPingAfterBackendEntersConfig(t *testing.T) {
 	}
 	if len(backend.written) != 0 {
 		t.Fatalf("expected stale PLAY keep-alive not to be forwarded to CONFIG backend, got %d writes", len(backend.written))
+	}
+	if player.ping.Load() <= 0 {
+		t.Fatal("expected stale PLAY keep-alive to update player ping")
+	}
+	if _, ok := sc.pendingPings.Get(id); ok {
+		t.Fatal("expected stale PLAY keep-alive to be removed from pending pings")
 	}
 }
 
