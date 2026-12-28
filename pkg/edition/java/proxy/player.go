@@ -255,7 +255,9 @@ func (p *connectedPlayer) ownsConnection(conn *serverConnection) bool {
 }
 
 // supersededBy reports whether another in-flight or connected server now
-// belongs to the player, so a late result for conn must not disturb it.
+// belongs to the player, so a late result for conn must not disturb it. The
+// server the player is about to leave for conn is not such a server: if conn
+// fails, the player is still on it and has to be told why.
 func (p *connectedPlayer) supersededBy(conn *serverConnection) bool {
 	if conn == nil {
 		return false
@@ -263,7 +265,7 @@ func (p *connectedPlayer) supersededBy(conn *serverConnection) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return (p.connInFlight != nil && p.connInFlight != conn) ||
-		(p.connectedServer_ != nil && p.connectedServer_ != conn)
+		(p.connectedServer_ != nil && p.connectedServer_ != conn && p.connectedServer_ != conn.replaces)
 }
 
 // clearConnectedServerIf clears the current connected server only if it is
@@ -310,6 +312,7 @@ func (p *connectedPlayer) claimInFlightConnection(server *registeredServer, prev
 		return nil, AlreadyConnectedConnectionStatus, false
 	}
 	conn := newServerConnection(server, previousServer, p)
+	conn.replaces = p.connectedServer_
 	p.connInFlight = conn
 	p.connInFlightStart = time.Now()
 	return conn, SuccessConnectionStatus, true
@@ -812,6 +815,11 @@ func (p *connectedPlayer) SetModInfo(info *modinfo.ModInfo) {
 func (p *connectedPlayer) setConnectedServer(conn *serverConnection) {
 	p.mu.Lock()
 	p.connectedServer_ = conn
+	if conn != nil {
+		// The server left behind is out of the picture now. Keeping it would chain
+		// every server of a session together.
+		conn.replaces = nil
+	}
 	p.tryIndex = 0 // reset since we got connected to a server
 	if conn == p.connInFlight {
 		p.connInFlight = nil
