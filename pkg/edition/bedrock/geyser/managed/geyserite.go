@@ -227,12 +227,8 @@ func (r *GeyseriteRunner) findProgram(ctx context.Context) (string, error) {
 func (r *GeyseriteRunner) prepare(program string) (*geyseriteProcess, error) {
 	managed := r.cfg.GetManaged()
 	settings := managed.Geyserite
-	dir, err := filepath.Abs(settings.DataDir)
+	dir, err := r.makeDataDir()
 	if err != nil {
-		return nil, err
-	}
-	// The key that players trust is in there, so it isn't for everybody.
-	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("bedrock.managed.geyserite.dataDir: %w", err)
 	}
 	config, err := r.renderConfig(managed.ConfigOverrides)
@@ -252,6 +248,37 @@ func (r *GeyseriteRunner) prepare(program string) (*geyseriteProcess, error) {
 		args:    append(args, settings.ExtraArgs...),
 		config:  config,
 	}, nil
+}
+
+// makeDataDir returns the directory for the data of Geyserite, which exists then.
+// Nobody chose the default one, so it doesn't stop a Gate that can't write to its
+// own directory, such as in a read-only container. The data is then next to the
+// downloaded programs.
+func (r *GeyseriteRunner) makeDataDir() (string, error) {
+	// The key that players trust is in there, so it isn't for everybody.
+	makeDir := func(name string) (string, error) {
+		dir, err := filepath.Abs(name)
+		if err != nil {
+			return "", err
+		}
+		return dir, os.MkdirAll(dir, 0o700)
+	}
+	chosen := r.cfg.GetManaged().Geyserite.DataDir
+	dir, err := makeDir(chosen)
+	if err == nil || chosen != bconfig.DefaultGeyserite.DataDir {
+		return dir, err
+	}
+	programs, programsErr := programDir()
+	if programsErr != nil {
+		return "", err
+	}
+	other, otherErr := makeDir(filepath.Join(programs, "geyserite-data"))
+	if otherErr != nil {
+		return "", err
+	}
+	r.log.Warn("can't write to the default dataDir, using another one; keep it between starts, or set bedrock.managed.geyserite.dataDir",
+		"dataDir", other, "reason", err)
+	return other, nil
 }
 
 // renderConfig returns the config.yml. It only has what connects Geyserite to

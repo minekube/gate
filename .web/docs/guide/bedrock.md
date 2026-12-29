@@ -283,7 +283,7 @@ bedrock:
 | ------------- | ------------------------------------------------------------------------------- | ------------ |
 | `binaryPath`  | A program that you installed yourself, as a path or a name from `PATH`. Gate then downloads none | `""` |
 | `version`     | The [release](https://github.com/minekube/geyserite/releases) to download, such as `0.2.0`. Empty means the newest one | `""` |
-| `dataDir`     | Directory for its config, NetherNet identity, caches and logs                   | `.geyserite` |
+| `dataDir`     | Directory for its config, NetherNet identity, caches and logs. If the default can not be written, Gate puts it next to the downloaded programs | `.geyserite` |
 | `memoryLimit` | The most memory it may use. Empty means the limit of the container or the machine | `""`         |
 | `extraArgs`   | Additional arguments                                                            | `[]`         |
 

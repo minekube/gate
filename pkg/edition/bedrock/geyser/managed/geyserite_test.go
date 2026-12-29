@@ -304,6 +304,40 @@ func TestGeyseriteNeedsItsProgram(t *testing.T) {
 	require.NoError(t, runner.Start(context.Background()))
 }
 
+func TestGeyseriteDataDirThatCanNotBeWritten(t *testing.T) {
+	folder, cache := t.TempDir(), t.TempDir()
+	t.Chdir(folder)
+	for _, name := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
+		t.Setenv(name, cache)
+	}
+	runner, _, log := newTestGeyserite(t)
+	geyserite := runner.cfg.Managed.Geyserite
+	geyserite.DataDir = bconfig.DefaultGeyserite.DataDir
+
+	dir, err := runner.makeDataDir()
+	require.NoError(t, err)
+	expected, err := filepath.Abs(geyserite.DataDir)
+	require.NoError(t, err)
+	require.Equal(t, expected, dir)
+	require.Empty(t, log.String())
+
+	// A file with its name is in the way on every system, unlike missing rights
+	require.NoError(t, os.Remove(dir))
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	programs, err := programDir()
+	require.NoError(t, err)
+	dir, err = runner.makeDataDir()
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(programs, "geyserite-data"), dir)
+	require.DirExists(t, dir)
+	require.Contains(t, log.String(), "can't write to the default dataDir")
+
+	// Who chose a directory gets that one or an error
+	geyserite.DataDir = filepath.Join(folder, ".geyserite", "chosen")
+	_, err = runner.prepare(os.Args[0])
+	require.ErrorContains(t, err, "bedrock.managed.geyserite.dataDir")
+}
+
 func TestGeyseriteConfig(t *testing.T) {
 	t.Parallel()
 	render := func(t *testing.T, listen string, overrides map[string]any) map[string]any {
