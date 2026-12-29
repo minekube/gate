@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/robinbraemer/event"
@@ -82,7 +83,16 @@ func (r *geyseriteManagedRunner) Start(ctx context.Context) error {
 	if err := checkManagedBedrockPorts(r.cfg.GetManaged().ConfigOverrides); err != nil {
 		return err
 	}
-	return r.GeyseriteRunner.Start(ctx)
+	// The end of ctx ends a start, but not Geyserite once it runs. It has to pass
+	// on the farewell of Stop first, and Stop also ends it.
+	running, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	release := context.AfterFunc(ctx, cancel)
+	if err := r.GeyseriteRunner.Start(running); err != nil {
+		cancel()
+		return err
+	}
+	release()
+	return nil
 }
 
 func newManagedRunner(cfg *config.Config) (managedRunner, error) {
@@ -309,6 +319,10 @@ func (i *Integration) Stop() {
 	}
 }
 
+// farewellBudget is how long the Bedrock players may take together to be told why
+// they leave. The proxy's own writeTimeout can be off, and Stop must always end.
+const farewellBudget = 3 * time.Second
+
 // disconnectPlayers tells the Bedrock players why they leave. Their connections
 // are closed right after, so the proxy's own farewell would come too late.
 func (i *Integration) disconnectPlayers() {
@@ -321,7 +335,13 @@ func (i *Integration) disconnectPlayers() {
 			wg.Go(func() { player.Disconnect(i.proxy.Config().ShutdownReason.T()) })
 		}
 	}
-	wg.Wait()
+	told := make(chan struct{})
+	go func() { wg.Wait(); close(told) }()
+	select {
+	case <-told:
+	case <-time.After(farewellBudget):
+		i.log.Info("some bedrock players could not be told why they leave", "waited", farewellBudget.String())
+	}
 }
 
 func (i *Integration) owns(conn *GeyserConnection) bool {
@@ -400,6 +420,12 @@ func (i *Integration) handleConnection(conn net.Conn) {
 	geyserConn.Context = withBedrockContext(context.WithoutCancel(i.ctx), geyserConn)
 
 	i.mu.Lock()
+	if i.ctx.Err() != nil {
+		// Stop has closed the others already and would never see this one.
+		i.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
 	i.connections[geyserConn] = struct{}{}
 	i.mu.Unlock()
 	defer func() {

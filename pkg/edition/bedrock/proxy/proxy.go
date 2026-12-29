@@ -71,6 +71,8 @@ func (p *Proxy) Event() event.Manager { return p.event }
 
 func (p *Proxy) Start(ctx context.Context) error {
 	p.log = logr.FromContextOrDiscard(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	// Initialize Geyser integration
 	integration, err := geyser.NewIntegration(ctx, p.javaProxy, p.config)
@@ -106,6 +108,11 @@ func (p *Proxy) Start(ctx context.Context) error {
 		if unsubReload != nil {
 			unsubReload()
 		}
+		// A reload that is still on its way ends early now. Without waiting for
+		// it, nobody would stop the integration it has just started.
+		cancel()
+		p.reloadMu.Lock()
+		defer p.reloadMu.Unlock()
 		p.stopIntegration()
 		p.log.Info("bedrock proxy stopped")
 	}()
