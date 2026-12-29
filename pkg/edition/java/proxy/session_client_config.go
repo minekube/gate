@@ -29,8 +29,7 @@ type clientConfigSessionHandler struct {
 	player *connectedPlayer
 	log    logr.Logger
 
-	configSwitchDone future.Future[any]
-	finishedUpdate   atomic.Bool
+	finishedUpdate atomic.Bool
 
 	mu struct {
 		sync.Mutex
@@ -41,6 +40,9 @@ type clientConfigSessionHandler struct {
 		brandForwardedServer     *serverConnection
 		modListForwardedServer   *serverConnection
 		readyServer              *serverConnection
+		// configSwitchDone completes when the client has finished the current
+		// configuration cycle.
+		configSwitchDone *future.Future[any]
 		// knownPacks holds the client's ServerboundKnownPacks reply when it
 		// arrives before the backend config connection can take it. Dropping
 		// that packet stalls the backend's CONFIGURATION stream forever (no
@@ -55,10 +57,12 @@ type clientConfigSessionHandler struct {
 func newClientConfigSessionHandler(
 	player *connectedPlayer,
 ) *clientConfigSessionHandler {
-	return &clientConfigSessionHandler{
+	h := &clientConfigSessionHandler{
 		player: player,
 		log:    player.log.WithName("clientConfigSessionHandler"),
 	}
+	h.mu.configSwitchDone = future.New[any]()
+	return h
 }
 
 // Activated starts a new client configuration cycle; the same handler is
@@ -67,7 +71,19 @@ func (h *clientConfigSessionHandler) Activated() {
 	h.finishedUpdate.Store(false)
 	h.mu.Lock()
 	h.mu.readyServer = nil
+	// With the completed one of the last cycle the next server would be told that
+	// the client has finished before it has. Answers of the client that are still
+	// on their way, such as to a keep alive, would then reach that server too late.
+	h.mu.configSwitchDone = future.New[any]()
 	h.mu.Unlock()
+}
+
+// switchDone returns the future that completes when the client has finished the
+// current configuration cycle.
+func (h *clientConfigSessionHandler) switchDone() *future.Future[any] {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.mu.configSwitchDone
 }
 
 // Disconnected is called when the player disconnects.
@@ -104,8 +120,10 @@ func (h *clientConfigSessionHandler) HandlePacket(pc *proto.PacketContext) {
 			h.log.V(1).Info("ignoring duplicate config finished update")
 			return
 		}
+		// The play handler may start the next cycle
+		done := h.switchDone()
 		h.player.SetActiveSessionHandler(state.Play, newClientPlaySessionHandler(h.player))
-		h.configSwitchDone.Complete(nil)
+		done.Complete(nil)
 	case *plugin.Message:
 		h.handlePluginMessage(p)
 	case *packet.PingIdentify:
@@ -164,12 +182,14 @@ func (h *clientConfigSessionHandler) handleBackendFinishUpdate(serverConn *serve
 	}
 	h.writeModListPacketTo(serverConn)
 
+	// Taken before the client is asked, as its answer may start the next cycle
+	done := h.switchDone()
 	if err := h.player.WritePacket(p); err != nil {
 		return nil
 	}
 	h.player.SetOutboundState(state.Play)
 
-	return &h.configSwitchDone
+	return done
 }
 
 func handleResourcePackResponse(p *packet.ResourcePackResponse, handler resourcepack.Handler, log logr.Logger) bool {

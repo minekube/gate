@@ -97,7 +97,7 @@ func TestBackendCanAnswerTheEndOfTheConfigurationAtOnce(t *testing.T) {
 			}
 			handler.HandlePacket(&proto.PacketContext{Packet: &config.FinishedUpdate{}})
 			require.False(t, answered, "the client has not finished yet")
-			configHandler.configSwitchDone.Complete(nil)
+			configHandler.switchDone().Complete(nil)
 			require.True(t, answered, "the backend was not told that the configuration has ended")
 		})
 	}
