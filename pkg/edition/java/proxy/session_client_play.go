@@ -51,6 +51,10 @@ type clientPlaySessionHandler struct {
 	chatTimeKeeper         chatTimeKeeper
 	outstandingTabComplete *packet.TabCompleteRequest
 
+	// configStarted says that the client was sent back to its configuration, and
+	// configSwitchFuture completes when it is there. A client that comes back to
+	// play gets a new handler.
+	configStarted      atomic.Bool
 	configSwitchFuture future.Future[any]
 
 	mu struct {
@@ -1018,7 +1022,7 @@ func (c *clientPlaySessionHandler) handleFinishedUpdate(p *config.FinishedUpdate
 			go func() {
 				if err := smc.WritePacket(p); err != nil {
 					c.log.Error(err, "error writing finished update packet to backend")
-					serverConn.disconnect()
+					serverConn.failOver(c.log)
 					return
 				}
 				if !smc.SwitchSessionHandler(state.Config) {

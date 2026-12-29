@@ -2,9 +2,13 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +21,7 @@ import (
 	"go.minekube.com/gate/pkg/edition/java/proto/packet/config"
 	"go.minekube.com/gate/pkg/edition/java/proto/packet/tablist/playerinfo"
 	"go.minekube.com/gate/pkg/edition/java/proto/state"
+	"go.minekube.com/gate/pkg/edition/java/proto/state/states"
 	"go.minekube.com/gate/pkg/edition/java/proto/util"
 	"go.minekube.com/gate/pkg/internal/tablist"
 	"go.minekube.com/gate/pkg/util/uuid"
@@ -24,11 +29,29 @@ import (
 
 const reconfigPlayerName = "Reconfig"
 
-// startReconfigClient plays a client that needs answerDelay to finish a
-// configuration. It returns what the client is told: "finish", "disconnect",
-// "closed" and "join <entity id>".
-func startReconfigClient(t *testing.T, conn net.Conn, answerDelay time.Duration) <-chan string {
-	t.Helper()
+// reconfigClient plays a client. Like vanilla it is in play as soon as it is told
+// that its configuration has ended, and it goes on reading until it has answered.
+type reconfigClient struct {
+	conn        net.Conn
+	startDelay  time.Duration // before it answers to the start of a configuration
+	finishDelay time.Duration // before it answers to the end of a configuration
+	finishWait  chan struct{} // what the answer to every end but the first waits for
+
+	mu     sync.Mutex  // guards writes
+	events chan string // what the client is told, see run
+}
+
+func (c *reconfigClient) write(id int, body ...byte) {
+	var b bytes.Buffer
+	util.PanicWriter(&b).VarInt(id)
+	b.Write(body)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = ctWriteFrame(c.conn, b.Bytes())
+}
+
+// run reports "start", "finish", "join <entity id>", "disconnect" and "closed".
+func (c *reconfigClient) run(t *testing.T) {
 	protocol := swProtocol.Protocol
 	var (
 		idConfigFinish     = swID(t, protocol, state.Config, &config.FinishedUpdate{})
@@ -39,43 +62,45 @@ func startReconfigClient(t *testing.T, conn net.Conn, answerDelay time.Duration)
 		idFinished         = swServerBoundID(t, protocol, state.Config, &config.FinishedUpdate{})
 		idStarted          = swServerBoundID(t, protocol, state.Play, &config.FinishedUpdate{})
 	)
-	events := make(chan string, 1000)
-	answer := func(id int) {
-		var b bytes.Buffer
-		util.PanicWriter(&b).VarInt(id)
-		_ = ctWriteFrame(conn, b.Bytes())
-	}
+	c.events = make(chan string, 1000)
 	go func() {
-		defer close(events)
-		current := state.Config
+		defer close(c.events)
+		current, ends := state.Config, 0
 		for {
-			id, body, err := ctReadPacket(conn)
+			id, body, err := ctReadPacket(c.conn)
 			if err != nil {
-				events <- "closed"
+				c.events <- "closed"
 				return
 			}
 			switch {
 			case current == state.Config && id == idConfigFinish:
-				events <- "finish"
-				time.Sleep(answerDelay)
-				answer(idFinished)
+				c.events <- "finish"
 				current = state.Play
+				ends++
+				go func(first bool) {
+					time.Sleep(c.finishDelay)
+					if !first && c.finishWait != nil {
+						<-c.finishWait
+					}
+					c.write(idFinished)
+				}(ends == 1)
 			case current == state.Play && id == idPlayStart:
-				answer(idStarted)
+				c.events <- "start"
+				time.Sleep(c.startDelay)
+				c.write(idStarted)
 				current = state.Config
 			case current == state.Play && id == idPlayJoin:
 				entity, _ := util.ReadInt(bytes.NewReader(body))
-				events <- fmt.Sprintf("join %d", entity)
+				c.events <- fmt.Sprintf("join %d", entity)
 			case current == state.Config && id == idConfigDisconnect, current == state.Play && id == idPlayDisconnect:
-				events <- "disconnect"
+				c.events <- "disconnect"
 			}
 		}
 	}()
-	return events
 }
 
-// awaitEvent returns the first event of the client that is one of want.
-func awaitEvent(t *testing.T, events <-chan string, logs *logCapture, want ...string) string {
+// awaitEvent returns what the client saw up to the first event that is one of want.
+func awaitEvent(t *testing.T, events <-chan string, logs *logCapture, want ...string) []string {
 	t.Helper()
 	var seen []string
 	deadline := time.After(8 * time.Second)
@@ -84,10 +109,8 @@ func awaitEvent(t *testing.T, events <-chan string, logs *logCapture, want ...st
 		case e, ok := <-events:
 			require.True(t, ok, "the client is gone, it saw %v\n%v", seen, logs.snapshot())
 			seen = append(seen, e)
-			for _, w := range want {
-				if e == w {
-					return e
-				}
+			if slices.Contains(want, e) {
+				return seen
 			}
 		case <-deadline:
 			t.Fatalf("the client was left alone, it waits for %v and saw %v\n%v", want, seen, logs.snapshot())
@@ -95,81 +118,108 @@ func awaitEvent(t *testing.T, events <-chan string, logs *logCapture, want ...st
 	}
 }
 
-func startReconfigPlayer(t *testing.T, servers map[string]string, id uuid.UUID, answerDelay time.Duration) (*Proxy, *connectedPlayer, *logCapture, <-chan string) {
+func startReconfigPlayer(t *testing.T, servers map[string]string, id uuid.UUID, client *reconfigClient) (*Proxy, *connectedPlayer, *logCapture) {
 	t.Helper()
 	p, logs, conn := ackStartProxy(t, servers, []string{"current"}, 5*time.Second, id, reconfigPlayerName)
+	return p, joinReconfigPlayer(t, p, logs, conn, id, client), logs
+}
+
+func joinReconfigPlayer(t *testing.T, p *Proxy, logs *logCapture, conn net.Conn, id uuid.UUID, client *reconfigClient) *connectedPlayer {
+	t.Helper()
 	swClientLogin(t, conn, swProtocol.Protocol, id, reconfigPlayerName)
-	events := startReconfigClient(t, conn, answerDelay)
-	awaitEvent(t, events, logs, "join 1")
+	client.conn = conn
+	client.run(t)
+	awaitEvent(t, client.events, logs, "join 1")
 	player := p.Player(id).(*connectedPlayer)
 	require.Eventually(t, func() bool {
 		return player.connectedServer() != nil && player.connectionInFlight() == nil
 	}, 3*time.Second, time.Millisecond)
-	return p, player, logs, events
+	return player
+}
+
+// currentServer is a server that lets the player join and then runs script.
+func currentServer(t *testing.T, id uuid.UUID, script func(net.Conn) error) string {
+	t.Helper()
+	idFinished := swServerBoundID(t, swProtocol.Protocol, state.Config, &config.FinishedUpdate{})
+	return ackBackend(t, func(c net.Conn) error {
+		if err := ackBackendLogin(c, id, reconfigPlayerName); err != nil {
+			return err
+		}
+		if err := ackBackendJoin(c, idFinished, 1); err != nil {
+			return err
+		}
+		return script(c)
+	}).addr
+}
+
+// nextServer is a server the player can go on to. It takes the given times
+// before the login and before the end of the configuration.
+func nextServer(t *testing.T, id uuid.UUID, login, configuration time.Duration) string {
+	t.Helper()
+	idFinished := swServerBoundID(t, swProtocol.Protocol, state.Config, &config.FinishedUpdate{})
+	return ackBackend(t, func(c net.Conn) error {
+		time.Sleep(login)
+		if err := ackBackendLogin(c, id, reconfigPlayerName); err != nil {
+			return err
+		}
+		time.Sleep(configuration)
+		if err := ackBackendJoin(c, idFinished, 2); err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, c)
+		return nil
+	}).addr
+}
+
+// reconfigure sends the player back to the configuration, and ends it if finish.
+func reconfigure(t *testing.T, c net.Conn, finish bool) error {
+	protocol := swProtocol.Protocol
+	if err := swWriteCB(c, protocol, state.Play, &config.StartUpdate{}); err != nil {
+		return err
+	}
+	if _, err := swReadBackend(c, 5*time.Second, "start acknowledged", nil,
+		swServerBoundID(t, protocol, state.Play, &config.FinishedUpdate{})); err != nil || !finish {
+		return err
+	}
+	return swWriteCB(c, protocol, state.Config, &config.FinishedUpdate{})
 }
 
 // A proxy behind Gate can send the player back to the configuration on the
 // connection they are already on. When that connection is lost in the middle,
-// the player must be moved on, whether the client has finished or not.
+// the player must be moved on, whether the client has finished or not, and
+// whether the next server is quicker than the client's answer or not.
 func TestLostServerDuringReconfigurationMovesPlayerOn(t *testing.T) {
+	const answer = 150 * time.Millisecond
+	joined := []string{"start", "finish", "start", "finish", "join 2"}
 	for _, tt := range []struct {
-		name     string
-		fallback bool
-		finish   bool
-		want     string
+		name                 string
+		finish, next         bool
+		login, configuration time.Duration
+		want                 []string
 	}{
-		{"after the end, with a fallback", true, true, "join 2"},
-		{"after the end, without a fallback", false, true, "disconnect"},
-		{"before the end, with a fallback", true, false, "join 2"},
-		{"before the end, without a fallback", false, false, "disconnect"},
+		{"after the end", true, true, 0, 0, joined},
+		{"after the end, slow login", true, true, 2 * answer, 0, joined},
+		{"after the end, slow configuration", true, true, 0, 2 * answer, joined},
+		{"after the end, no other server", true, false, 0, 0, []string{"start", "finish", "disconnect"}},
+		{"before the end", false, true, 0, 0, []string{"start", "finish", "join 2"}},
+		{"before the end, no other server", false, false, 0, 0, []string{"start", "disconnect"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			var (
-				protocol   = swProtocol.Protocol
-				idFinished = swServerBoundID(t, protocol, state.Config, &config.FinishedUpdate{})
-				idStarted  = swServerBoundID(t, protocol, state.Play, &config.FinishedUpdate{})
-				id         = uuid.New()
-				begin      = make(chan struct{})
-			)
-			servers := map[string]string{"current": ackBackend(t, func(c net.Conn) error {
-				if err := ackBackendLogin(c, id, reconfigPlayerName); err != nil {
-					return err
-				}
-				if err := ackBackendJoin(c, idFinished, 1); err != nil {
-					return err
-				}
+			id, begin := uuid.New(), make(chan struct{})
+			servers := map[string]string{"current": currentServer(t, id, func(c net.Conn) error {
 				<-begin
-				if err := swWriteCB(c, protocol, state.Play, &config.StartUpdate{}); err != nil {
-					return err
-				}
-				if _, err := swReadBackend(c, 5*time.Second, "start acknowledged", nil, idStarted); err != nil {
-					return err
-				}
-				if tt.finish {
-					if err := swWriteCB(c, protocol, state.Config, &config.FinishedUpdate{}); err != nil {
-						return err
-					}
-					time.Sleep(30 * time.Millisecond)
-				}
-				return nil // closes the connection, before the client has answered
-			}).addr}
-			if tt.fallback {
-				servers["hub"] = ackBackend(t, func(c net.Conn) error {
-					time.Sleep(300 * time.Millisecond) // the client has answered by now
-					if err := ackBackendLogin(c, id, reconfigPlayerName); err != nil {
-						return err
-					}
-					if err := ackBackendJoin(c, idFinished, 2); err != nil {
-						return err
-					}
-					_, _ = io.Copy(io.Discard, c)
-					return nil
-				}).addr
+				err := reconfigure(t, c, tt.finish)
+				time.Sleep(answer / 5)
+				return err // closes the connection, before the client has answered
+			})}
+			if tt.next {
+				servers["hub"] = nextServer(t, id, tt.login, tt.configuration)
 			}
-			p, _, logs, events := startReconfigPlayer(t, servers, id, 150*time.Millisecond)
+			client := &reconfigClient{finishDelay: answer}
+			p, _, logs := startReconfigPlayer(t, servers, id, client)
 			close(begin)
-			require.Equal(t, tt.want, awaitEvent(t, events, logs, tt.want, "closed"))
+			require.Equal(t, tt.want, awaitEvent(t, client.events, logs, "join 2", "disconnect", "closed"))
 			require.Eventually(t, func() bool {
 				return p.Server("current").Players().Len() == 0
 			}, 3*time.Second, time.Millisecond, "the lost server still lists the player")
@@ -177,24 +227,136 @@ func TestLostServerDuringReconfigurationMovesPlayerOn(t *testing.T) {
 	}
 }
 
+// The server can also be lost before the client has answered to the start of the
+// reconfiguration. The client must not be asked to start another one.
+func TestLostServerBeforeReconfigurationMovesPlayerOn(t *testing.T) {
+	t.Parallel()
+	id, begin := uuid.New(), make(chan struct{})
+	servers := map[string]string{
+		"hub": nextServer(t, id, 0, 0),
+		"current": currentServer(t, id, func(c net.Conn) error {
+			<-begin
+			err := swWriteCB(c, swProtocol.Protocol, state.Play, &config.StartUpdate{})
+			time.Sleep(10 * time.Millisecond)
+			_ = c.(*net.TCPConn).SetLinger(0)
+			return err
+		}),
+	}
+	client := &reconfigClient{startDelay: 150 * time.Millisecond}
+	_, _, logs := startReconfigPlayer(t, servers, id, client)
+	close(begin)
+	// Gate does not read from the server now, so it is a write that finds the
+	// connection closed
+	for range 5 {
+		time.Sleep(20 * time.Millisecond)
+		client.write(0x7f, 1)
+	}
+	require.Equal(t, []string{"start", "finish", "join 2"}, awaitEvent(t, client.events, logs, "join 2", "disconnect", "closed"))
+}
+
+// A server that kicks the player during a reconfiguration closes the connection
+// as well, and the client may still write to it. That is one kick, not two.
+func TestKickDuringReconfigurationIsHandledOnce(t *testing.T) {
+	for _, finish := range []bool{false, true} {
+		t.Run(fmt.Sprintf("finish=%v", finish), func(t *testing.T) {
+			t.Parallel()
+			protocol, id, begin := swProtocol.Protocol, uuid.New(), make(chan struct{})
+			servers := map[string]string{
+				"lobby": nextServer(t, id, 0, 0),
+				"current": currentServer(t, id, func(c net.Conn) error {
+					<-begin
+					if err := reconfigure(t, c, finish); err != nil {
+						return err
+					}
+					registry, kickState := state.Config, states.ConfigState
+					if finish {
+						registry, kickState = state.Play, states.PlayState
+					}
+					err := swWriteCB(c, protocol, registry,
+						packet.NewDisconnect(&component.Text{Content: "maintenance"}, protocol, kickState))
+					time.Sleep(10 * time.Millisecond)
+					_ = c.(*net.TCPConn).SetLinger(0)
+					return err
+				}),
+			}
+			client := &reconfigClient{finishDelay: 50 * time.Millisecond}
+			p, _, logs := startReconfigPlayer(t, servers, id, client)
+			var kicks atomic.Int64
+			event.Subscribe(p.Event(), 1, func(e *KickedFromServerEvent) {
+				kicks.Add(1)
+				time.Sleep(100 * time.Millisecond) // the client writes meanwhile
+				e.SetResult(&RedirectPlayerKickResult{Server: p.Server("lobby")})
+			})
+			close(begin)
+			if !finish {
+				go func() {
+					for range 5 {
+						time.Sleep(15 * time.Millisecond)
+						client.write(0x7f, 1)
+					}
+				}()
+			}
+			seen := awaitEvent(t, client.events, logs, "join 2", "disconnect", "closed")
+			require.Equal(t, "join 2", seen[len(seen)-1])
+			require.EqualValues(t, 1, kicks.Load())
+		})
+	}
+}
+
+// slowCloseInfo dials connections whose close takes a moment.
+type slowCloseInfo struct {
+	ServerInfo
+	closing chan struct{}
+}
+
+func (i *slowCloseInfo) Dial(ctx context.Context, _ Player) (net.Conn, error) {
+	c, err := new(net.Dialer).DialContext(ctx, "tcp", i.Addr().String())
+	return &slowCloseConn{Conn: c, closing: i.closing}, err
+}
+
+type slowCloseConn struct {
+	net.Conn
+	closing chan struct{}
+	once    sync.Once
+}
+
+func (c *slowCloseConn) Close() error {
+	c.once.Do(func() { close(c.closing) })
+	time.Sleep(5 * time.Millisecond)
+	return c.Conn.Close()
+}
+
+// The client answers while the connection of the server is being closed, so the
+// failed answer to that server and the close notice the loss at the same time.
+func TestAnswerDuringCloseDoesNotLeavePlayerAlone(t *testing.T) {
+	t.Parallel()
+	id, begin, closing := uuid.New(), make(chan struct{}), make(chan struct{})
+	addr := currentServer(t, id, func(c net.Conn) error {
+		<-begin
+		err := reconfigure(t, c, true)
+		time.Sleep(20 * time.Millisecond)
+		return err
+	})
+	p, logs, conn := ackStartProxy(t, map[string]string{"other": addr}, []string{"current"}, 5*time.Second, id, reconfigPlayerName)
+	_, err := p.Register(&slowCloseInfo{ServerInfo: NewServerInfo("current", p.Server("other").ServerInfo().Addr()), closing: closing})
+	require.NoError(t, err)
+	client := &reconfigClient{finishWait: closing}
+	joinReconfigPlayer(t, p, logs, conn, id, client)
+	close(begin)
+	awaitEvent(t, client.events, logs, "disconnect", "closed")
+}
+
 // The client's reader can be what finds the connection of the server closed, by
 // writing to it. The next server waits for answers that only this reader can
 // read, so it must not be held up by the way to that server.
 func TestLostServerDoesNotHoldUpTheReader(t *testing.T) {
 	t.Parallel()
-	idFinished := swServerBoundID(t, swProtocol.Protocol, state.Config, &config.FinishedUpdate{})
 	id := uuid.New()
-	current := ackBackend(t, func(c net.Conn) error {
-		if err := ackBackendLogin(c, id, reconfigPlayerName); err != nil {
-			return err
-		}
-		if err := ackBackendJoin(c, idFinished, 1); err != nil {
-			return err
-		}
+	current := currentServer(t, id, func(c net.Conn) error {
 		_, _ = io.Copy(io.Discard, c)
 		return nil
 	})
-	p, player, _, _ := startReconfigPlayer(t, map[string]string{"current": current.addr}, id, 0)
+	p, player, _ := startReconfigPlayer(t, map[string]string{"current": current}, id, &reconfigClient{})
 	kicked, release := make(chan struct{}), make(chan struct{})
 	event.Subscribe(p.Event(), 1, func(*KickedFromServerEvent) {
 		close(kicked)
@@ -232,27 +394,14 @@ func TestReconfigurationKeepsTabListOfNextServer(t *testing.T) {
 	var (
 		protocol   = swProtocol.Protocol
 		idFinished = swServerBoundID(t, protocol, state.Config, &config.FinishedUpdate{})
-		idStarted  = swServerBoundID(t, protocol, state.Play, &config.FinishedUpdate{})
 		id         = uuid.New()
 		next       = make(chan uuid.UUID)
 	)
-	current := ackBackend(t, func(c net.Conn) error {
-		if err := ackBackendLogin(c, id, reconfigPlayerName); err != nil {
-			return err
-		}
-		if err := ackBackendJoin(c, idFinished, 1); err != nil {
-			return err
-		}
+	current := currentServer(t, id, func(c net.Conn) error {
 		entity := 1
 		for other := range next {
 			entity++
-			if err := swWriteCB(c, protocol, state.Play, &config.StartUpdate{}); err != nil {
-				return err
-			}
-			if _, err := swReadBackend(c, 5*time.Second, "start acknowledged", nil, idStarted); err != nil {
-				return err
-			}
-			if err := swWriteCB(c, protocol, state.Config, &config.FinishedUpdate{}); err != nil {
+			if err := reconfigure(t, c, true); err != nil {
 				return err
 			}
 			if _, err := swReadBackend(c, 5*time.Second, "finished", nil, idFinished); err != nil {
@@ -271,12 +420,13 @@ func TestReconfigurationKeepsTabListOfNextServer(t *testing.T) {
 		return nil
 	})
 	defer close(next)
-	_, player, logs, events := startReconfigPlayer(t, map[string]string{"current": current.addr}, id, 0)
+	client := &reconfigClient{}
+	_, player, logs := startReconfigPlayer(t, map[string]string{"current": current}, id, client)
 	player.tabList = &slowTabList{player.tabList}
 	for i := range switches {
 		other := uuid.New()
 		next <- other
-		awaitEvent(t, events, logs, fmt.Sprintf("join %d", i+2))
+		awaitEvent(t, client.events, logs, fmt.Sprintf("join %d", i+2))
 		time.Sleep(5 * time.Millisecond) // a late cleanup would come now
 		require.Contains(t, player.tabList.Entries(), other, "switch %d", i+1)
 	}

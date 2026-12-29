@@ -865,7 +865,12 @@ func (p *connectedPlayer) config() *config.Config {
 }
 
 // switchToConfigState switches the connection of the client into config state.
+// It does nothing if the client has already been asked to: the server the player
+// was on can be lost before the client has answered.
 func (p *connectedPlayer) switchToConfigState() {
+	if h, ok := p.ActiveSessionHandler().(*clientPlaySessionHandler); ok && !h.configStarted.CompareAndSwap(false, true) {
+		return
+	}
 	if p.bundleHandler.InBundleSession() {
 		p.bundleHandler.ToggleBundleSession()
 		if err := p.BufferPacket(new(packet.BundleDelimiter)); err != nil {

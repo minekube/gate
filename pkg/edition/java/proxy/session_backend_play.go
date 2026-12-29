@@ -153,9 +153,16 @@ func (b *backendPlaySessionHandler) Disconnected() {
 	b.serverConn.failOver(b.log)
 }
 
-// failOver moves the player on after the server they are on closed the
-// connection without a reason: to another server if there is one, or out of
-// the proxy.
+// claimPlayer reports whether the caller is the one to take care of the player
+// after their current server kicked them or was lost. The kick, the end of the
+// connection and a failed write can all notice it, at the same time and on
+// different goroutines, but the player must be moved on only once.
+func (s *serverConnection) claimPlayer() bool {
+	return s.playerMovedOn.CompareAndSwap(false, true)
+}
+
+// failOver moves the player on after the connection to the server they are on
+// was lost: to another server if there is one, or out of the proxy.
 func (s *serverConnection) failOver(log logr.Logger) {
 	if s.gracefulDisconnect.Load() {
 		return
@@ -164,6 +171,9 @@ func (s *serverConnection) failOver(log logr.Logger) {
 		// Stale backend teardown: never fail over or disconnect the player
 		// because of a connection they have already left.
 		s.disconnect()
+		return
+	}
+	if !s.claimPlayer() {
 		return
 	}
 	// If Gate itself ended this connection on a configured budget, say so
@@ -176,6 +186,7 @@ func (s *serverConnection) failOver(log logr.Logger) {
 			"closeKind", string(kind), "budget", budget,
 			"backend", s.server.ServerInfo().Name())
 	}
+	s.disconnect()
 	if !s.player.proxy.Config().FailoverOnUnexpectedServerDisconnect {
 		s.player.Disconnect(reason)
 		return
@@ -204,7 +215,9 @@ func (b *backendPlaySessionHandler) handleKeepAlive(p *packet.KeepAlive, pc *pro
 
 func (b *backendPlaySessionHandler) handleDisconnect(p *packet.Disconnect) {
 	b.serverConn.disconnect()
-	b.serverConn.player.handleDisconnectFrom(b.serverConn, b.serverConn.server, p, true)
+	if b.serverConn.claimPlayer() {
+		b.serverConn.player.handleDisconnectFrom(b.serverConn, b.serverConn.server, p, true)
+	}
 }
 
 func (b *backendPlaySessionHandler) handleStartUpdate(_ *config.StartUpdate) {

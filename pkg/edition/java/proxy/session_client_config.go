@@ -43,6 +43,9 @@ type clientConfigSessionHandler struct {
 		// configSwitchDone completes when the client has finished the current
 		// configuration cycle.
 		configSwitchDone *future.Future[any]
+		// finishSent says that the client was told about the end of the current
+		// configuration cycle. It is in play from then on, and still has to say so.
+		finishSent bool
 		// knownPacks holds the client's ServerboundKnownPacks reply when it
 		// arrives before the backend config connection can take it. Dropping
 		// that packet stalls the backend's CONFIGURATION stream forever (no
@@ -75,7 +78,21 @@ func (h *clientConfigSessionHandler) Activated() {
 	// the client has finished before it has. Answers of the client that are still
 	// on their way, such as to a keep alive, would then reach that server too late.
 	h.mu.configSwitchDone = future.New[any]()
+	h.mu.finishSent = false
 	h.mu.Unlock()
+}
+
+// afterClientFinished runs f once the client has answered to the end of the
+// configuration, or at once if it was not told about an end yet.
+func (h *clientConfigSessionHandler) afterClientFinished(f func()) {
+	h.mu.Lock()
+	done, wait := h.mu.configSwitchDone, h.mu.finishSent
+	h.mu.Unlock()
+	if !wait {
+		f()
+		return
+	}
+	done.ThenAccept(func(any) { f() })
 }
 
 // switchDone returns the future that completes when the client has finished the
@@ -183,7 +200,10 @@ func (h *clientConfigSessionHandler) handleBackendFinishUpdate(serverConn *serve
 	h.writeModListPacketTo(serverConn)
 
 	// Taken before the client is asked, as its answer may start the next cycle
-	done := h.switchDone()
+	h.mu.Lock()
+	done := h.mu.configSwitchDone
+	h.mu.finishSent = true
+	h.mu.Unlock()
 	if err := h.player.WritePacket(p); err != nil {
 		return nil
 	}

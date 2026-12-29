@@ -96,12 +96,15 @@ func (b *backendConfigSessionHandler) HandlePacket(pc *proto.PacketContext) {
 				b.serverConn.player.Protocol(), b.serverConn.server, true,
 			)
 			b.requestCtx.result(result, nil)
+			b.serverConn.disconnect()
 		} else {
 			// If the player receives a DisconnectPacket without a connection to a server in progress,
 			// it means that the backend server has kicked the player during reconfiguration
-			b.serverConn.player.handleDisconnectFrom(b.serverConn, b.serverConn.server, p, true)
+			b.serverConn.disconnect()
+			if b.serverConn.claimPlayer() {
+				b.serverConn.player.handleDisconnectFrom(b.serverConn, b.serverConn.server, p, true)
+			}
 		}
-		b.serverConn.disconnect()
 	case *packet.Transfer:
 		b.handleTransfer(p)
 	case *cookie.CookieStore:
@@ -201,12 +204,16 @@ func (b *backendConfigSessionHandler) handleFinishedUpdate(p *config.FinishedUpd
 		if !ok {
 			return
 		}
+		reconfigured := b.serverConn == player.connectedServer()
 		failed := func(err error) {
 			b.log.Error(err, "error writing finished update packet")
+			if reconfigured {
+				b.serverConn.failOver(b.log)
+				return
+			}
 			b.serverConn.disconnect()
 			b.requestCtx.result(nil, fmt.Errorf("error writing finished update packet: %w", err))
 		}
-		reconfigured := b.serverConn == player.connectedServer()
 		if reconfigured {
 			// The client cleared the tab list. This has to be done before the backend
 			// is answered, as it sends the entries of the next server right away.
