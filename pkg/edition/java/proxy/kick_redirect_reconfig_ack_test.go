@@ -73,13 +73,19 @@ func TestKickRedirectForwardsClientReconfigAck(t *testing.T) {
 			return
 		}
 		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-		ctReadPacket(conn)
-		ctReadPacket(conn)
-		swWriteCB(conn, protocol, state.Login, &packet.ServerLoginSuccess{UUID: playerUUID, Username: playerName})
-		swReadBackend(conn, 5*time.Second, "LoginAck", nil, 0x03)
-		swWriteCB(conn, protocol, state.Config, &configpkt.FinishedUpdate{})
-		swReadBackend(conn, 5*time.Second, "client cfg FinishedUpdate", nil, idCfgSBFinish)
-		swWriteCB(conn, protocol, state.Play, swJoinGame(1001))
+		_, _, _ = ctReadPacket(conn)
+		_, _, _ = ctReadPacket(conn)
+		_ = swWriteCB(conn, protocol, state.Login, &packet.ServerLoginSuccess{UUID: playerUUID, Username: playerName})
+		if _, err := swReadBackend(conn, 5*time.Second, "LoginAck", nil, 0x03); err != nil {
+			backendErr <- err
+			return
+		}
+		_ = swWriteCB(conn, protocol, state.Config, &configpkt.FinishedUpdate{})
+		if _, err := swReadBackend(conn, 5*time.Second, "client cfg FinishedUpdate", nil, idCfgSBFinish); err != nil {
+			backendErr <- err
+			return
+		}
+		_ = swWriteCB(conn, protocol, state.Play, swJoinGame(1001))
 		select {
 		case <-kickNow:
 		case <-time.After(10 * time.Second):
@@ -100,10 +106,13 @@ func TestKickRedirectForwardsClientReconfigAck(t *testing.T) {
 		}
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-		ctReadPacket(conn)
-		ctReadPacket(conn)
-		swWriteCB(conn, protocol, state.Login, &packet.ServerLoginSuccess{UUID: playerUUID, Username: playerName})
-		swReadBackend(conn, 5*time.Second, "hub LoginAck", nil, 0x03)
+		_, _, _ = ctReadPacket(conn)
+		_, _, _ = ctReadPacket(conn)
+		_ = swWriteCB(conn, protocol, state.Login, &packet.ServerLoginSuccess{UUID: playerUUID, Username: playerName})
+		if _, err := swReadBackend(conn, 5*time.Second, "hub LoginAck", nil, 0x03); err != nil {
+			backendErr <- err
+			return
+		}
 
 		// Wait for the client's reconfiguration acknowledgement, skipping the
 		// brand/settings traffic Gate replays in between.
@@ -128,9 +137,12 @@ func TestKickRedirectForwardsClientReconfigAck(t *testing.T) {
 			return
 		}
 		// Ack arrived: finish configuration and join the player.
-		swWriteCB(conn, protocol, state.Config, &configpkt.FinishedUpdate{})
-		swReadBackend(conn, 5*time.Second, "client cfg FinishedUpdate after redirect", nil, idCfgSBFinish)
-		swWriteCB(conn, protocol, state.Play, swJoinGame(1002))
+		_ = swWriteCB(conn, protocol, state.Config, &configpkt.FinishedUpdate{})
+		if _, err := swReadBackend(conn, 5*time.Second, "client cfg FinishedUpdate after redirect", nil, idCfgSBFinish); err != nil {
+			backendErr <- err
+			return
+		}
+		_ = swWriteCB(conn, protocol, state.Play, swJoinGame(1002))
 		<-stop
 		backendErr <- nil
 	}()
@@ -144,7 +156,7 @@ func TestKickRedirectForwardsClientReconfigAck(t *testing.T) {
 	if _, err := c.readUntil(idCfgCBFinish, "initial cfg FinishedUpdate", 8*time.Second); err != nil {
 		t.Fatalf("initial join: %v\nPROXY LOG:\n%s", err, strings.Join(logs.snapshot(), "\n"))
 	}
-	c.writeID(idCfgSBFinish)
+	_ = c.writeID(idCfgSBFinish)
 	c.state = state.Play
 	join1, err := c.readUntil(idPlayCBJoin, "JoinGame #1", 8*time.Second)
 	if err != nil {
@@ -173,7 +185,7 @@ func TestKickRedirectForwardsClientReconfigAck(t *testing.T) {
 	if _, err := c.readUntil(idCfgCBFinish, "hub cfg FinishedUpdate", 4*time.Second); err != nil {
 		t.Fatalf("redirect target never finished configuration: %v\nPROXY LOG:\n%s", err, strings.Join(logs.snapshot(), "\n"))
 	}
-	c.writeID(idCfgSBFinish)
+	_ = c.writeID(idCfgSBFinish)
 	c.state = state.Play
 	join2, err := c.readUntil(idPlayCBJoin, "JoinGame #2", 4*time.Second)
 	if err != nil {
