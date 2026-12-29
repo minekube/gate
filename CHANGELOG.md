@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.87.0](https://github.com/minekube/gate/compare/v0.86.1...v0.87.0) (2026-12-29)
+
+
+### Features
+
+* **bedrock:** choose the engine automatically, Geyserite unless GeyserLite is ahead ([#1471](https://github.com/minekube/gate/issues/1471)) ([c3ab78f](https://github.com/minekube/gate/commit/c3ab78f296b85f9c177f1d6f1b6dcc355cb20a51))
+
 ## [0.86.1](https://github.com/minekube/gate/compare/v0.86.0...v0.86.1) (2026-12-29)
 
 
