@@ -509,7 +509,7 @@ bedrock:
 	}
 }
 
-func TestBedrockConfig_TopLevelBoolEnablesManagedGeyserlite(t *testing.T) {
+func TestBedrockConfig_TopLevelBoolEnablesManagedAuto(t *testing.T) {
 	yamlConfig := `
 bedrock: true
 `
@@ -538,8 +538,8 @@ bedrock: true
 	if !managedConfig.Enabled {
 		t.Fatal("Expected resolved managed config to be enabled")
 	}
-	if managedConfig.Engine != bconfig.ManagedEngineGeyserlite {
-		t.Fatalf("Expected bedrock: true to default to geyserlite engine, got %q", managedConfig.Engine)
+	if managedConfig.Engine != bconfig.ManagedEngineAuto {
+		t.Fatalf("Expected bedrock: true to default to the engine auto, got %q", managedConfig.Engine)
 	}
 }
 
