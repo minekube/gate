@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.86.1](https://github.com/minekube/gate/compare/v0.86.0...v0.86.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **java:** be ready for the JoinGame before the server is asked for it ([#1469](https://github.com/minekube/gate/issues/1469)) ([28b3da6](https://github.com/minekube/gate/commit/28b3da6b89e05c13e121d5ba8e689aef4fcc0f3e))
+
 ## [0.86.0](https://github.com/minekube/gate/compare/v0.85.2...v0.86.0) (2026-12-29)
 
 
