@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	"go.minekube.com/common/minecraft/component"
+	"go.minekube.com/gate/pkg/edition/java/proto/codec"
 	"go.minekube.com/gate/pkg/edition/java/proto/packet"
 	"go.minekube.com/gate/pkg/edition/java/proto/packet/chat"
 	"go.minekube.com/gate/pkg/edition/java/proto/state"
@@ -47,6 +50,55 @@ func TestSetOutboundStateReleasesPlayPacketQueue(t *testing.T) {
 	}
 	if conn.State() != state.Config {
 		t.Fatalf("SetOutboundState changed inbound state: got %v, want %v", conn.State(), state.Config)
+	}
+}
+
+func TestMinecraftConnWritePacketInState(t *testing.T) {
+	for _, tt := range []struct {
+		name                        string
+		current, outbound, expected *state.Registry
+		wantWritten                 bool
+	}{
+		{"ConfigMatch", state.Config, state.Config, state.Config, true},
+		{"PlayMatch", state.Play, state.Play, state.Play, true},
+		{"ConfigToPlay", state.Play, state.Play, state.Config, false},
+		{"PlayToConfig", state.Config, state.Config, state.Play, false},
+		{"OutboundMismatch", state.Config, state.Play, state.Config, false},
+		{"OutboundMatch", state.Config, state.Play, state.Play, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			base := &recordingConn{}
+			conn, _ := NewMinecraftConn(context.Background(), base, proto.ClientBound, time.Second, time.Second, -1, nil)
+			t.Cleanup(func() { _ = conn.Close() })
+			mc := conn.(*minecraftConn)
+			protocol := version.Minecraft_1_21_11.Protocol
+			mc.SetProtocol(protocol)
+			mc.SetState(tt.current)
+			if tt.outbound != tt.current {
+				mc.SetOutboundState(tt.outbound)
+			}
+
+			p := &packet.KeepAlive{RandomID: 42}
+			written, err := mc.WritePacketInState(tt.expected, p)
+			require.NoError(t, err)
+			require.Equal(t, tt.wantWritten, written)
+			require.False(t, Closed(mc))
+
+			if !tt.wantWritten {
+				require.Empty(t, base.Bytes())
+				require.NoError(t, mc.Flush())
+				require.Empty(t, base.Bytes(), "dropped packet must not be buffered")
+				return
+			}
+
+			dec := codec.NewDecoder(&base.Buffer, proto.ServerBound, logr.Discard())
+			dec.SetProtocol(protocol)
+			dec.SetState(tt.expected)
+			pc, err := dec.Decode()
+			require.NoError(t, err)
+			require.Equal(t, p, pc.Packet)
+			require.Empty(t, base.Bytes(), "expected exactly one flushed packet")
+		})
 	}
 }
 

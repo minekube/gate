@@ -52,10 +52,13 @@ func TestEncoderWritePacketInStateConcurrentSetState(t *testing.T) {
 	}
 
 	var writtenCount int
+	firstWriteDone := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		// Keep the first write in Config; subsequent writes race with state changes.
+		<-firstWriteDone
 		for range 200 {
 			enc.SetState(state.Play)
 			enc.SetState(state.Config)
@@ -65,6 +68,9 @@ func TestEncoderWritePacketInStateConcurrentSetState(t *testing.T) {
 		defer wg.Done()
 		for i := range 200 {
 			_, written, err := enc.WritePacketInState(state.Config, &packet.KeepAlive{RandomID: int64(i)})
+			if i == 0 {
+				close(firstWriteDone)
+			}
 			if err != nil {
 				t.Errorf("unexpected error: %v", err)
 				return
@@ -75,6 +81,9 @@ func TestEncoderWritePacketInStateConcurrentSetState(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+	if writtenCount == 0 {
+		t.Fatal("expected at least one successful Config write")
+	}
 
 	dec := NewDecoder(&buf, proto.ServerBound, logr.Discard())
 	dec.SetProtocol(version.Minecraft_1_21_11.Protocol)
