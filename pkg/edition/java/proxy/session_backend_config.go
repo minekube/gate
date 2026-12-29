@@ -195,11 +195,16 @@ func (b *backendConfigSessionHandler) handleFinishedUpdate(p *config.FinishedUpd
 		if !ok {
 			return
 		}
-		err := smc.WritePacket(&config.FinishedUpdate{})
-		if err != nil {
+		failed := func(err error) {
 			b.log.Error(err, "error writing finished update packet")
 			b.serverConn.disconnect()
 			b.requestCtx.result(nil, fmt.Errorf("error writing finished update packet: %w", err))
+		}
+		// This runs beside the read loop of the backend, which may answer with its
+		// JoinGame right away. So the packet is encoded now, while this is still the
+		// configuration, but only sent when the handler for the answer is in place.
+		if err := smc.BufferPacket(&config.FinishedUpdate{}); err != nil {
+			failed(err)
 			return
 		}
 
@@ -216,6 +221,10 @@ func (b *backendConfigSessionHandler) handleFinishedUpdate(p *config.FinishedUpd
 				b.log.Error(err, "expected to switch session handler to play state")
 				b.serverConn.disconnect()
 				b.requestCtx.result(nil, err)
+				return
+			}
+			if err := smc.Flush(); err != nil {
+				failed(err)
 				return
 			}
 
@@ -239,6 +248,10 @@ func (b *backendConfigSessionHandler) handleFinishedUpdate(p *config.FinishedUpd
 					b.serverConn, b.requestCtx, b.proxy(),
 				),
 			)
+			if err := smc.Flush(); err != nil {
+				failed(err)
+				return
+			}
 		}
 
 		if player.resourcePackHandler.FirstAppliedPack() == nil && b.resourcePackToApply != nil {
