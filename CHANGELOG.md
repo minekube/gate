@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.86.0](https://github.com/minekube/gate/compare/v0.85.2...v0.86.0) (2026-12-29)
+
+
+### Features
+
+* **bedrock:** run Geyserite as a managed engine ([c216836](https://github.com/minekube/gate/commit/c2168367e57fe773b84f2906b2e7e0010d25429f))
+
+
+### Bug Fixes
+
+* **bedrock:** let players read why they leave when Gate stops ([be77fcb](https://github.com/minekube/gate/commit/be77fcbf9bf040c4e958dc77cace68503cbf04c3))
+* **bedrock:** make the stop of the Bedrock support safe ([997bccd](https://github.com/minekube/gate/commit/997bccd9ff02b16f31461a64549b87b662be2f71))
+* **java:** forward the answer to a backend's resource pack only once ([1878832](https://github.com/minekube/gate/commit/1878832add9252d6ab32fd8ad078c3d70308933b))
+* **java:** tell players why a switch of servers failed ([7d77187](https://github.com/minekube/gate/commit/7d77187066815858c7bcc281dc33dd2ab3081f87))
+
 ## [0.85.2](https://github.com/minekube/gate/compare/v0.85.1...v0.85.2) (2026-12-29)
 
 
