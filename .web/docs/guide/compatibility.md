@@ -70,12 +70,12 @@ For setup instructions, configuration examples, and troubleshooting, see the
 
 ## Bedrock Players
 
-Bedrock support is handled by [GeyserLite](/geyserlite/) before the player
+Bedrock support is handled by [Geyserite or GeyserLite](/guide/bedrock#which-engine-runs) before the player
 reaches Gate. Start with the [Bedrock support guide](bedrock) for setup.
 
 If Bedrock players need to join Java backend servers on a different Minecraft
 version, Gate may also use [Multi-Version Support](multi-version) behind Gate,
-after GeyserLite has translated the Bedrock session into Java protocol.
+after that has translated the Bedrock session into Java protocol.
 
 ## Proxy-Behind-Proxy Setups
 

@@ -336,7 +336,7 @@ config:
   # Bedrock Edition (mobile, console, Windows) cross-play support.
   # Enables Java and Bedrock players to play together through integrated Geyser and Floodgate.
   # Absolute simplest setup: replace this object with `bedrock: true`.
-  # That enables managed mode with the default geyserlite engine.
+  # That enables managed mode, which downloads and runs everything it needs.
   # See https://gate.minekube.com/guide/bedrock for detailed setup guide.
   bedrock:
     # Enable Bedrock Edition support for cross-play.
@@ -404,15 +404,19 @@ config:
       # Default: false
       enabled: false
 
-      # Managed engine. "geyserlite" is the default native engine.
-      # Set to "java" to use the current Java Geyser Standalone JAR runner, or to
-      # "geyserite" to run a Geyserite program that you installed yourself.
-      # This is the only setting to change to go from one engine to another.
-      # Default: "geyserlite"
-      #engine: "geyserlite"
+      # Which program translates Bedrock. This is the only setting to change to go
+      # from one to another.
+      # "auto" downloads Geyserite, or geyserlite while only that already supports
+      # the newest Bedrock. Without the internet it is what was downloaded before.
+      # "geyserite" is a port of Geyser to Rust, and needs the least memory.
+      # "geyserlite" is Geyser as a native program.
+      # "java" is the JAR of Geyser Standalone, and needs Java.
+      # Default: "auto"
+      #engine: "auto"
 
       # Geyserlite-specific managed settings.
-      # These fields only affect engine: "geyserlite".
+      # These fields only affect engine: "geyserlite". With one of them except
+      # extraArgs, that is also the engine if none is set.
       geyserlite:
         # Runtime mode. "subprocess" isolates native crashes from Gate.
         # Set to "embedded" for in-process shared library loading.
@@ -458,12 +462,16 @@ config:
         #  - "-XX:+UseG1GC"
 
       # Geyserite-specific managed settings.
-      # These fields only affect engine: "geyserite".
+      # These fields only affect the engines "geyserite" and "auto".
       geyserite:
-        # The Geyserite program, as a path or a name from PATH.
-        # Gate does not download it, see https://github.com/minekube/geyserite/releases
-        # Default: "geyserite"
+        # A program that you installed yourself, as a path or a name from PATH.
+        # Gate then downloads none.
+        # Default: ""
         #binaryPath: "/opt/geyserite/geyserite"
+
+        # The release to download, see https://github.com/minekube/geyserite/releases
+        # Default: "", which is the newest one
+        #version: "0.2.0"
 
         # Directory for its data (config, NetherNet identity, caches, logs).
         # Keep it between starts, Gate must be able to write to it.

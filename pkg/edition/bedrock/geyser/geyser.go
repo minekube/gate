@@ -95,18 +95,82 @@ func (r *geyseriteManagedRunner) Start(ctx context.Context) error {
 	return nil
 }
 
+// autoManagedRunner runs the engine that is the best one when it starts.
+type autoManagedRunner struct {
+	cfg    *config.Config
+	choose func(context.Context) (*config.Config, error)
+	mu     sync.Mutex
+	chosen managedRunner
+}
+
+func newAutoManagedRunner(cfg *config.Config) *autoManagedRunner {
+	return &autoManagedRunner{cfg: cfg, choose: func(ctx context.Context) (*config.Config, error) {
+		return managed.Choose(ctx, cfg, geyserliteAvailable)
+	}}
+}
+
+func (r *autoManagedRunner) EnsureKey(ctx context.Context) error {
+	return managed.New(r.cfg).EnsureKey(ctx)
+}
+
+func (r *autoManagedRunner) Start(ctx context.Context) error {
+	if err := checkManagedBedrockPorts(r.cfg.GetManaged().ConfigOverrides); err != nil {
+		return err
+	}
+	cfg, err := r.choose(ctx)
+	if err != nil {
+		return err
+	}
+	runner, err := newManagedRunner(cfg)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.chosen = runner
+	r.mu.Unlock()
+	return runner.Start(ctx)
+}
+
+func (r *autoManagedRunner) runner() managedRunner {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.chosen
+}
+
+func (r *autoManagedRunner) Stop() {
+	if runner := r.runner(); runner != nil {
+		runner.Stop()
+	}
+}
+
+func (r *autoManagedRunner) Done() <-chan struct{} {
+	if runner := r.runner(); runner != nil {
+		return runner.Done()
+	}
+	return nil
+}
+
+func (r *autoManagedRunner) Err() error {
+	if runner := r.runner(); runner != nil {
+		return runner.Err()
+	}
+	return nil
+}
+
 func newManagedRunner(cfg *config.Config) (managedRunner, error) {
 	managedConfig := cfg.GetManaged()
 	switch managedConfig.Engine {
-	case "", config.ManagedEngineGeyserlite:
+	case "", config.ManagedEngineAuto:
+		return newAutoManagedRunner(cfg), nil
+	case config.ManagedEngineGeyserlite:
 		return newLiteManagedRunner(cfg), nil
 	case config.ManagedEngineJava:
 		return newJavaManagedRunner(cfg), nil
 	case config.ManagedEngineGeyserite:
 		return newGeyseriteManagedRunner(cfg), nil
 	default:
-		return nil, fmt.Errorf("unknown managed geyser engine %q (want %q, %q or %q)",
-			managedConfig.Engine, config.ManagedEngineGeyserlite, config.ManagedEngineGeyserite, config.ManagedEngineJava)
+		return nil, fmt.Errorf("unknown managed geyser engine %q (want %q, %q, %q or %q)",
+			managedConfig.Engine, config.ManagedEngineAuto, config.ManagedEngineGeyserlite, config.ManagedEngineGeyserite, config.ManagedEngineJava)
 	}
 }
 

@@ -31,7 +31,7 @@ var DefaultBedrockConfig = BedrockConfig{
 // DefaultManaged provides default settings for managed Geyser.
 var DefaultManaged = ManagedGeyser{
 	Enabled:    false,
-	Engine:     ManagedEngineGeyserlite,
+	Engine:     ManagedEngineAuto,
 	JarURL:     "https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/standalone",
 	DataDir:    ".geyser",
 	JavaPath:   "java",
@@ -40,19 +40,21 @@ var DefaultManaged = ManagedGeyser{
 
 // DefaultGeyserite provides default settings for the Geyserite engine.
 var DefaultGeyserite = Geyserite{
-	BinaryPath: "geyserite",
-	DataDir:    ".geyserite",
+	DataDir: ".geyserite",
 }
 
 // ManagedEngine selects which managed Geyser implementation Gate starts.
 type ManagedEngine string
 
 const (
+	// ManagedEngineAuto starts Geyserite, and geyserlite only while its newest
+	// release already supports a newer Bedrock than the one of Geyserite.
+	ManagedEngineAuto ManagedEngine = "auto"
 	// ManagedEngineGeyserlite starts the native geyserlite integration.
 	ManagedEngineGeyserlite ManagedEngine = "geyserlite"
 	// ManagedEngineJava starts the current Java Geyser Standalone JAR runner.
 	ManagedEngineJava ManagedEngine = "java"
-	// ManagedEngineGeyserite starts a Geyserite program that is already on this machine.
+	// ManagedEngineGeyserite starts Geyserite, a port of Geyser to Rust.
 	ManagedEngineGeyserite ManagedEngine = "geyserite"
 )
 
@@ -134,7 +136,7 @@ func (b BackendFloodgate) UnlinkedBackendIdentity() string {
 //	    port: 19133  # Custom Bedrock port
 type ManagedGeyser struct {
 	Enabled         bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`                 // Enable managed Geyser mode (Gate handles Geyser process)
-	Engine          ManagedEngine  `yaml:"engine,omitempty" json:"engine,omitempty"`                   // Managed engine: "geyserlite" (default), "geyserite" or "java"
+	Engine          ManagedEngine  `yaml:"engine,omitempty" json:"engine,omitempty"`                   // Managed engine: "auto" (default), "geyserite", "geyserlite" or "java"
 	Geyserlite      *Geyserlite    `yaml:"geyserlite,omitempty" json:"geyserlite,omitempty"`           // Geyserlite-specific managed settings
 	Geyserite       *Geyserite     `yaml:"geyserite,omitempty" json:"geyserite,omitempty"`             // Geyserite-specific managed settings
 	Java            *JavaGeyser    `yaml:"java,omitempty" json:"java,omitempty"`                       // Java Geyser Standalone-specific managed settings
@@ -167,7 +169,8 @@ type Geyserlite struct {
 // under managed: those belong to the older engines, whose binaries and JVM
 // arguments mean nothing to Geyserite.
 type Geyserite struct {
-	BinaryPath  string   `yaml:"binaryPath,omitempty" json:"binaryPath,omitempty"`   // Program to start, a path or a name on PATH
+	BinaryPath  string   `yaml:"binaryPath,omitempty" json:"binaryPath,omitempty"`   // Program to start, a path or a name on PATH. Without it Gate downloads one
+	Version     string   `yaml:"version,omitempty" json:"version,omitempty"`         // Release to download instead of the newest one
 	DataDir     string   `yaml:"dataDir,omitempty" json:"dataDir,omitempty"`         // Directory for its config, cache, logs and the key NetherNet players trust
 	MemoryLimit string   `yaml:"memoryLimit,omitempty" json:"memoryLimit,omitempty"` // How much memory it may plan with, such as "256m"
 	ExtraArgs   []string `yaml:"extraArgs,omitempty" json:"extraArgs,omitempty"`     // Additional arguments
@@ -291,8 +294,11 @@ func (bc *BedrockConfig) GetManagedConfig() ManagedGeyser {
 }
 
 func applyManagedOverrides(managed *ManagedGeyser, user *ManagedGeyser) {
-	if user.Engine != "" {
+	switch {
+	case user.Engine != "":
 		managed.Engine = normalizeManagedEngine(user.Engine)
+	case user.setsUpGeyserlite():
+		managed.Engine = ManagedEngineGeyserlite
 	}
 	if user.Mode != "" {
 		managed.Mode = user.Mode
@@ -337,6 +343,11 @@ func applyManagedOverrides(managed *ManagedGeyser, user *ManagedGeyser) {
 		}
 	case ManagedEngineGeyserite:
 		managed.Geyserite = geyseriteWithDefaults(user.Geyserite)
+	case ManagedEngineAuto:
+		managed.Geyserite = geyseriteWithDefaults(user.Geyserite)
+		if user.Geyserlite != nil {
+			applyGeyserliteOverrides(managed, user.Geyserlite)
+		}
 	default:
 		if user.Geyserlite != nil {
 			applyGeyserliteOverrides(managed, user.Geyserlite)
@@ -345,6 +356,20 @@ func applyManagedOverrides(managed *ManagedGeyser, user *ManagedGeyser) {
 	if user.ConfigOverrides != nil {
 		managed.ConfigOverrides = user.ConfigOverrides
 	}
+}
+
+// setsUpGeyserlite tells whether the config says which geyserlite to run, or how.
+// Such a config was made for it, from when it was the default, and keeps it.
+func (m *ManagedGeyser) setsUpGeyserlite() bool {
+	own := Geyserlite{
+		Mode: m.Mode, LibraryPath: m.LibraryPath, BinaryPath: m.BinaryPath,
+		Mirror: m.Mirror, Version: m.Version, Offline: m.Offline,
+	}
+	return own.isSetUp() || (m.Geyserlite != nil && m.Geyserlite.isSetUp())
+}
+
+func (g *Geyserlite) isSetUp() bool {
+	return g.Mode != "" || g.LibraryPath != "" || g.BinaryPath != "" || g.Mirror != "" || g.Version != "" || g.Offline
 }
 
 func applyGeyserliteOverrides(managed *ManagedGeyser, user *Geyserlite) {
@@ -377,6 +402,7 @@ func geyseriteWithDefaults(user *Geyserite) *Geyserite {
 	if user.BinaryPath != "" {
 		geyserite.BinaryPath = user.BinaryPath
 	}
+	geyserite.Version = user.Version
 	if user.DataDir != "" {
 		geyserite.DataDir = user.DataDir
 	}
@@ -435,7 +461,9 @@ func (bc *BedrockConfig) UnmarshalYAML(node *yaml.Node) error {
 
 func normalizeManagedEngine(engine ManagedEngine) ManagedEngine {
 	switch ManagedEngine(strings.ToLower(string(engine))) {
-	case "", ManagedEngineGeyserlite:
+	case "", ManagedEngineAuto:
+		return ManagedEngineAuto
+	case ManagedEngineGeyserlite:
 		return ManagedEngineGeyserlite
 	case ManagedEngineJava:
 		return ManagedEngineJava

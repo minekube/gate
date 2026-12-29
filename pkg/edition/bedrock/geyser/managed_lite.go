@@ -16,6 +16,9 @@ import (
 	geyserlite "go.minekube.com/geyserlite"
 )
 
+// geyserliteAvailable tells whether this Gate can run the geyserlite engine.
+const geyserliteAvailable = true
+
 type liteManagedRunner struct {
 	cfg       *config.Config
 	newServer func(geyserlite.Options) (geyserliteServer, error)

@@ -87,12 +87,16 @@ func (r *GeyseriteRunner) EnsureKey(ctx context.Context) error {
 
 // Start returns once players can join, or with the reason why they can't.
 func (r *GeyseriteRunner) Start(ctx context.Context) error {
+	program, err := r.findProgram(ctx)
+	if err != nil {
+		return err
+	}
 	r.mu.Lock()
 	if r.done != nil {
 		r.mu.Unlock()
 		return errors.New("geyserite already running")
 	}
-	process, err := r.prepare()
+	process, err := r.prepare(program)
 	if err != nil {
 		r.mu.Unlock()
 		return err
@@ -187,22 +191,42 @@ type geyseriteProcess struct {
 	config  []byte
 }
 
-func (r *GeyseriteRunner) prepare() (*geyseriteProcess, error) {
+// findProgram returns the path of the program of the config, or else of one that
+// Gate downloads.
+func (r *GeyseriteRunner) findProgram(ctx context.Context) (string, error) {
 	managed := r.cfg.GetManaged()
 	if managed.Geyserite == nil {
-		return nil, fmt.Errorf("the managed engine is %q, not %q", managed.Engine, bconfig.ManagedEngineGeyserite)
+		return "", fmt.Errorf("the managed engine is %q, not %q", managed.Engine, bconfig.ManagedEngineGeyserite)
 	}
 	settings := managed.Geyserite
+	if settings.BinaryPath != "" {
+		program, err := exec.LookPath(settings.BinaryPath)
+		if err != nil {
+			return "", fmt.Errorf("bedrock.managed.geyserite.binaryPath: %w", err)
+		}
+		// It runs in another folder, for which a relative path means something else.
+		return filepath.Abs(program)
+	}
+	if settings.Version == "" {
+		if program, err := exec.LookPath("geyserite"); err == nil {
+			return filepath.Abs(program)
+		}
+	}
+	dir, err := programDir()
+	if err != nil {
+		return "", err
+	}
+	geyserite := geyseriteProgram(dir)
+	if settings.Version != "" {
+		return geyserite.get(ctx, settings.Version)
+	}
+	_, path, err := choose(ctx, r.log, []program{geyserite})
+	return path, err
+}
 
-	program, err := exec.LookPath(settings.BinaryPath)
-	if err != nil {
-		return nil, fmt.Errorf("bedrock.managed.geyserite.binaryPath: %w", err)
-	}
-	// It runs in another folder, for which a relative path means something else.
-	program, err = filepath.Abs(program)
-	if err != nil {
-		return nil, err
-	}
+func (r *GeyseriteRunner) prepare(program string) (*geyseriteProcess, error) {
+	managed := r.cfg.GetManaged()
+	settings := managed.Geyserite
 	dir, err := filepath.Abs(settings.DataDir)
 	if err != nil {
 		return nil, err

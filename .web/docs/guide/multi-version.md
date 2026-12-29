@@ -30,7 +30,7 @@ Java player
   -> backend server
 
 Bedrock player
-  -> GeyserLite
+  -> Geyserite or GeyserLite
   -> Gate classic
   -> ViaLite
   -> backend server
@@ -41,7 +41,7 @@ and then ViaLite translates the backend-facing Java protocol where needed.
 
 ## Bedrock Players
 
-[GeyserLite](/geyserlite/) translates Bedrock sessions into Java protocol
+[Geyserite or GeyserLite](/guide/bedrock#which-engine-runs) translates Bedrock sessions into Java protocol
 before the player reaches Gate. ViaLite can then help with Java backend version
 differences behind Gate.
 

@@ -52,7 +52,6 @@ func TestConfigUpdateWithHeldBedrockPortFailsFast(t *testing.T) {
 		FloodgateKeyPath: keyPath,
 		Managed: &config.ManagedGeyser{
 			Enabled:         true,
-			Engine:          config.ManagedEngineGeyserlite,
 			ConfigOverrides: map[string]any{"bedrock": map[string]any{"port": freePort}},
 		},
 	}
@@ -61,7 +60,6 @@ func TestConfigUpdateWithHeldBedrockPortFailsFast(t *testing.T) {
 		FloodgateKeyPath: keyPath,
 		Managed: &config.ManagedGeyser{
 			Enabled:         true,
-			Engine:          config.ManagedEngineGeyserlite,
 			ConfigOverrides: map[string]any{"bedrock": map[string]any{"port": heldPort}},
 		},
 	}

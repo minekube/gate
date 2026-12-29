@@ -15,12 +15,13 @@ import (
 	geyserlite "go.minekube.com/geyserlite"
 )
 
-func TestNewManagedRunnerDefaultsToGeyserlite(t *testing.T) {
+func TestNewManagedRunnerStartsGeyserlite(t *testing.T) {
 	cfg := &config.Config{
 		GeyserListenAddr: "localhost:25567",
 		FloodgateKeyPath: "floodgate.pem",
 		Managed: &config.ManagedGeyser{
 			Enabled: true,
+			Engine:  config.ManagedEngineGeyserlite,
 		},
 	}
 
