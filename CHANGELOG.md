@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.85.2](https://github.com/minekube/gate/compare/v0.85.1...v0.85.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **java:** keep the client's reconfiguration answer from the next server ([#1466](https://github.com/minekube/gate/issues/1466)) ([b47927b](https://github.com/minekube/gate/commit/b47927b5d1a4778d481b067b84e321163a10d705))
+
 ## [0.85.1](https://github.com/minekube/gate/compare/v0.85.0...v0.85.1) (2026-12-29)
 
 
