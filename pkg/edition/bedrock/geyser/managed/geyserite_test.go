@@ -320,7 +320,7 @@ func TestGeyseriteConfig(t *testing.T) {
 	require.Equal(t, map[string]any{
 		"config-version":     4,
 		"bedrock":            map[string]any{"transport": "both", "webrtc-port": 19133},
-		"java":               map[string]any{"address": "localhost", "port": 25567, "auth-type": "floodgate", "forward-hostname": true},
+		"remote":             map[string]any{"address": "localhost", "port": 25567, "auth-type": "floodgate", "forward-hostname": true},
 		"advanced":           map[string]any{"java": map[string]any{"use-haproxy-protocol": true}},
 		"floodgate-key-file": key,
 	}, render(t, "localhost:25567", nil))
@@ -328,7 +328,7 @@ func TestGeyseriteConfig(t *testing.T) {
 	for listen, address := range map[string]string{
 		"0.0.0.0:1": "127.0.0.1", "[::]:1": "127.0.0.1", ":1": "127.0.0.1", "10.0.0.5:1": "10.0.0.5", "[::1]:1": "::1",
 	} {
-		require.Equal(t, address, render(t, listen, nil)["java"].(map[string]any)["address"], listen)
+		require.Equal(t, address, render(t, listen, nil)["remote"].(map[string]any)["address"], listen)
 	}
 
 	overrides := map[string]any{
@@ -341,6 +341,14 @@ func TestGeyseriteConfig(t *testing.T) {
 	require.Equal(t, map[string]any{"use-haproxy-protocol": true, "disable-compression": false}, config["advanced"].(map[string]any)["java"])
 	require.Equal(t, 7, config["max-players"])
 	require.Equal(t, map[string]any{"port": 25565}, overrides["bedrock"], "the operator's config was changed")
+
+	for _, name := range []string{"remote", "java"} {
+		overrides := map[string]any{name: map[string]any{"forward-hostname": false}}
+		config := render(t, "localhost:25567", overrides)
+		require.Equal(t, map[string]any{"address": "localhost", "port": 25567, "auth-type": "floodgate", "forward-hostname": false}, config["remote"], name)
+		require.NotContains(t, config, "java")
+		require.Equal(t, map[string]any{name: map[string]any{"forward-hostname": false}}, overrides, "the operator's config was changed")
+	}
 
 	runner := NewGeyserite(&bconfig.Config{GeyserListenAddr: "localhost:25567"})
 	_, err = runner.renderConfig(map[string]any{"bedrock": map[string]any{"port": 19133, "webrtc-port": 19133}})

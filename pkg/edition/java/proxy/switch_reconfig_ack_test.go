@@ -17,6 +17,7 @@ import (
 	configpkt "go.minekube.com/gate/pkg/edition/java/proto/packet/config"
 	"go.minekube.com/gate/pkg/edition/java/proto/state"
 	"go.minekube.com/gate/pkg/util/configutil"
+	"go.minekube.com/gate/pkg/util/loopback"
 	"go.minekube.com/gate/pkg/util/uuid"
 )
 
@@ -155,7 +156,11 @@ type ackServer struct {
 // ackBackend serves one connection with script. Closing it kicks the player.
 func ackBackend(t *testing.T, script func(net.Conn) error) ackServer {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ports, err := loopback.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := ports.Listen()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +241,11 @@ func ackStartProxy(
 		}
 	})
 
-	clientLn, err := net.Listen("tcp", "127.0.0.1:0")
+	ports, err := loopback.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientLn, err := ports.Listen()
 	if err != nil {
 		t.Fatalf("client listen: %v", err)
 	}

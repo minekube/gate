@@ -234,6 +234,7 @@ func (r *GeyseriteRunner) prepare() (*geyseriteProcess, error) {
 // Gate, everything else keeps the default of Geyser. The layout is the one of
 // version 4, as for the other engines, so that the same configOverrides work for
 // all of them. Geyserite updates it, and also takes options by their new names.
+// Only "java" can't stand next to its old name "remote", so it goes in there.
 func (r *GeyseriteRunner) renderConfig(overrides map[string]any) ([]byte, error) {
 	key, err := filepath.Abs(r.cfg.FloodgateKeyPath)
 	if err != nil {
@@ -244,20 +245,25 @@ func (r *GeyseriteRunner) renderConfig(overrides map[string]any) ([]byte, error)
 		// Gate listens everywhere, but nobody can connect to everywhere.
 		host = "127.0.0.1"
 	}
+	remote := map[string]any{
+		"address":          host,
+		"port":             extractPort(r.cfg.GeyserListenAddr),
+		"auth-type":        "floodgate",
+		"forward-hostname": true,
+	}
 	config := map[string]any{
 		"config-version": 4,
-		"java": map[string]any{
-			"address":          host,
-			"port":             extractPort(r.cfg.GeyserListenAddr),
-			"auth-type":        "floodgate",
-			"forward-hostname": true,
-		},
+		"remote":         remote,
 		"advanced": map[string]any{
 			"java": map[string]any{"use-haproxy-protocol": true},
 		},
 		"floodgate-key-file": key,
 	}
 	mergeConfigMaps(config, overrides)
+	if java, ok := config["java"].(map[string]any); ok {
+		mergeConfigMaps(remote, java)
+		delete(config, "java")
+	}
 	effective, err := bconfig.EffectiveBedrockTransport(config)
 	if err != nil {
 		return nil, fmt.Errorf("bedrock.managed.configOverrides: %w", err)

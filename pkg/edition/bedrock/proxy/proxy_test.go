@@ -7,9 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/robinbraemer/event"
 
 	"go.minekube.com/gate/pkg/edition/bedrock/config"
@@ -203,19 +206,6 @@ func TestRequiresRestart(t *testing.T) {
 			},
 			shouldRestart: true,
 			description:   "Managed engine change should trigger restart",
-		},
-		{
-			name: "geyserite settings change",
-			modifyConfig: func(cfg *config.Config) *config.Config {
-				newCfg := *cfg
-				managed := *cfg.Managed
-				managed.Engine = config.ManagedEngineGeyserite
-				managed.Geyserite = &config.Geyserite{MemoryLimit: "256m"}
-				newCfg.Managed = &managed
-				return &newCfg
-			},
-			shouldRestart: true,
-			description:   "Geyserite reads its settings only when it starts",
 		},
 		{
 			name: "bedrock port change in configOverrides",
@@ -440,6 +430,71 @@ func TestConfigUpdateNilCurrentStopsIntegrationAndClearsHook(t *testing.T) {
 	}
 }
 
+// Gate can end while a config reload replaces the integration. The replacement
+// belongs to nobody then, and a managed engine would outlive Gate.
+func TestStopWaitsForAReloadAndStopsItsIntegration(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "floodgate.key")
+	if err := os.WriteFile(keyPath, bytes.Repeat([]byte{0x24}, 16), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	javaProxy, err := jproxy.New(jproxy.Options{Config: &jconfig.DefaultConfig, EventMgr: event.Nop})
+	if err != nil {
+		t.Fatalf("jproxy.New() error = %v", err)
+	}
+	cfg := &config.Config{FloodgateKeyPath: keyPath, GeyserListenAddr: "127.0.0.1:0"}
+	p, err := New(Options{Config: cfg, JavaProxy: javaProxy, EventMgr: event.Nop})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	ctx, stopGate := context.WithCancel(context.Background())
+	defer stopGate()
+	started := make(chan struct{})
+	ctx = logr.NewContext(ctx, funcr.New(func(_, args string) {
+		if strings.Contains(args, "bedrock proxy started") {
+			close(started)
+		}
+	}, funcr.Options{}))
+	ended := make(chan error, 1)
+	go func() { ended <- p.Start(ctx) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the integration did not start")
+	}
+
+	// A reload has stopped the old integration, and its new one is not known yet.
+	p.reloadMu.Lock()
+	p.beginReload()
+	stopGate()
+	select {
+	case <-ended:
+		t.Fatal("Start() returned in the middle of a reload")
+	case <-time.After(200 * time.Millisecond):
+	}
+	replacement, err := geyser.NewIntegration(context.Background(), javaProxy, cfg)
+	if err != nil {
+		t.Fatalf("geyser.NewIntegration() error = %v", err)
+	}
+	p.mu.Lock()
+	p.geyserIntegration = replacement
+	p.mu.Unlock()
+	p.reloadMu.Unlock()
+
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatalf("Start() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start() did not return")
+	}
+	select {
+	case <-replacement.Done():
+	default:
+		t.Fatal("the integration of the reload still runs")
+	}
+}
+
 func backendHandshakeAddresserRegistered(p *jproxy.Proxy) bool {
 	field := reflect.ValueOf(p).Elem().FieldByName("backendHandshakeAddresser")
 	return !field.IsNil()
@@ -447,6 +502,13 @@ func backendHandshakeAddresserRegistered(p *jproxy.Proxy) bool {
 
 // TestRequiresRestart_EdgeCases tests edge cases for the restart logic
 func TestRequiresRestart_EdgeCases(t *testing.T) {
+	geyserite := func(memoryLimit string) *config.Config {
+		return &config.Config{Managed: &config.ManagedGeyser{
+			Enabled:   true,
+			Engine:    config.ManagedEngineGeyserite,
+			Geyserite: &config.Geyserite{MemoryLimit: memoryLimit},
+		}}
+	}
 	tests := []struct {
 		name          string
 		prev          *config.Config
@@ -502,6 +564,20 @@ func TestRequiresRestart_EdgeCases(t *testing.T) {
 			},
 			shouldRestart: true, // reflect.DeepEqual treats nil != empty map
 			description:   "nil to empty configOverrides should trigger restart (DeepEqual behavior)",
+		},
+		{
+			name:          "geyserite settings change",
+			prev:          geyserite("128m"),
+			curr:          geyserite("256m"),
+			shouldRestart: true,
+			description:   "Geyserite reads its settings only when it starts",
+		},
+		{
+			name:          "geyserite settings stay the same",
+			prev:          geyserite("128m"),
+			curr:          geyserite("128m"),
+			shouldRestart: false,
+			description:   "A restart would disconnect everybody for nothing",
 		},
 	}
 
