@@ -461,7 +461,7 @@ config:
       # These fields only affect engine: "geyserite".
       geyserite:
         # The Geyserite program, as a path or a name from PATH.
-        # Gate does not download it.
+        # Gate does not download it, see https://github.com/minekube/geyserite/releases
         # Default: "geyserite"
         #binaryPath: "/opt/geyserite/geyserite"
 
