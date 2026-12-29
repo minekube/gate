@@ -143,6 +143,12 @@ func (b *backendConfigSessionHandler) Disconnected() {
 	// visible as a generic disconnect.
 	b.serverConn.reportStalledBackend(b.log)
 	b.requestCtx.result(nil, errors.New("unexpectedly disconnected from remote server"))
+	if b.serverConn == b.serverConn.player.connectedServer() {
+		// The server the player is already on was reconfiguring them. Their
+		// connection request ended long ago, so nobody else moves them on.
+		b.serverConn.server.players.removeConn(b.serverConn, b.serverConn.player)
+		b.serverConn.failOver(b.log)
+	}
 }
 
 func (b *backendConfigSessionHandler) handleResourcePackRequest(p *packet.ResourcePackRequest) {
@@ -200,6 +206,19 @@ func (b *backendConfigSessionHandler) handleFinishedUpdate(p *config.FinishedUpd
 			b.serverConn.disconnect()
 			b.requestCtx.result(nil, fmt.Errorf("error writing finished update packet: %w", err))
 		}
+		reconfigured := b.serverConn == player.connectedServer()
+		if reconfigured {
+			// The client cleared the tab list. This has to be done before the backend
+			// is answered, as it sends the entries of the next server right away.
+			//  TODO: Restore changes done via TabList API
+			header, footer := player.tabList.HeaderFooter()
+			if err := tablist.SendHeaderFooter(player, header, footer); err != nil {
+				b.log.Error(err, "error sending tab list header/footer")
+			}
+			if err := player.tabList.RemoveAll(); err != nil {
+				b.log.Error(err, "error removing all tab list entries")
+			}
+		}
 		// This runs beside the read loop of the backend, which may answer with its
 		// JoinGame right away. So the packet is encoded now, while this is still the
 		// configuration, but only sent when the handler for the answer is in place.
@@ -208,7 +227,7 @@ func (b *backendConfigSessionHandler) handleFinishedUpdate(p *config.FinishedUpd
 			return
 		}
 
-		if b.serverConn == player.connectedServer() {
+		if reconfigured {
 			// This connection is a proxy behind Gate reconfiguring an already
 			// connected player on the same connection (e.g. a /server switch on a
 			// Connect tunnel). The switch's JoinGame will arrive on this
@@ -225,21 +244,6 @@ func (b *backendConfigSessionHandler) handleFinishedUpdate(p *config.FinishedUpd
 			}
 			if err := smc.Flush(); err != nil {
 				failed(err)
-				return
-			}
-
-			header, footer := player.tabList.HeaderFooter()
-			err := tablist.SendHeaderFooter(player, header, footer)
-			if err != nil {
-				b.log.Error(err, "error sending tab list header/footer")
-				return
-			}
-
-			// The client cleared the tab list.
-			//  TODO: Restore changes done via TabList API
-			err = player.tabList.RemoveAll()
-			if err != nil {
-				b.log.Error(err, "error removing all tab list entries")
 				return
 			}
 		} else {
