@@ -305,6 +305,20 @@ func TestGeyseriteNeedsItsProgram(t *testing.T) {
 	require.NoError(t, runner.Start(context.Background()))
 }
 
+func TestGeyseriteConfigOfSomebodyElseIsReplaced(t *testing.T) {
+	runner, dir, _ := newTestGeyserite(t)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	file := filepath.Join(dir, "config.yml")
+	require.NoError(t, os.WriteFile(file, []byte("old"), 0o400))
+	if runtime.GOOS == "windows" {
+		require.NoError(t, os.Chmod(file, 0o600)) // There, a read-only file can't be replaced
+	}
+	require.NoError(t, runner.Start(context.Background()))
+	content, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.NotEqual(t, "old", string(content))
+}
+
 func TestGeyseriteDataDirThatCanNotBeWritten(t *testing.T) {
 	folder, cache := t.TempDir(), t.TempDir()
 	t.Chdir(folder)

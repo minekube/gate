@@ -232,15 +232,30 @@ func (p program) download(ctx context.Context, version, path string) error {
 	}
 	// The program comes last: with it, nothing is downloaded again.
 	if about != nil {
-		name := filepath.Join(dir, "versions.json")
-		if err := os.WriteFile(name+".tmp", about, 0o644); err != nil {
-			return err
-		}
-		if err := os.Rename(name+".tmp", name); err != nil {
+		if err := replaceFile(filepath.Join(dir, "versions.json"), about, 0o644); err != nil {
 			return err
 		}
 	}
 	return os.Rename(file.Name(), path)
+}
+
+// replaceFile writes a file that nobody ever sees half written, also if several do
+// it at once. One that is there may belong to somebody else, only its directory has
+// to be writable.
+func replaceFile(name string, content []byte, mode os.FileMode) error {
+	file, err := os.CreateTemp(filepath.Dir(name), filepath.Base(name)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name()) // It has its final name if all went well
+	_, err = file.Write(content)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	if err := os.Chmod(file.Name(), mode); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), name)
 }
 
 // checksumOf finds a file in the output of sha256sum.
