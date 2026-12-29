@@ -26,8 +26,9 @@ func TestAutoManagedRunnerDownloadSmoke(t *testing.T) {
 		GeyserListenAddr: "127.0.0.1:25567",
 		FloodgateKeyPath: keyPath,
 		Managed: &config.ManagedGeyser{
-			Enabled: true,
-			Engine:  config.ManagedEngineAuto,
+			Enabled:   true,
+			Engine:    config.ManagedEngineAuto,
+			Geyserite: &config.Geyserite{DataDir: t.TempDir()},
 			ConfigOverrides: map[string]any{
 				"bedrock": map[string]any{"address": "127.0.0.1", "port": 19143},
 			},
