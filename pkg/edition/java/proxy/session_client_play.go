@@ -1007,11 +1007,11 @@ func (c *clientPlaySessionHandler) handleFinishedUpdate(p *config.FinishedUpdate
 		c.configSwitchFuture.Complete(nil)
 		return
 	}
-	// Target the in-flight connection too: during a KickedFromServerEvent redirect
-	// the target is dialled but not yet the player's connected server, so looking
-	// only at connectedServer() dropped the client's reconfiguration ack and parked
-	// the backend's configuration.
-	serverConn := c.player.connectionInFlightOrConnectedServer()
+	// Only a server the player is already on asked for this reconfiguration and
+	// waits for the answer. In a switch or a redirect after a kick Gate itself
+	// asked the client: the next server is still in its own configuration and ends
+	// the connection when it reads an answer to a question it never asked.
+	serverConn := c.player.connectedServer()
 	if serverConn != nil {
 		smc, ok := serverConn.ensureConnected()
 		if ok {
