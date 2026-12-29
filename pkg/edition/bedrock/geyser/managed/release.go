@@ -230,13 +230,17 @@ func (p program) download(ctx context.Context, version, path string) error {
 	if err := os.Chmod(file.Name(), 0o755); err != nil {
 		return err
 	}
-	if err := os.Rename(file.Name(), path); err != nil {
-		return err
+	// The program comes last: with it, nothing is downloaded again.
+	if about != nil {
+		name := filepath.Join(dir, "versions.json")
+		if err := os.WriteFile(name+".tmp", about, 0o644); err != nil {
+			return err
+		}
+		if err := os.Rename(name+".tmp", name); err != nil {
+			return err
+		}
 	}
-	if about == nil {
-		return nil
-	}
-	return os.WriteFile(filepath.Join(dir, "versions.json"), about, 0o644)
+	return os.Rename(file.Name(), path)
 }
 
 // checksumOf finds a file in the output of sha256sum.

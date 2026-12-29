@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -320,12 +321,23 @@ func TestGeyseriteDataDirThatCanNotBeWritten(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, expected, dir)
 	require.Empty(t, log.String())
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+
+	programs, err := programDir()
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" && os.Getuid() != 0 {
+		// It is there, but belongs to somebody else
+		require.NoError(t, os.Chmod(dir, 0o500))
+		other, err := runner.makeDataDir()
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join(programs, "geyserite-data"), other)
+	}
 
 	// A file with its name is in the way on every system, unlike missing rights
 	require.NoError(t, os.Remove(dir))
 	require.NoError(t, os.WriteFile(dir, nil, 0o600))
-	programs, err := programDir()
-	require.NoError(t, err)
 	dir, err = runner.makeDataDir()
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(programs, "geyserite-data"), dir)

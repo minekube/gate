@@ -141,6 +141,37 @@ func TestNeverStartsWhatHasAnotherChecksum(t *testing.T) {
 	expectChoice(t, "geyserlite 0.8.0", geyserite, geyserlite)
 }
 
+func TestWhatWasDownloadedBeforeCountsWithWhatItSupports(t *testing.T) {
+	dir := t.TempDir()
+	geyserite, geyserlite := publish(t, "geyserite", dir), publish(t, "geyserlite", dir)
+	geyserlite.release("0.8.0", 60)
+	expectChoice(t, "geyserlite 0.8.0", geyserlite)
+
+	// The newest one can't be downloaded, and the one before is behind Geyserite.
+	geyserlite.release("0.9.0", 80)
+	delete(geyserlite.files, "/download/v0.9.0/geyserlite")
+	geyserite.release("0.2.0", 70)
+	expectChoice(t, "geyserite 0.2.0", geyserite, geyserlite)
+}
+
+func TestProgramIsOnlyKeptWithWhatItSupports(t *testing.T) {
+	geyserite := publish(t, "geyserite", t.TempDir())
+	geyserite.release("0.2.0", 70)
+	inTheWay := filepath.Join(geyserite.dir, "0.2.0", "versions.json", "folder")
+	if err := os.MkdirAll(inTheWay, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := geyserite.get(context.Background(), "0.2.0"); err == nil {
+		t.Fatalf("get() = %s, although versions.json can't be written", path)
+	}
+	if err := os.RemoveAll(filepath.Dir(inTheWay)); err != nil {
+		t.Fatal(err)
+	}
+	expectChoice(t, "geyserite 0.2.0", geyserite)
+	geyserite.offline()
+	expectChoice(t, "geyserite 0.2.0", geyserite)
+}
+
 func TestReleasesCantLeaveTheirFolder(t *testing.T) {
 	for _, version := range []string{"", "../../etc", "1.0.0/../..", `1.0.0\..`, "latest"} {
 		if _, err := readRelease(fmt.Appendf(nil, `{"version":%q,"bedrockProtocol":1}`, version)); err == nil {

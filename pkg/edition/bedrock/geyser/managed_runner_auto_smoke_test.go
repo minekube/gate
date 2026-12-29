@@ -17,6 +17,11 @@ import (
 func TestAutoManagedRunnerDownloadSmoke(t *testing.T) {
 	t.Setenv("GEYSERLITE_BINARY", "")
 	t.Setenv("GEYSERLITE_LIBRARY", "")
+	// Nothing was downloaded before
+	cache := t.TempDir()
+	for _, name := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
+		t.Setenv(name, cache)
+	}
 
 	keyPath := filepath.Join(t.TempDir(), "floodgate.key")
 	if err := os.WriteFile(keyPath, []byte("0123456789abcdef"), 0o600); err != nil {

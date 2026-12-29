@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 
 	bconfig "go.minekube.com/gate/pkg/edition/bedrock/config"
@@ -56,58 +57,68 @@ func withProgram(cfg *bconfig.Config, engine bconfig.ManagedEngine, path string)
 }
 
 // choose returns the name and the path of the program that supports the newest
-// Bedrock, or the first of them if several do.
+// Bedrock, or the first of them if several do. One that can't be downloaded only
+// counts with the release that is on this machine.
 func choose(ctx context.Context, log *slog.Logger, programs []program) (string, string, error) {
 	type candidate struct {
 		program
 		release
-		err error
+		path   string // empty until it is on this machine
+		reason error  // why it isn't the newest release
 	}
 	candidates := make([]candidate, len(programs))
 	var asked sync.WaitGroup
 	for i, p := range programs {
 		asked.Go(func() {
 			newest, err := p.latest(ctx)
-			if err != nil {
-				if kept, _, ok := p.kept(); ok {
-					log.Warn("using what was downloaded before", "engine", p.name, "version", kept.Version, "reason", err)
-					newest, err = kept, nil
-				}
-			}
-			candidates[i] = candidate{p, newest, err}
+			candidates[i] = candidate{program: p, release: newest, reason: err}
 		})
 	}
 	asked.Wait()
 
-	best := 0
-	for i, c := range candidates {
-		if c.err == nil && (candidates[best].err != nil || c.BedrockProtocol > candidates[best].BedrockProtocol) {
-			best = i
-		}
+	// keep makes a candidate the release that was downloaded before, if there is one.
+	keep := func(c *candidate, reason error) bool {
+		var ok bool
+		c.reason = reason
+		c.release, c.path, ok = c.kept()
+		return ok
 	}
-	// The best one first. The others are for when it can't be downloaded.
-	order := append([]candidate{candidates[best]}, candidates[:best]...)
-	order = append(order, candidates[best+1:]...)
-
 	var problems []error
-	for _, c := range order {
-		if c.err != nil {
-			problems = append(problems, c.err)
+	for i := 0; i < len(candidates); {
+		c := &candidates[i]
+		if c.reason != nil && !keep(c, c.reason) {
+			problems = append(problems, c.reason)
+			candidates = slices.Delete(candidates, i, i+1)
 			continue
 		}
-		path, err := c.get(ctx, c.Version)
-		if err != nil {
-			problems = append(problems, err)
-			kept, keptPath, ok := c.kept()
-			if !ok {
+		i++
+	}
+	for len(candidates) > 0 {
+		best := 0
+		for i, c := range candidates {
+			if c.BedrockProtocol > candidates[best].BedrockProtocol {
+				best = i
+			}
+		}
+		c := &candidates[best]
+		if c.path == "" {
+			path, err := c.get(ctx, c.Version)
+			if err != nil {
+				// Another one may be better than what is left of this one.
+				if !keep(c, err) {
+					problems = append(problems, err)
+					candidates = slices.Delete(candidates, best, best+1)
+				}
 				continue
 			}
-			log.Warn("using what was downloaded before", "engine", c.name, "version", kept.Version, "reason", err)
-			c.release, path = kept, keptPath
+			c.path = path
+		}
+		if c.reason != nil {
+			log.Warn("using what was downloaded before", "engine", c.name, "version", c.Version, "reason", c.reason)
 		}
 		log.Info("chose the engine for bedrock players",
 			"engine", c.name, "version", c.Version, "newestBedrock", c.BedrockVersion)
-		return c.name, path, nil
+		return c.name, c.path, nil
 	}
 	return "", "", errors.Join(problems...)
 }

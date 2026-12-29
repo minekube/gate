@@ -261,7 +261,15 @@ func (r *GeyseriteRunner) makeDataDir() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return dir, os.MkdirAll(dir, 0o700)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return dir, err
+		}
+		// It can also be there and still belong to somebody else.
+		probe, err := os.CreateTemp(dir, ".writable-*")
+		if err != nil {
+			return dir, err
+		}
+		return dir, errors.Join(probe.Close(), os.Remove(probe.Name()))
 	}
 	chosen := r.cfg.GetManaged().Geyserite.DataDir
 	dir, err := makeDir(chosen)
