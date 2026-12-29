@@ -87,12 +87,16 @@ func (r *GeyseriteRunner) EnsureKey(ctx context.Context) error {
 
 // Start returns once players can join, or with the reason why they can't.
 func (r *GeyseriteRunner) Start(ctx context.Context) error {
+	program, err := r.findProgram(ctx)
+	if err != nil {
+		return err
+	}
 	r.mu.Lock()
 	if r.done != nil {
 		r.mu.Unlock()
 		return errors.New("geyserite already running")
 	}
-	process, err := r.prepare()
+	process, err := r.prepare(program)
 	if err != nil {
 		r.mu.Unlock()
 		return err
@@ -187,28 +191,44 @@ type geyseriteProcess struct {
 	config  []byte
 }
 
-func (r *GeyseriteRunner) prepare() (*geyseriteProcess, error) {
+// findProgram returns the path of the program of the config, or else of one that
+// Gate downloads.
+func (r *GeyseriteRunner) findProgram(ctx context.Context) (string, error) {
 	managed := r.cfg.GetManaged()
 	if managed.Geyserite == nil {
-		return nil, fmt.Errorf("the managed engine is %q, not %q", managed.Engine, bconfig.ManagedEngineGeyserite)
+		return "", fmt.Errorf("the managed engine is %q, not %q", managed.Engine, bconfig.ManagedEngineGeyserite)
 	}
 	settings := managed.Geyserite
+	if settings.BinaryPath != "" {
+		program, err := exec.LookPath(settings.BinaryPath)
+		if err != nil {
+			return "", fmt.Errorf("bedrock.managed.geyserite.binaryPath: %w", err)
+		}
+		// It runs in another folder, for which a relative path means something else.
+		return filepath.Abs(program)
+	}
+	if settings.Version == "" {
+		if program, err := exec.LookPath("geyserite"); err == nil {
+			return filepath.Abs(program)
+		}
+	}
+	dir, err := programDir()
+	if err != nil {
+		return "", err
+	}
+	geyserite := geyseriteProgram(dir)
+	if settings.Version != "" {
+		return geyserite.get(ctx, settings.Version)
+	}
+	_, path, err := choose(ctx, r.log, []program{geyserite})
+	return path, err
+}
 
-	program, err := exec.LookPath(settings.BinaryPath)
+func (r *GeyseriteRunner) prepare(program string) (*geyseriteProcess, error) {
+	managed := r.cfg.GetManaged()
+	settings := managed.Geyserite
+	dir, err := r.makeDataDir()
 	if err != nil {
-		return nil, fmt.Errorf("bedrock.managed.geyserite.binaryPath: %w", err)
-	}
-	// It runs in another folder, for which a relative path means something else.
-	program, err = filepath.Abs(program)
-	if err != nil {
-		return nil, err
-	}
-	dir, err := filepath.Abs(settings.DataDir)
-	if err != nil {
-		return nil, err
-	}
-	// The key that players trust is in there, so it isn't for everybody.
-	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("bedrock.managed.geyserite.dataDir: %w", err)
 	}
 	config, err := r.renderConfig(managed.ConfigOverrides)
@@ -228,6 +248,45 @@ func (r *GeyseriteRunner) prepare() (*geyseriteProcess, error) {
 		args:    append(args, settings.ExtraArgs...),
 		config:  config,
 	}, nil
+}
+
+// makeDataDir returns the directory for the data of Geyserite, which exists then.
+// Nobody chose the default one, so it doesn't stop a Gate that can't write to its
+// own directory, such as in a read-only container. The data is then next to the
+// downloaded programs.
+func (r *GeyseriteRunner) makeDataDir() (string, error) {
+	// The key that players trust is in there, so it isn't for everybody.
+	makeDir := func(name string) (string, error) {
+		dir, err := filepath.Abs(name)
+		if err != nil {
+			return "", err
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return dir, err
+		}
+		// It can also be there and still belong to somebody else.
+		probe, err := os.CreateTemp(dir, ".writable-*")
+		if err != nil {
+			return dir, err
+		}
+		return dir, errors.Join(probe.Close(), os.Remove(probe.Name()))
+	}
+	chosen := r.cfg.GetManaged().Geyserite.DataDir
+	dir, err := makeDir(chosen)
+	if err == nil || chosen != bconfig.DefaultGeyserite.DataDir {
+		return dir, err
+	}
+	programs, programsErr := programDir()
+	if programsErr != nil {
+		return "", err
+	}
+	other, otherErr := makeDir(filepath.Join(programs, "geyserite-data"))
+	if otherErr != nil {
+		return "", err
+	}
+	r.log.Warn("can't write to the default dataDir, using another one; keep it between starts, or set bedrock.managed.geyserite.dataDir",
+		"dataDir", other, "reason", err)
+	return other, nil
 }
 
 // renderConfig returns the config.yml. It only has what connects Geyserite to
@@ -275,8 +334,13 @@ func (r *GeyseriteRunner) renderConfig(overrides map[string]any) ([]byte, error)
 // join. If ctx ends, Geyserite sends the players away first.
 func (p *geyseriteProcess) run(ctx context.Context, ready func()) error {
 	// Geyserite writes the updated config back, so each start gets a new one.
-	if err := os.WriteFile(filepath.Join(p.dir, "config.yml"), p.config, 0o600); err != nil {
-		return err
+	// One that belongs to somebody else can only be replaced, and one that is mounted
+	// on its own can only be written into.
+	file := filepath.Join(p.dir, "config.yml")
+	if os.WriteFile(file, p.config, 0o600) != nil {
+		if err := replaceFile(file, p.config, 0o600); err != nil {
+			return err
+		}
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)

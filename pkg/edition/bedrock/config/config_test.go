@@ -353,7 +353,38 @@ func TestManagedGeyseriteDefaults(t *testing.T) {
 	if DefaultGeyserite.ExtraArgs != nil {
 		t.Fatal("the defaults can be changed through a config")
 	}
-	if DefaultManaged.Engine != ManagedEngineGeyserlite {
+}
+
+func TestManagedEngineIsAutoUnlessTheConfigIsMadeForGeyserlite(t *testing.T) {
+	for config, want := range map[string]ManagedEngine{
+		"managed: true":                                                   ManagedEngineAuto,
+		"managed: {enabled: true}":                                        ManagedEngineAuto,
+		"managed: {engine: Auto}":                                         ManagedEngineAuto,
+		"managed: {geyserlite: {}}":                                       ManagedEngineAuto,
+		"managed: {javaPath: java25}":                                     ManagedEngineAuto,
+		"managed: {geyserite: {dataDir: data, version: 0.2.0}}":           ManagedEngineAuto,
+		"managed: {engine: auto, geyserlite: {extraArgs: [-Xmx1g]}}":      ManagedEngineAuto,
+		"managed: {engine: geyserlite}":                                   ManagedEngineGeyserlite,
+		"managed: {mode: embedded}":                                       ManagedEngineGeyserlite,
+		"managed: {version: v0.7.6}":                                      ManagedEngineGeyserlite,
+		"managed: {geyserlite: {binaryPath: /opt/geyserlite/geyserlite}}": ManagedEngineGeyserlite,
+		"managed: {geyserlite: {offline: true}}":                          ManagedEngineGeyserlite,
+		"managed: {engine: auto, geyserlite: {offline: true}}":            ManagedEngineAuto,
+	} {
+		var bedrock BedrockConfig
+		if err := yaml.Unmarshal([]byte("enabled: true\n"+config), &bedrock); err != nil {
+			t.Fatalf("%s: %v", config, err)
+		}
+		cfg := bedrock.ToConfig()
+		managed := cfg.GetManaged()
+		if managed.Engine != want {
+			t.Errorf("%s: the engine is %q, want %q", config, managed.Engine, want)
+		}
+		if managed.Engine == ManagedEngineAuto && managed.Geyserite == nil && !bedrock.Managed.IsBool() {
+			t.Errorf("%s: Geyserite has no settings", config)
+		}
+	}
+	if DefaultManaged.Engine != ManagedEngineAuto {
 		t.Fatalf("the default engine is %q", DefaultManaged.Engine)
 	}
 }

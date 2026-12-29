@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -302,6 +303,65 @@ func TestGeyseriteNeedsItsProgram(t *testing.T) {
 	t.Setenv("PATH", folder)
 	runner.cfg.Managed.Geyserite.BinaryPath = ""
 	require.NoError(t, runner.Start(context.Background()))
+}
+
+func TestGeyseriteConfigOfSomebodyElseIsReplaced(t *testing.T) {
+	runner, dir, _ := newTestGeyserite(t)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	file := filepath.Join(dir, "config.yml")
+	require.NoError(t, os.WriteFile(file, []byte("old"), 0o400))
+	if runtime.GOOS == "windows" {
+		require.NoError(t, os.Chmod(file, 0o600)) // There, a read-only file can't be replaced
+	}
+	require.NoError(t, runner.Start(context.Background()))
+	content, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.NotEqual(t, "old", string(content))
+}
+
+func TestGeyseriteDataDirThatCanNotBeWritten(t *testing.T) {
+	folder, cache := t.TempDir(), t.TempDir()
+	t.Chdir(folder)
+	for _, name := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
+		t.Setenv(name, cache)
+	}
+	runner, _, log := newTestGeyserite(t)
+	geyserite := runner.cfg.Managed.Geyserite
+	geyserite.DataDir = bconfig.DefaultGeyserite.DataDir
+
+	dir, err := runner.makeDataDir()
+	require.NoError(t, err)
+	expected, err := filepath.Abs(geyserite.DataDir)
+	require.NoError(t, err)
+	require.Equal(t, expected, dir)
+	require.Empty(t, log.String())
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+
+	programs, err := programDir()
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" && os.Getuid() != 0 {
+		// It is there, but belongs to somebody else
+		require.NoError(t, os.Chmod(dir, 0o500))
+		other, err := runner.makeDataDir()
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join(programs, "geyserite-data"), other)
+	}
+
+	// A file with its name is in the way on every system, unlike missing rights
+	require.NoError(t, os.Remove(dir))
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	dir, err = runner.makeDataDir()
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(programs, "geyserite-data"), dir)
+	require.DirExists(t, dir)
+	require.Contains(t, log.String(), "can't write to the default dataDir")
+
+	// Who chose a directory gets that one or an error
+	geyserite.DataDir = filepath.Join(folder, ".geyserite", "chosen")
+	_, err = runner.prepare(os.Args[0])
+	require.ErrorContains(t, err, "bedrock.managed.geyserite.dataDir")
 }
 
 func TestGeyseriteConfig(t *testing.T) {

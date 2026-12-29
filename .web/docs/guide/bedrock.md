@@ -48,8 +48,9 @@ gate --config config.yml
 Gate automatically generates encryption keys, downloads Geyser, creates optimized configs, and manages everything for you. The `bedrock: true` shorthand enables both Bedrock support and managed mode in one line.
 :::
 
-Managed Bedrock support is powered by [GeyserLite](/geyserlite/), Minekube's
-native runtime packaging of GeyserMC for Gate.
+Managed Bedrock support is powered by [Geyserite](#the-geyserite-engine), a port of
+Geyser to Rust, or by [GeyserLite](/geyserlite/), Geyser as a native program.
+[Gate picks the one that is up to date](#which-engine-runs).
 
 ## How It Works
 
@@ -64,7 +65,7 @@ Gate's Bedrock support uses a **proxy-in-front-of-proxy** architecture with buil
 3. **Gate** receives translated connections, handles Floodgate authentication internally, and presents them as regular Java players to backend servers by default
 4. **Backend servers** see normal Java Edition connections - no plugins required unless you explicitly enable backend Floodgate compatibility for specific servers
 
-If [ViaLite](/vialite/) is enabled, it runs behind Gate after GeyserLite has
+If [ViaLite](/vialite/) is enabled, it runs behind Gate after Geyser has
 already translated Bedrock traffic to Java protocol. That can help with Java
 backend version differences, but it does not replace Geyser's Bedrock protocol
 support.
@@ -167,9 +168,7 @@ Note: All connections are authenticated via Floodgate keys regardless of the bin
 
 Bedrock Edition is moving from RakNet to NetherNet, and Geyser 26.70 made
 NetherNet the default transport while removing the RakNet-only one. Gate does not
-leave that choice to Geyser's default: **every** managed engine - the default
-GeyserLite engine, the `java` engine that runs a Geyser Standalone jar, and the
-[`geyserite` engine](#the-geyserite-engine) - is rendered an explicit `transport: both`, so a managed Gate keeps serving RakNet
+leave that choice to Geyser's default: **every** [managed engine](#which-engine-runs) is rendered an explicit `transport: both`, so a managed Gate keeps serving RakNet
 clients *and* accepts current NetherNet clients.
 
 `both` means one Bedrock port number serves three sockets. With the default
@@ -233,6 +232,33 @@ on startup - the rendered `bedrock.transport` and `bedrock.webrtc-port` survive
 that migration, which is checked against a current Geyser Standalone jar and not
 just assumed.
 
+### Which engine runs
+
+`bedrock.managed.engine` says which program translates Bedrock:
+
+| Engine       | What it is                                                                                      |
+| ------------ | ----------------------------------------------------------------------------------------------- |
+| `auto`       | The default. Geyserite, or GeyserLite while only that already supports the newest Bedrock        |
+| `geyserite`  | [Geyserite](#the-geyserite-engine), a port of Geyser to Rust that needs a fraction of the memory |
+| `geyserlite` | [GeyserLite](/geyserlite/), the Java code of Geyser as a native program                          |
+| `java`       | The jar of Geyser Standalone, which needs [Java](#managed-mode-options)                          |
+
+With `auto`, Gate looks at each start which Bedrock versions the newest releases of
+Geyserite and GeyserLite support, and downloads the one it takes. Its checksum has to
+be the one of the release. If both support the same, that is Geyserite. Without the
+internet, Gate starts what it has downloaded before. The log says what it took:
+
+```
+chose the engine for bedrock players engine=geyserite version=0.2.0 newestBedrock=26.71
+```
+
+- A config without `engine` that says which GeyserLite to run, for example with
+  `binaryPath` or `version`, keeps GeyserLite.
+- A Gate that is built for Alpine Linux can not run GeyserLite, so it always takes Geyserite.
+- The programs are kept in `gate/bedrock` of the cache folder of the user, which is
+  `/var/cache/gate` in the Docker images. Keep that as a volume, so that Gate also starts
+  without the internet.
+
 ### The Geyserite engine
 
 [Geyserite](https://github.com/minekube/geyserite) is Geyser Standalone, ported
@@ -240,9 +266,7 @@ directly from its source to a single native program: no Java, no JVM options, an
 [a fraction of the memory](https://github.com/minekube/geyserite#100-players-in-40-mb).
 Every packet players get is
 [compared with those of Geyser](https://github.com/minekube/geyserite/blob/main/docs/how-it-works.md#the-same-as-geyser-how-we-check).
-Gate runs it as a child process when you select it. Install the program from its
-[releases](https://github.com/minekube/geyserite/releases) first, as Gate does not
-download it:
+Gate runs it as a child process. Nothing has to be set for that, but you can:
 
 ```yaml
 bedrock:
@@ -251,20 +275,24 @@ bedrock:
     enabled: true
     engine: geyserite # [!code focus]
     geyserite:
-      binaryPath: /opt/geyserite/geyserite
       dataDir: /var/lib/geyserite
       memoryLimit: 512m
 ```
 
 | Option        | Description                                                                     | Default      |
 | ------------- | ------------------------------------------------------------------------------- | ------------ |
-| `binaryPath`  | The program, as a path or a name from `PATH`                                    | `geyserite`  |
-| `dataDir`     | Directory for its config, NetherNet identity, caches and logs                   | `.geyserite` |
+| `binaryPath`  | A program that you installed yourself, as a path or a name from `PATH`. Gate then downloads none | `""` |
+| `version`     | The [release](https://github.com/minekube/geyserite/releases) to download, such as `0.2.0`. Empty means the newest one | `""` |
+| `dataDir`     | Directory for its config, NetherNet identity, caches and logs. If the default can not be written, Gate puts it next to the downloaded programs | `.geyserite` |
 | `memoryLimit` | The most memory it may use. Empty means the limit of the container or the machine | `""`         |
 | `extraArgs`   | Additional arguments                                                            | `[]`         |
 
-Everything else stays as it is: `configOverrides` and the Floodgate key work for
-Geyserite, too. To go back, set `engine` to `geyserlite` and restart Gate. The
+With the engine `geyserite` and neither of the first two, Gate takes `geyserite` from
+`PATH`, and downloads it if there is none. With `auto`, setting one of them means that
+you have chosen Geyserite, and Gate no longer compares.
+
+`configOverrides` and the Floodgate key work the same for all engines. To go from one to
+another, change `engine` and restart Gate. The
 settings of the other engines may stay in the file, Gate only reads those of the
 engine it runs. The fields directly under `managed`, such as `managed.binaryPath`,
 belong to the other engines, and Geyserite does not use them.

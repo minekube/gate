@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.minekube.com/gate/pkg/edition/bedrock/config"
+	"go.minekube.com/gate/pkg/edition/bedrock/geyser/managed"
 )
 
 // Geyserite is a program of its own, so unlike geyserlite it also works in a
@@ -63,12 +64,7 @@ func TestGeyseriteEngineOutlivesItsContextUntilStop(t *testing.T) {
 	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	probe, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := probe.LocalAddr().(*net.UDPAddr).Port
-	_ = probe.Close()
+	port := unusedUDPPort(t)
 
 	dataDir := filepath.Join(t.TempDir(), "data")
 	runner := newGeyseriteManagedRunner(&config.Config{
@@ -100,4 +96,70 @@ func TestGeyseriteEngineOutlivesItsContextUntilStop(t *testing.T) {
 	if _, err := os.Stat(running); !os.IsNotExist(err) {
 		t.Fatalf("Geyserite still runs after Stop: %v", err)
 	}
+}
+
+// Without an engine in the config, Gate starts whichever one the choice names, and
+// passes everything on to it.
+func TestAutoEngineRunsTheChosenOne(t *testing.T) {
+	cfg := &config.Config{FloodgateKeyPath: filepath.Join(t.TempDir(), "floodgate.pem"), Managed: &config.ManagedGeyser{
+		Enabled: true, Geyserite: &config.Geyserite{DataDir: t.TempDir()},
+		ConfigOverrides: map[string]any{"bedrock": map[string]any{"address": "127.0.0.1", "port": unusedUDPPort(t)}},
+	}}
+	runner, err := newManagedRunner(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auto, ok := runner.(*autoManagedRunner)
+	if !ok {
+		t.Fatalf("newManagedRunner() = %T, want *autoManagedRunner", runner)
+	}
+	if err := auto.EnsureKey(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if auto.Done() != nil || auto.Err() != nil {
+		t.Fatal("something runs before the start")
+	}
+	auto.Stop() // of a start that failed
+
+	unavailable := errors.New("nothing to start")
+	auto.choose = func(context.Context) (*config.Config, error) { return nil, unavailable }
+	if err := auto.Start(context.Background()); !errors.Is(err, unavailable) {
+		t.Fatalf("Start() error = %v, want the reason of the choice", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in for Geyserite is a shell script")
+	}
+	program := filepath.Join(t.TempDir(), "geyserite")
+	script := "#!/bin/sh\n[ \"$1\" = --health ] && exit 0\ntrap 'exit 0' TERM\nwhile :; do sleep 0.05; done\n"
+	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	auto.choose = func(ctx context.Context) (*config.Config, error) {
+		cfg.Managed.Geyserite.BinaryPath = program
+		return managed.Choose(ctx, cfg, geyserliteAvailable)
+	}
+	if err := auto.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if _, ok := auto.runner().(*geyseriteManagedRunner); !ok {
+		t.Fatalf("it runs %T, want Geyserite", auto.runner())
+	}
+	done := auto.Done()
+	auto.Stop()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Geyserite still runs after Stop")
+	}
+}
+
+func unusedUDPPort(t *testing.T) int {
+	t.Helper()
+	probe, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	return probe.LocalAddr().(*net.UDPAddr).Port
 }

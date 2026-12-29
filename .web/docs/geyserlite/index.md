@@ -6,9 +6,10 @@ description: "GeyserLite is the managed runtime Gate uses to provide Bedrock cro
 # GeyserLite
 
 GeyserLite is Minekube's managed runtime packaging for
-[GeyserMC](https://geysermc.org/). Gate uses it for Bedrock cross-play without
-requiring operators to run and wire a separate Geyser process for the common
-case.
+[GeyserMC](https://geysermc.org/). It is one of the
+[engines](/guide/bedrock#which-engine-runs) that Gate runs for Bedrock cross-play, without
+requiring operators to run and wire a separate Geyser process. By default, Gate takes it
+while it supports a newer Bedrock than [Geyserite](/guide/bedrock#the-geyserite-engine).
 
 For operator setup and configuration examples, use the
 [Bedrock support guide](/guide/bedrock).

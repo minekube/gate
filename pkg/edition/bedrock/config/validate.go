@@ -73,15 +73,15 @@ func (c *Config) Validate() (warns []error, errs []error) {
 	// Validate managed mode options
 	if managed.Enabled {
 		switch managed.Engine {
-		case "", ManagedEngineGeyserlite, ManagedEngineJava:
+		case "", ManagedEngineAuto, ManagedEngineGeyserlite, ManagedEngineJava:
 		case ManagedEngineGeyserite:
 			if managed.BinaryPath != "" || len(managed.ExtraArgs) != 0 {
 				w("binaryPath and extraArgs directly under managed are not used by the engine %q, set them under managed.geyserite",
 					ManagedEngineGeyserite)
 			}
 		default:
-			e("Invalid managed engine %q, use %q, %q or %q", managed.Engine,
-				ManagedEngineGeyserlite, ManagedEngineGeyserite, ManagedEngineJava)
+			e("Invalid managed engine %q, use %q, %q, %q or %q", managed.Engine,
+				ManagedEngineAuto, ManagedEngineGeyserlite, ManagedEngineGeyserite, ManagedEngineJava)
 		}
 		if managed.Mode != "" && managed.Mode != "embedded" && managed.Mode != "subprocess" {
 			e("Invalid managed mode %q, use \"embedded\" or \"subprocess\"", managed.Mode)
