@@ -1007,7 +1007,11 @@ func (c *clientPlaySessionHandler) handleFinishedUpdate(p *config.FinishedUpdate
 		c.configSwitchFuture.Complete(nil)
 		return
 	}
-	serverConn := c.player.connectedServer()
+	// Target the in-flight connection too: during a KickedFromServerEvent redirect
+	// the target is dialled but not yet the player's connected server, so looking
+	// only at connectedServer() dropped the client's reconfiguration ack and parked
+	// the backend's configuration.
+	serverConn := c.player.connectionInFlightOrConnectedServer()
 	if serverConn != nil {
 		smc, ok := serverConn.ensureConnected()
 		if ok {
