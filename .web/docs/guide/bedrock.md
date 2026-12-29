@@ -189,6 +189,7 @@ Every value stays overridable. Gate fills in only what your config leaves out:
 
 ```yaml
 bedrock:
+  enabled: true
   managed:
     enabled: true
     configOverrides:
@@ -234,13 +235,18 @@ just assumed.
 
 ### The Geyserite engine
 
-Geyserite is a port of Geyser Standalone to a single native program: no Java, no
-JVM options, and no library to load. Gate runs it as a child process when you
-select it, and GeyserLite stays the default. Gate does not download Geyserite, so
-install the program first:
+[Geyserite](https://github.com/minekube/geyserite) is Geyser Standalone, ported
+directly from its source to a single native program: no Java, no JVM options, and
+[a fraction of the memory](https://github.com/minekube/geyserite#100-players-in-40-mb).
+Every packet players get is
+[compared with those of Geyser](https://github.com/minekube/geyserite/blob/main/docs/how-it-works.md#the-same-as-geyser-how-we-check).
+Gate runs it as a child process when you select it. Install the program from its
+[releases](https://github.com/minekube/geyserite/releases) first, as Gate does not
+download it:
 
 ```yaml
 bedrock:
+  enabled: true
   managed:
     enabled: true
     engine: geyserite # [!code focus]
@@ -443,6 +449,7 @@ Override any Geyser configuration option using `configOverrides`. For a complete
 
 ```yaml [Performance Tuning]
 bedrock:
+  enabled: true
   managed:
     enabled: true
     configOverrides:
@@ -458,6 +465,7 @@ bedrock:
 
 ```yaml [Custom Branding]
 bedrock:
+  enabled: true
   managed:
     enabled: true
     configOverrides:
@@ -471,6 +479,7 @@ bedrock:
 
 ```yaml [Debug Mode]
 bedrock:
+  enabled: true
   managed:
     enabled: true
     configOverrides:
@@ -482,6 +491,7 @@ bedrock:
 
 ```yaml [Custom Port with Shorthand]
 bedrock:
+  enabled: true
   managed:
     enabled: true
     configOverrides:
@@ -1029,6 +1039,7 @@ Enable detailed logging for troubleshooting:
 
 ```yaml [config.yml]
 bedrock:
+  enabled: true
   managed:
     enabled: true
     configOverrides:
