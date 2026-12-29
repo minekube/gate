@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.85.1](https://github.com/minekube/gate/compare/v0.85.0...v0.85.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **java/proxy:** forward the client's reconfiguration ack to the in-flight redirect target ([#1463](https://github.com/minekube/gate/issues/1463)) ([81350c2](https://github.com/minekube/gate/commit/81350c2eaf2f01a9964a2946b8cba7c9f7e29efe))
+
 ## [0.85.0](https://github.com/minekube/gate/compare/v0.84.18...v0.85.0) (2026-12-27)
 
 
