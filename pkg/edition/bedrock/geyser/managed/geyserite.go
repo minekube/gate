@@ -334,8 +334,13 @@ func (r *GeyseriteRunner) renderConfig(overrides map[string]any) ([]byte, error)
 // join. If ctx ends, Geyserite sends the players away first.
 func (p *geyseriteProcess) run(ctx context.Context, ready func()) error {
 	// Geyserite writes the updated config back, so each start gets a new one.
-	if err := replaceFile(filepath.Join(p.dir, "config.yml"), p.config, 0o600); err != nil {
-		return err
+	// One that belongs to somebody else can only be replaced, and one that is mounted
+	// on its own can only be written into.
+	file := filepath.Join(p.dir, "config.yml")
+	if os.WriteFile(file, p.config, 0o600) != nil {
+		if err := replaceFile(file, p.config, 0o600); err != nil {
+			return err
+		}
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
