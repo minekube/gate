@@ -1,0 +1,72 @@
+# Deploys the docs in `.web` as a Cloudflare Worker: https://gate.minekube.com after each change on
+# master, and by hand also the canary at https://gate-docs-canary.minekube.com. `.web/README.md`
+# describes the setup. web.yml has the checks for pull requests; the green "Cloudflare Pages" check on
+# them is about the former site and publishes nothing.
+name: web-deploy
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - .web/**
+      - .github/workflows/web-deploy.yml
+  workflow_dispatch:
+    inputs:
+      target:
+        description: production only works from master
+        type: choice
+        options: [canary, production]
+        default: canary
+
+permissions: {}
+
+concurrency:
+  group: web-deploy-${{ inputs.target || 'production' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy docs
+    if: github.ref == 'refs/heads/master' || inputs.target == 'canary'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: .web
+    steps:
+      - name: Checkout
+        # v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        # v6
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        with:
+          package_json_file: .web/package.json
+
+      - name: Set up Node
+        # v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the docs and the Worker
+        run: pnpm run build:worker
+
+      # The namespaces of GITHUB_CACHE are not secret, and differ so that the canary can't fill the
+      # cache of the real site.
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          GITHUB_CACHE_KV_NAMESPACE_ID: ${{ inputs.target == 'canary' && 'deee5efbec2447cc9578061411ad91f4' || 'bb52b8a4ec434908a275405672230219' }}
+          SCRIPT: ${{ inputs.target == 'canary' && 'deploy:worker:canary' || 'deploy:worker' }}
+        run: pnpm run "$SCRIPT"

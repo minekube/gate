@@ -60,7 +60,11 @@ const guideSidebar = [
         link: '/guide/bedrock',
       },
       {
-        text: 'GeyserLite',
+        text: 'Geyserite',
+        link: 'https://connect.minekube.com/geyserite/',
+      },
+      {
+        text: 'GeyserLite (retired)',
         link: '/geyserlite/',
       },
       {

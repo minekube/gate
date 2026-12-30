@@ -240,7 +240,7 @@ just assumed.
 | ------------ | ----------------------------------------------------------------------------------------------- |
 | `auto`       | The default. Geyserite, or GeyserLite while only that already supports the newest Bedrock        |
 | `geyserite`  | [Geyserite](#the-geyserite-engine), a port of Geyser to Rust that needs a fraction of the memory |
-| `geyserlite` | [GeyserLite](/geyserlite/), the Java code of Geyser as a native program                          |
+| `geyserlite` | [GeyserLite](/geyserlite/), the Java code of Geyser as a native program. It is retired           |
 | `java`       | The jar of Geyser Standalone, which needs [Java](#managed-mode-options)                          |
 
 With `auto`, Gate looks at each start which Bedrock versions the newest releases of
@@ -261,7 +261,7 @@ chose the engine for bedrock players engine=geyserite version=0.2.0 newestBedroc
 
 ### The Geyserite engine
 
-[Geyserite](https://github.com/minekube/geyserite) is Geyser Standalone, ported
+[Geyserite](https://connect.minekube.com/geyserite/) is Geyser Standalone, ported
 directly from its source to a single native program: no Java, no JVM options, and
 [a fraction of the memory](https://github.com/minekube/geyserite#100-players-in-40-mb).
 Every packet players get is

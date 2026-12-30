@@ -60,17 +60,18 @@ served using any static content hosting service.
 Our docs are deployed as Cloudflare Workers Static Assets. The isolated canary
 uses `wrangler.canary.jsonc` and the `gate-docs-canary.minekube.com` custom
 domain. The production configuration in `wrangler.jsonc` attaches the
-`gate.minekube.com` custom domain; deploy it only after canary verification
-passes.
+`gate.minekube.com` custom domain.
 
-The previous Cloudflare Pages deployment remains available as the rollback
-target until the Worker is verified in production.
+`.github/workflows/web-deploy.yml` deploys production after each change of
+`.web` on master. Run it by hand to deploy a branch to the canary first. It
+needs the secret `CLOUDFLARE_API_TOKEN` with the permission "Workers Scripts:
+Edit" and the variable `CLOUDFLARE_ACCOUNT_ID`.
 
 The Worker marks HTML and custom 404 responses `no-store` so a deployment
 cannot leave an old HTML shell pointing at retired content-hashed assets.
 Hashed static assets retain the cache policy supplied by Workers Static Assets.
 
-Worker deployments use the pinned Wrangler toolchain. Set
+To deploy from your machine instead, use the pinned Wrangler toolchain. Set
 `GITHUB_CACHE_KV_NAMESPACE_ID` to the existing `GITHUB_CACHE` Workers KV
 namespace ID in the deployment environment. Before the first uncached API
 request, provision the existing GitHub App private key as a secret on each
