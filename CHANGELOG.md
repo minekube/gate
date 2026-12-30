@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.87.3](https://github.com/minekube/gate/compare/v0.87.2...v0.87.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* **bedrock:** keep any backend Floodgate from kicking Bedrock players for their skin ([#1485](https://github.com/minekube/gate/issues/1485)) ([f478976](https://github.com/minekube/gate/commit/f478976040c72537ee7230665f43c92590c44287))
+
 ## [0.87.2](https://github.com/minekube/gate/compare/v0.87.1...v0.87.2) (2026-12-30)
 
 
