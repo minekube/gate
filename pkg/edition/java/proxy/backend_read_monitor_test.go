@@ -19,11 +19,25 @@ import (
 type logCapture struct {
 	mu    sync.Mutex
 	lines []string
+	hook  func(line string)
 }
 
 func (c *logCapture) log(prefix, args string) {
+	line := strings.TrimSpace(prefix + " " + args)
 	c.mu.Lock()
-	c.lines = append(c.lines, strings.TrimSpace(prefix+" "+args))
+	c.lines = append(c.lines, line)
+	hook := c.hook
+	c.mu.Unlock()
+	if hook != nil {
+		hook(line)
+	}
+}
+
+// onLine calls hook for every line from now on, on the goroutine that logs it. So
+// it can hold up that goroutine at a known place.
+func (c *logCapture) onLine(hook func(line string)) {
+	c.mu.Lock()
+	c.hook = hook
 	c.mu.Unlock()
 }
 

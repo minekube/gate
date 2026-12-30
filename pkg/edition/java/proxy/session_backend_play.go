@@ -167,7 +167,7 @@ func (s *serverConnection) failOver(log logr.Logger) {
 	if s.gracefulDisconnect.Load() {
 		return
 	}
-	if s.player.supersededBy(s) || !s.player.Active() {
+	if (s.player.supersededBy(s) && s.player.connectedServer() != s) || !s.player.Active() {
 		// Stale backend teardown: never fail over or disconnect the player
 		// because of a connection they have already left.
 		s.disconnect()
@@ -188,7 +188,13 @@ func (s *serverConnection) failOver(log logr.Logger) {
 	}
 	s.disconnect()
 	if !s.player.proxy.Config().FailoverOnUnexpectedServerDisconnect {
-		s.player.Disconnect(reason)
+		var disconnect func()
+		disconnect = func() {
+			if !s.player.leftBehind(s, disconnect) {
+				s.player.Disconnect(reason)
+			}
+		}
+		disconnect()
 		return
 	}
 	// This can run on the client's reader, when it was a write of it that found the

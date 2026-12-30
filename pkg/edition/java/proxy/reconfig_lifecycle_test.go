@@ -34,8 +34,10 @@ const reconfigPlayerName = "Reconfig"
 type reconfigClient struct {
 	conn        net.Conn
 	startDelay  time.Duration // before it answers to the start of a configuration
+	startWait   chan struct{} // what the answer to the start of a configuration waits for
 	finishDelay time.Duration // before it answers to the end of a configuration
 	finishWait  chan struct{} // what the answer to every end but the first waits for
+	packsDelay  time.Duration // before it answers which packs it knows
 
 	mu     sync.Mutex  // guards writes
 	events chan string // what the client is told, see run
@@ -56,6 +58,10 @@ func (c *reconfigClient) run(t *testing.T) {
 	var (
 		idConfigFinish     = swID(t, protocol, state.Config, &config.FinishedUpdate{})
 		idConfigDisconnect = swID(t, protocol, state.Config, &packet.Disconnect{})
+		idAskPacks         = swID(t, protocol, state.Config, &config.KnownPacks{})
+		idKnownPacks       = swServerBoundID(t, protocol, state.Config, &config.KnownPacks{})
+		idConfigPack       = swID(t, protocol, state.Config, &packet.ResourcePackRequest{})
+		idConfigPackDone   = swServerBoundID(t, protocol, state.Config, &packet.ResourcePackResponse{})
 		idPlayStart        = swID(t, protocol, state.Play, &config.StartUpdate{})
 		idPlayJoin         = swID(t, protocol, state.Play, &packet.JoinGame{})
 		idPlayDisconnect   = swID(t, protocol, state.Play, &packet.Disconnect{})
@@ -84,9 +90,17 @@ func (c *reconfigClient) run(t *testing.T) {
 					}
 					c.write(idFinished)
 				}(ends == 1)
+			case current == state.Config && id == idAskPacks:
+				time.Sleep(c.packsDelay)
+				c.write(idKnownPacks, body...)
+			case current == state.Config && id == idConfigPack:
+				c.write(idConfigPackDone, append(body[:16:16], 0)...) // loaded
 			case current == state.Play && id == idPlayStart:
 				c.events <- "start"
 				time.Sleep(c.startDelay)
+				if c.startWait != nil {
+					<-c.startWait
+				}
 				c.write(idStarted)
 				current = state.Config
 			case current == state.Play && id == idPlayJoin:

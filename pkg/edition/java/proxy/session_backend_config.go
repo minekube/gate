@@ -77,6 +77,11 @@ func (b *backendConfigSessionHandler) HandlePacket(pc *proto.PacketContext) {
 		b.handleRemoveResourcePackRequest(p)
 	case *config.FinishedUpdate:
 		b.handleFinishedUpdate(p)
+	case *config.KnownPacks:
+		if h, ok := b.serverConn.player.ActiveSessionHandler().(*clientConfigSessionHandler); ok {
+			h.packsAsked(b.serverConn)
+		}
+		b.forwardToPlayer(pc, nil)
 	case *config.TagsUpdate:
 		b.forwardToPlayer(pc, nil)
 	case *config.RegistrySync:

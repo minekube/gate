@@ -242,6 +242,18 @@ func (p *connectedPlayer) connectionInFlightOrConnectedServer() *serverConnectio
 	return p.connectedServer_
 }
 
+// configuringServer returns the server the client in its configuration belongs to.
+// A switch disconnects the current server before it sends the client there, so a
+// current server that is still connected is reconfiguring the client itself.
+func (p *connectedPlayer) configuringServer() *serverConnection {
+	if current := p.connectedServer(); current != nil {
+		if conn := current.conn(); conn != nil && !netmc.Closed(conn) {
+			return current
+		}
+	}
+	return p.connectionInFlightOrConnectedServer()
+}
+
 // ownsConnection reports whether conn is the player's in-flight connection or
 // its current connected server. A superseded serverConnection is owned by
 // neither and must not install state, route packets, or drive failover.
@@ -257,7 +269,8 @@ func (p *connectedPlayer) ownsConnection(conn *serverConnection) bool {
 // supersededBy reports whether another in-flight or connected server now
 // belongs to the player, so a late result for conn must not disturb it. The
 // server the player is about to leave for conn is not such a server: if conn
-// fails, the player is still on it and has to be told why.
+// fails, the player is still on it and has to be told why. Unless that server was
+// lost as well: then its loss is what moves the player on, see leaveToSwitch.
 func (p *connectedPlayer) supersededBy(conn *serverConnection) bool {
 	if conn == nil {
 		return false
@@ -265,7 +278,37 @@ func (p *connectedPlayer) supersededBy(conn *serverConnection) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return (p.connInFlight != nil && p.connInFlight != conn) ||
+		(conn.replaces != nil && conn.replaces.failedOver) ||
 		(p.connectedServer_ != nil && p.connectedServer_ != conn && p.connectedServer_ != conn.replaces)
+}
+
+// leaveToSwitch reports whether the player, who lost their current server conn, is
+// left to a switch that is on its way. If that switch fails, f takes care of them.
+// Otherwise the caller has to do so now.
+func (p *connectedPlayer) leaveToSwitch(conn *serverConnection, f func()) bool {
+	p.mu.Lock()
+	if conn == nil || p.connectedServer_ != conn {
+		p.mu.Unlock()
+		return false
+	}
+	if p.connInFlight == nil {
+		conn.failedOver = true
+		p.mu.Unlock()
+		return false
+	}
+	conn.onSwitchFailed = f
+	p.mu.Unlock()
+	if h, ok := p.ActiveSessionHandler().(*clientConfigSessionHandler); ok {
+		h.serverLost()
+	}
+	return true
+}
+
+// leftBehind reports whether the loss of conn is nothing the caller has to act on
+// now: the player is on another server, or left to a switch, see leaveToSwitch.
+func (p *connectedPlayer) leftBehind(conn *serverConnection, f func()) bool {
+	return p.leaveToSwitch(conn, f) ||
+		(conn != nil && conn != p.connectedServer() && p.supersededBy(conn))
 }
 
 // clearConnectedServerIf clears the current connected server only if it is
@@ -312,7 +355,9 @@ func (p *connectedPlayer) claimInFlightConnection(server *registeredServer, prev
 		return nil, AlreadyConnectedConnectionStatus, false
 	}
 	conn := newServerConnection(server, previousServer, p)
-	conn.replaces = p.connectedServer_
+	if current := p.connectedServer_; current != nil && !current.failedOver {
+		conn.replaces = current
+	}
 	p.connInFlight = conn
 	p.connInFlightStart = time.Now()
 	return conn, SuccessConnectionStatus, true
@@ -868,9 +913,20 @@ func (p *connectedPlayer) config() *config.Config {
 // It does nothing if the client has already been asked to: the server the player
 // was on can be lost before the client has answered.
 func (p *connectedPlayer) switchToConfigState() {
-	if h, ok := p.ActiveSessionHandler().(*clientPlaySessionHandler); ok && !h.configStarted.CompareAndSwap(false, true) {
-		return
+	switch h := p.ActiveSessionHandler().(type) {
+	case *clientPlaySessionHandler:
+		if !h.configStarted.CompareAndSwap(false, true) {
+			return
+		}
+	case *clientConfigSessionHandler:
+		return // it has answered already
 	}
+	p.startConfiguration()
+}
+
+// startConfiguration asks the client in play to go back to its configuration. That
+// may be done once per clientPlaySessionHandler, see configStarted.
+func (p *connectedPlayer) startConfiguration() {
 	if p.bundleHandler.InBundleSession() {
 		p.bundleHandler.ToggleBundleSession()
 		if err := p.BufferPacket(new(packet.BundleDelimiter)); err != nil {
@@ -976,7 +1032,7 @@ func (p *connectedPlayer) BundleHandler() *resourcepack.BundleDelimiterHandler {
 }
 
 func (p *connectedPlayer) BackendInFlight() proto.PacketWriter {
-	if connInFlight := p.connectionInFlight(); connInFlight != nil {
+	if connInFlight := p.connectionInFlight(); connInFlight != nil && connInFlight == p.configuringServer() {
 		if mcConn := connInFlight.conn(); mcConn != nil {
 			return mcConn
 		}

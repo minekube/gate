@@ -246,6 +246,11 @@ type serverConnection struct {
 	previousServer *registeredServer // nil-able
 	// replaces is the connection the player leaves if this one succeeds, guarded by player.mu
 	replaces *serverConnection
+	// onSwitchFailed takes care of the player, who lost this connection while a
+	// switch was on its way, and failedOver says that this has begun. Both are
+	// guarded by player.mu, see leaveToSwitch.
+	onSwitchFailed func()
+	failedOver     bool
 
 	completedJoin      atomic.Bool
 	gracefulDisconnect atomic.Bool

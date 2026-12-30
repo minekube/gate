@@ -86,6 +86,7 @@ func newRateLimitProxy(t *testing.T, quota config.Quota) (*Proxy, net.Listener, 
 }
 
 // runLogin drives one handshake+login through the real HandleConn entry point.
+// Without a username it stops after the handshake.
 func runLogin(t *testing.T, p *Proxy, ln net.Listener, username string) rateLimitAttempt {
 	t.Helper()
 
@@ -117,7 +118,9 @@ func runLogin(t *testing.T, p *Proxy, ln net.Listener, username string) rateLimi
 	// A limiter may close the connection before these writes land, so write
 	// errors are not fatal: whatever the proxy already queued is read below.
 	_ = writeTunnelHandshake(client, "127.0.0.1", 25565, int(version.Minecraft_1_20.Protocol))
-	_ = writeServerLogin(client, username)
+	if username != "" {
+		_ = writeServerLogin(client, username)
+	}
 
 	var outcome rateLimitAttempt
 	deadline := time.Now().Add(10 * time.Second)
@@ -167,7 +170,11 @@ func TestLoginRateLimitIsLogged(t *testing.T) {
 
 	// Second login from the same block is denied and - the point of this test -
 	// the operator gets a log line about it.
-	second := runLogin(t, p, ln, "LimiterSecond")
+	//
+	// The denial comes right after the handshake. A login that is still unread when
+	// Gate closes the connection resets it, and Windows then drops the kick that the
+	// client has received but not read yet.
+	second := runLogin(t, p, ln, "")
 	if !logs.contains("login exceeded rate limit") {
 		t.Fatalf("rate-limited login was not logged; outcome %+v; captured log lines: %v", second, logs.lines)
 	}
