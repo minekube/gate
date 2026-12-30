@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.87.2](https://github.com/minekube/gate/compare/v0.87.1...v0.87.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **java:** keep a server switch intact when the last server is not done ([#1480](https://github.com/minekube/gate/issues/1480)) ([9c03079](https://github.com/minekube/gate/commit/9c030796a5014675cd8b66eb099b029674fcc547))
+
 ## [0.87.1](https://github.com/minekube/gate/compare/v0.87.0...v0.87.1) (2026-12-30)
 
 
