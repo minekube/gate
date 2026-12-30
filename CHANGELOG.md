@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.87.1](https://github.com/minekube/gate/compare/v0.87.0...v0.87.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **java:** end the configuration of every server only after the client finished ([#1473](https://github.com/minekube/gate/issues/1473)) ([bc97f51](https://github.com/minekube/gate/commit/bc97f517e22bf56def5508a78dd519dc1966224a))
+
 ## [0.87.0](https://github.com/minekube/gate/compare/v0.86.1...v0.87.0) (2026-12-29)
 
 
