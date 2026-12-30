@@ -147,30 +147,54 @@ func (b *backendPlaySessionHandler) Disconnected() {
 	// Removal is scoped to this connection: an obsolete connection's teardown
 	// must not evict a newer registration on the same backend server.
 	b.serverConn.server.players.removeConn(b.serverConn, b.serverConn.player)
-	if b.serverConn.gracefulDisconnect.Load() || b.exceptionTriggered.Load() {
+	if b.exceptionTriggered.Load() {
 		return
 	}
-	if b.serverConn.player.supersededBy(b.serverConn) || !b.serverConn.player.Active() {
+	b.serverConn.failOver(b.log)
+}
+
+// claimPlayer reports whether the caller is the one to take care of the player
+// after their current server kicked them or was lost. The kick, the end of the
+// connection and a failed write can all notice it, at the same time and on
+// different goroutines, but the player must be moved on only once.
+func (s *serverConnection) claimPlayer() bool {
+	return s.playerMovedOn.CompareAndSwap(false, true)
+}
+
+// failOver moves the player on after the connection to the server they are on
+// was lost: to another server if there is one, or out of the proxy.
+func (s *serverConnection) failOver(log logr.Logger) {
+	if s.gracefulDisconnect.Load() {
+		return
+	}
+	if s.player.supersededBy(s) || !s.player.Active() {
 		// Stale backend teardown: never fail over or disconnect the player
 		// because of a connection they have already left.
-		b.serverConn.disconnect()
+		s.disconnect()
+		return
+	}
+	if !s.claimPlayer() {
 		return
 	}
 	// If Gate itself ended this connection on a configured budget, say so
 	// instead of reporting an internal error: it is the difference between "the
 	// server stopped responding" and "the proxy broke".
 	var reason component.Component = internalServerConnectionError
-	if kind, budget, ok := netmc.DeadlineClose(b.serverConn.conn()); ok {
+	if kind, budget, ok := netmc.DeadlineClose(s.conn()); ok {
 		reason = backendDeadlineReason(kind)
-		b.log.Info("backend connection closed on a configured deadline",
+		log.Info("backend connection closed on a configured deadline",
 			"closeKind", string(kind), "budget", budget,
-			"backend", b.serverConn.server.ServerInfo().Name())
+			"backend", s.server.ServerInfo().Name())
 	}
-	if b.proxy().Config().FailoverOnUnexpectedServerDisconnect {
-		b.serverConn.player.handleDisconnectWithReasonFrom(b.serverConn, b.serverConn.server, reason, true)
-	} else {
-		b.serverConn.player.Disconnect(reason)
+	s.disconnect()
+	if !s.player.proxy.Config().FailoverOnUnexpectedServerDisconnect {
+		s.player.Disconnect(reason)
+		return
 	}
+	// This can run on the client's reader, when it was a write of it that found the
+	// connection closed. The next server waits for answers of the client, so the
+	// reader must go on.
+	go s.player.handleDisconnectWithReasonFrom(s, s.server, reason, true)
 }
 
 // backendDeadlineReason is the reason a player is shown when Gate closed the
@@ -191,7 +215,9 @@ func (b *backendPlaySessionHandler) handleKeepAlive(p *packet.KeepAlive, pc *pro
 
 func (b *backendPlaySessionHandler) handleDisconnect(p *packet.Disconnect) {
 	b.serverConn.disconnect()
-	b.serverConn.player.handleDisconnectFrom(b.serverConn, b.serverConn.server, p, true)
+	if b.serverConn.claimPlayer() {
+		b.serverConn.player.handleDisconnectFrom(b.serverConn, b.serverConn.server, p, true)
+	}
 }
 
 func (b *backendPlaySessionHandler) handleStartUpdate(_ *config.StartUpdate) {

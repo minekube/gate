@@ -249,6 +249,9 @@ type serverConnection struct {
 
 	completedJoin      atomic.Bool
 	gracefulDisconnect atomic.Bool
+	// playerMovedOn is claimed by the one who takes care of the player after
+	// their current server is gone, see claimPlayer.
+	playerMovedOn atomic.Bool
 	// switchJoinPending is armed when a proxy-style reconfiguration cycle on this
 	// reused backend connection completed (the backend is a proxy behind Gate,
 	// e.g. a Connect tunnel, doing a /server switch). The next JoinGame from the
@@ -773,7 +776,11 @@ func (s *serverConnection) active() bool {
 func (s *serverConnection) disconnect() {
 	s.mu.Lock()
 	conn := s.connection
-	s.gracefulDisconnect.Store(true)
+	if conn == nil || !netmc.Closed(conn) {
+		// A connection that was lost before stays lost: marking it now would keep
+		// the handler of the loss from moving the player on.
+		s.gracefulDisconnect.Store(true)
+	}
 	s.connection = nil // nil means not connected
 	s.mu.Unlock()
 	if conn == nil || netmc.Closed(conn) {

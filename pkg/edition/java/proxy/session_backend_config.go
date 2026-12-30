@@ -96,12 +96,15 @@ func (b *backendConfigSessionHandler) HandlePacket(pc *proto.PacketContext) {
 				b.serverConn.player.Protocol(), b.serverConn.server, true,
 			)
 			b.requestCtx.result(result, nil)
+			b.serverConn.disconnect()
 		} else {
 			// If the player receives a DisconnectPacket without a connection to a server in progress,
 			// it means that the backend server has kicked the player during reconfiguration
-			b.serverConn.player.handleDisconnectFrom(b.serverConn, b.serverConn.server, p, true)
+			b.serverConn.disconnect()
+			if b.serverConn.claimPlayer() {
+				b.serverConn.player.handleDisconnectFrom(b.serverConn, b.serverConn.server, p, true)
+			}
 		}
-		b.serverConn.disconnect()
 	case *packet.Transfer:
 		b.handleTransfer(p)
 	case *cookie.CookieStore:
@@ -143,6 +146,12 @@ func (b *backendConfigSessionHandler) Disconnected() {
 	// visible as a generic disconnect.
 	b.serverConn.reportStalledBackend(b.log)
 	b.requestCtx.result(nil, errors.New("unexpectedly disconnected from remote server"))
+	if b.serverConn == b.serverConn.player.connectedServer() {
+		// The server the player is already on was reconfiguring them. Their
+		// connection request ended long ago, so nobody else moves them on.
+		b.serverConn.server.players.removeConn(b.serverConn, b.serverConn.player)
+		b.serverConn.failOver(b.log)
+	}
 }
 
 func (b *backendConfigSessionHandler) handleResourcePackRequest(p *packet.ResourcePackRequest) {
@@ -195,10 +204,27 @@ func (b *backendConfigSessionHandler) handleFinishedUpdate(p *config.FinishedUpd
 		if !ok {
 			return
 		}
+		reconfigured := b.serverConn == player.connectedServer()
 		failed := func(err error) {
 			b.log.Error(err, "error writing finished update packet")
+			if reconfigured {
+				b.serverConn.failOver(b.log)
+				return
+			}
 			b.serverConn.disconnect()
 			b.requestCtx.result(nil, fmt.Errorf("error writing finished update packet: %w", err))
+		}
+		if reconfigured {
+			// The client cleared the tab list. This has to be done before the backend
+			// is answered, as it sends the entries of the next server right away.
+			//  TODO: Restore changes done via TabList API
+			header, footer := player.tabList.HeaderFooter()
+			if err := tablist.SendHeaderFooter(player, header, footer); err != nil {
+				b.log.Error(err, "error sending tab list header/footer")
+			}
+			if err := player.tabList.RemoveAll(); err != nil {
+				b.log.Error(err, "error removing all tab list entries")
+			}
 		}
 		// This runs beside the read loop of the backend, which may answer with its
 		// JoinGame right away. So the packet is encoded now, while this is still the
@@ -208,7 +234,7 @@ func (b *backendConfigSessionHandler) handleFinishedUpdate(p *config.FinishedUpd
 			return
 		}
 
-		if b.serverConn == player.connectedServer() {
+		if reconfigured {
 			// This connection is a proxy behind Gate reconfiguring an already
 			// connected player on the same connection (e.g. a /server switch on a
 			// Connect tunnel). The switch's JoinGame will arrive on this
@@ -225,21 +251,6 @@ func (b *backendConfigSessionHandler) handleFinishedUpdate(p *config.FinishedUpd
 			}
 			if err := smc.Flush(); err != nil {
 				failed(err)
-				return
-			}
-
-			header, footer := player.tabList.HeaderFooter()
-			err := tablist.SendHeaderFooter(player, header, footer)
-			if err != nil {
-				b.log.Error(err, "error sending tab list header/footer")
-				return
-			}
-
-			// The client cleared the tab list.
-			//  TODO: Restore changes done via TabList API
-			err = player.tabList.RemoveAll()
-			if err != nil {
-				b.log.Error(err, "error removing all tab list entries")
 				return
 			}
 		} else {
