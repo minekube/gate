@@ -102,13 +102,56 @@ func TestClientPluginMessageKeptForLinkedBackendFloodgateSession(t *testing.T) {
 }
 
 // Without Velocity forwarding the backend Floodgate assigns the player UUID
-// itself, so it resolves every session whatever identity Gate picked.
+// itself, so it resolves every session it got the Floodgate data of, whatever
+// identity Gate picked.
 func TestClientPluginMessageKeptWithoutVelocityForwarding(t *testing.T) {
 	data := testBedrockData()
 	i := backendFloodgateIntegration(t, jconfig.NoneForwardingMode, true, "lobby")
 	player := bedrockFilterPlayer(t, jconfig.NoneForwardingMode, data, xuidIdentity(t, data))
 
-	require.True(t, i.AllowClientPluginMessage(floodgate.SkinChannel, player, testBackendTarget("lobby")))
+	for _, channel := range []string{floodgate.SkinChannel, floodgate.FormChannel} {
+		require.True(t, i.AllowClientPluginMessage(channel, player, testBackendTarget("lobby")), channel)
+	}
+}
+
+// Without the Floodgate data in its handshake no backend Floodgate knows the
+// player, whatever the forwarding mode and the UUID, and it kicks for the skin that
+// Geyser sends on its own. Answers still go to whoever asked: Floodgate asks nobody
+// it doesn't know.
+func TestSkinWithheldFromServerWithoutFloodgateData(t *testing.T) {
+	data := testBedrockData()
+	linked, err := uuid.Parse("c66dfcbc-4bd2-4a29-8c76-eadf80faa08a")
+	require.NoError(t, err)
+	unlinked := xuidIdentity(t, data)
+
+	for _, tt := range []struct {
+		name    string
+		mode    jconfig.ForwardingMode
+		enabled bool
+		id      uuid.UUID
+		answers bool
+	}{
+		{"none, disabled, unlinked", jconfig.NoneForwardingMode, false, unlinked, true},
+		{"none, disabled, linked", jconfig.NoneForwardingMode, false, linked, true},
+		{"none, not listed, unlinked", jconfig.NoneForwardingMode, true, unlinked, true},
+		{"legacy, disabled, unlinked", jconfig.LegacyForwardingMode, false, unlinked, true},
+		{"bungeeguard, disabled, unlinked", jconfig.BungeeGuardForwardingMode, false, unlinked, true},
+		{"velocity, disabled, unlinked", jconfig.VelocityForwardingMode, false, unlinked, false},
+		{"velocity, disabled, linked", jconfig.VelocityForwardingMode, false, linked, true},
+		{"velocity, not listed, unlinked", jconfig.VelocityForwardingMode, true, unlinked, true},
+		{"velocity, not listed, linked", jconfig.VelocityForwardingMode, true, linked, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			i := backendFloodgateIntegration(t, tt.mode, tt.enabled, "lobby")
+			player := bedrockFilterPlayer(t, tt.mode, data, tt.id)
+			target := testBackendTarget("survival")
+
+			require.False(t, i.AllowClientPluginMessage(floodgate.SkinChannel, player, target))
+			for _, channel := range []string{floodgate.FormChannel, floodgate.TransferChannel, floodgate.PacketChannel} {
+				require.Equal(t, tt.answers, i.AllowClientPluginMessage(channel, player, target), channel)
+			}
+		})
+	}
 }
 
 func TestClientPluginMessageKeptOutsideBackendFloodgateScope(t *testing.T) {
@@ -124,12 +167,6 @@ func TestClientPluginMessageKeptOutsideBackendFloodgateScope(t *testing.T) {
 		require.False(t, i.AllowClientPluginMessage(floodgate.SkinChannel, player, testBackendTarget("lobby")))
 		require.False(t, i.AllowClientPluginMessage(floodgate.SkinChannel, player, testBackendTarget("survival")),
 			"without backendFloodgate no backend can resolve the session, so no allowlist applies")
-	})
-
-	t.Run("target not allowlisted", func(t *testing.T) {
-		i := backendFloodgateIntegration(t, jconfig.VelocityForwardingMode, true, "lobby")
-		player := bedrockFilterPlayer(t, jconfig.VelocityForwardingMode, data, unlinked)
-		require.True(t, i.AllowClientPluginMessage(floodgate.SkinChannel, player, testBackendTarget("survival")))
 	})
 
 	t.Run("channel is not Floodgate's", func(t *testing.T) {
