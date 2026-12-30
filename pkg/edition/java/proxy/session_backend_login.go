@@ -410,9 +410,19 @@ func (b *backendLoginSessionHandler) handleServerLoginSuccess(success *packet.Se
 		// Nothing of this configuration may reach the client before it is in its
 		// configuration as well.
 		serverMc.SetAutoReading(false)
-		start := func() {
+		var start func()
+		start = func() {
 			switch csh := player.ActiveSessionHandler().(type) {
 			case *clientConfigSessionHandler:
+				// The client may still belong to the last server, or has to answer to the
+				// end of its configuration. It is in play then, so it has to be sent back.
+				if csh.awaitTurn(b.serverConn, func() {
+					if b.serverConn.active() {
+						start()
+					}
+				}) {
+					return
+				}
 				if err := csh.flushQueuedPluginMessagesTo(b.serverConn); err != nil {
 					fail(err)
 					return
@@ -424,17 +434,6 @@ func (b *backendLoginSessionHandler) handleServerLoginSuccess(success *packet.Se
 				return
 			}
 			serverMc.SetAutoReading(true)
-		}
-		if csh, ok := player.ActiveSessionHandler().(*clientConfigSessionHandler); ok {
-			// The last server can be lost after it ended the configuration of the
-			// client. The client is in play then, so it has to be sent back to the
-			// configuration, but not before it has answered.
-			csh.afterClientFinished(func() {
-				if b.serverConn.active() {
-					start()
-				}
-			})
-			return
 		}
 		start()
 	}

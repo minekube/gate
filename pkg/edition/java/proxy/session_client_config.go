@@ -46,6 +46,9 @@ type clientConfigSessionHandler struct {
 		// finishSent says that the client was told about the end of the current
 		// configuration cycle. It is in play from then on, and still has to say so.
 		finishSent bool
+		// packsAskedBy are the servers whose question for the known packs the client
+		// has not answered yet, in the order of its answers.
+		packsAskedBy []*serverConnection
 		// knownPacks holds the client's ServerboundKnownPacks reply when it
 		// arrives before the backend config connection can take it. Dropping
 		// that packet stalls the backend's CONFIGURATION stream forever (no
@@ -82,17 +85,31 @@ func (h *clientConfigSessionHandler) Activated() {
 	h.mu.Unlock()
 }
 
-// afterClientFinished runs f once the client has answered to the end of the
-// configuration, or at once if it was not told about an end yet.
-func (h *clientConfigSessionHandler) afterClientFinished(f func()) {
+// awaitTurn reports whether next has to wait before it may configure the client,
+// and calls f when that is over: the client has answered to the end of the current
+// configuration, or the server that would have ended it is lost.
+func (h *clientConfigSessionHandler) awaitTurn(next *serverConnection, f func()) bool {
 	h.mu.Lock()
-	done, wait := h.mu.configSwitchDone, h.mu.finishSent
+	done, wait := h.mu.configSwitchDone, h.mu.finishSent || h.player.configuringServer() != next
 	h.mu.Unlock()
-	if !wait {
-		f()
+	if wait {
+		done.ThenAccept(func(any) { f() })
+	}
+	return wait
+}
+
+// serverLost hands the client to the server that waits for its turn, if any. A
+// client that was told about the end still has to answer first.
+func (h *clientConfigSessionHandler) serverLost() {
+	h.mu.Lock()
+	if h.mu.finishSent {
+		h.mu.Unlock()
 		return
 	}
-	done.ThenAccept(func(any) { f() })
+	done := h.mu.configSwitchDone
+	h.mu.configSwitchDone = future.New[any]() // for the end by the next server
+	h.mu.Unlock()
+	done.Complete(nil)
 }
 
 // switchDone returns the future that completes when the client has finished the
@@ -144,7 +161,7 @@ func (h *clientConfigSessionHandler) HandlePacket(pc *proto.PacketContext) {
 	case *plugin.Message:
 		h.handlePluginMessage(p)
 	case *packet.PingIdentify:
-		if s := h.player.connectionInFlight(); s != nil {
+		if s := h.player.configuringServer(); s != nil {
 			smc, ok := s.ensureConnected()
 			if ok {
 				_ = smc.WritePacket(p)
@@ -168,7 +185,7 @@ func (h *clientConfigSessionHandler) HandlePacket(pc *proto.PacketContext) {
 // indefinitely (observed with the client's Accept Code Of Conduct never reaching
 // Paper, whose ServerCodeOfConductConfigurationTask then never completes).
 func (h *clientConfigSessionHandler) forwardConfigPacketToBackend(pc *proto.PacketContext) {
-	serverConn := h.player.connectionInFlightOrConnectedServer()
+	serverConn := h.player.configuringServer()
 	if serverConn == nil {
 		return
 	}
@@ -201,6 +218,10 @@ func (h *clientConfigSessionHandler) handleBackendFinishUpdate(serverConn *serve
 
 	// Taken before the client is asked, as its answer may start the next cycle
 	h.mu.Lock()
+	if s := h.player.configuringServer(); s != nil && s != serverConn {
+		h.mu.Unlock()
+		return nil // lost meanwhile, the client may belong to the next server
+	}
 	done := h.mu.configSwitchDone
 	h.mu.finishSent = true
 	h.mu.Unlock()
@@ -247,7 +268,7 @@ func (h *clientConfigSessionHandler) handlePluginMessage(p *plugin.Message) {
 		return
 	} else if bungeecord.IsBungeeCordMessage(p) {
 		return
-	} else if serverConn := h.player.connectionInFlightOrConnectedServer(); h.enqueuePluginMessage(serverConn, p) {
+	} else if serverConn := h.player.configuringServer(); h.enqueuePluginMessage(serverConn, p) {
 		return
 	} else {
 		if serverConn == nil {
@@ -280,7 +301,7 @@ func (h *clientConfigSessionHandler) handlePluginMessage(p *plugin.Message) {
 					})
 				}
 			}
-			if h.player.connectionInFlightOrConnectedServer() == serverConn {
+			if h.player.configuringServer() == serverConn {
 				h.player.SetAutoReading(true)
 			}
 		})
@@ -456,8 +477,33 @@ func (h *clientConfigSessionHandler) flushQueuedPluginMessagesTo(serverConn *ser
 	return nil
 }
 
+// packsAsked remembers that serverConn asks the client for its known packs.
+func (h *clientConfigSessionHandler) packsAsked(serverConn *serverConnection) {
+	h.mu.Lock()
+	h.mu.packsAskedBy = append(h.mu.packsAskedBy, serverConn)
+	h.mu.Unlock()
+}
+
+// packsAnswered returns the server the next known packs of the client are for.
+func (h *clientConfigSessionHandler) packsAnswered() (asker *serverConnection) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.mu.packsAskedBy) != 0 {
+		asker, h.mu.packsAskedBy = h.mu.packsAskedBy[0], h.mu.packsAskedBy[1:]
+	}
+	return asker
+}
+
 func (h *clientConfigSessionHandler) handleKnownPacks(p *config.KnownPacks, pc *proto.PacketContext) {
-	serverConn := h.player.connectionInFlightOrConnectedServer()
+	if asker := h.packsAnswered(); asker != nil {
+		// Never for another server: one that is lost meanwhile needs no answer, and
+		// the next one ends the connection for an answer it did not ask for.
+		if smc, ok := asker.ensureConnected(); ok {
+			_ = smc.WritePacket(p)
+		}
+		return
+	}
+	serverConn := h.player.configuringServer()
 	if serverConn == nil {
 		h.queueKnownPacks(p)
 		return
@@ -493,7 +539,7 @@ func (h *clientConfigSessionHandler) handleCookieResponse(p *cookie.CookieRespon
 	if !e.Allowed() {
 		return
 	}
-	smc, ok := h.player.connectionInFlightOrConnectedServer().ensureConnected()
+	smc, ok := h.player.configuringServer().ensureConnected()
 	if !ok {
 		return
 	}
