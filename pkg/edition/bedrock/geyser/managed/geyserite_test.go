@@ -285,9 +285,11 @@ func TestGeyseriteNeverWaitsForItsLog(t *testing.T) {
 	t.Parallel()
 	runner, _, log := newTestGeyserite(t, "-Dfake=long-line")
 	require.NoError(t, runner.Start(context.Background()), "a full pipe stops it")
-	text := log.String()
-	require.Contains(t, text, "after the long line")
-	require.Less(t, len(text), 2*geyseriteLineLimit)
+	// It can be healthy a moment before Gate has read its last line
+	require.Eventually(t, func() bool {
+		return strings.Contains(log.String(), "after the long line")
+	}, 10*time.Second, time.Millisecond)
+	require.Less(t, len(log.String()), 2*geyseriteLineLimit)
 }
 
 func TestGeyseriteNeedsItsProgram(t *testing.T) {
