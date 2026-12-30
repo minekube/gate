@@ -11,11 +11,11 @@ import (
 )
 
 const (
-	BrandChannelLegacy      string = "MC|Brand"
-	BrandChannel            string = "minecraft:brand"
+	BrandChannelLegacy string = "MC|Brand"
+	BrandChannel       string = "minecraft:brand"
 	// ModListChannel is where a 26.4+ client announces its mod list once per
 	// session, right after the brand.
-	ModListChannel string = "minecraft:mod_list"
+	ModListChannel          string = "minecraft:mod_list"
 	RegisterChannelLegacy   string = "REGISTER"
 	RegisterChannel         string = "minecraft:register"
 	UnregisterChannelLegacy string = "UNREGISTER"
