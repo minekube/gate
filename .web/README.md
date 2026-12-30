@@ -58,14 +58,17 @@ served using any static content hosting service.
 ### Deployment
 
 Our docs are deployed as Cloudflare Workers Static Assets. The isolated canary
-uses `wrangler.canary.jsonc` and the `gate-docs-canary.minekube.com` custom
-domain. The production configuration in `wrangler.jsonc` attaches the
-`gate.minekube.com` custom domain.
+uses `wrangler.canary.jsonc` and answers on `gate-docs-canary.minekube.com`,
+production uses `wrangler.jsonc` and answers on `gate.minekube.com`. These
+custom domains are set up in the Cloudflare dashboard. They are not in the
+configuration, as Wrangler would need more permissions then, and a deployment
+without them leaves them as they are.
 
 `.github/workflows/web-deploy.yml` deploys production after each change of
 `.web` on master. Run it by hand to deploy a branch to the canary first. It
-needs the secret `CLOUDFLARE_API_TOKEN` with the permission "Workers Scripts:
-Edit" and the variable `CLOUDFLARE_ACCOUNT_ID`.
+needs the secret `CLOUDFLARE_API_TOKEN`, an account token with "Individual
+Workers: Editor" for only these two Workers, and the variable
+`CLOUDFLARE_ACCOUNT_ID`.
 
 The Worker marks HTML and custom 404 responses `no-store` so a deployment
 cannot leave an old HTML shell pointing at retired content-hashed assets.

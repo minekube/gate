@@ -47,15 +47,12 @@ test('production and canary Workers preserve the Pages runtime contract', async 
 
   assert.equal(production.name, 'gate-minekube-worker');
   assert.equal(production.workers_dev, false);
-  assert.deepEqual(production.routes, [
-    { pattern: 'gate.minekube.com', custom_domain: true },
-  ]);
+  // The token of the deployment may only change these Workers, not their domains. Those are set up in the dashboard.
+  assert.equal(production.routes, undefined);
 
   assert.equal(canary.name, 'gate-minekube-worker-canary');
   assert.equal(canary.workers_dev, false);
-  assert.deepEqual(canary.routes, [
-    { pattern: 'gate-docs-canary.minekube.com', custom_domain: true },
-  ]);
+  assert.equal(canary.routes, undefined);
 
   const deployment = createDeploymentConfig(
     production,

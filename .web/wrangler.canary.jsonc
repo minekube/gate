@@ -5,12 +5,6 @@
   "main": "worker.mjs",
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [
-    {
-      "pattern": "gate-docs-canary.minekube.com",
-      "custom_domain": true
-    }
-  ],
   "vars": {
     "GITHUB_APP_ID": "2305701"
   },
