@@ -31,7 +31,7 @@ func TestEveryConfigurationEndsAfterTheClientFinished(t *testing.T) {
 
 	for _, name := range []string{"first", "second", "third"} {
 		clientConn.SetActiveSessionHandler(state.Config, configHandler)
-		configHandler.Activated()
+		configHandler.nextCycle()
 
 		var received []proto.Packet
 		backendConn := &answeringBackendConn{

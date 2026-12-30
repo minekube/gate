@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/robinbraemer/event"
 	"github.com/stretchr/testify/require"
 	"go.minekube.com/common/minecraft/component"
@@ -17,6 +20,8 @@ import (
 	"go.minekube.com/gate/pkg/edition/java/proto/packet/config"
 	"go.minekube.com/gate/pkg/edition/java/proto/state"
 	"go.minekube.com/gate/pkg/edition/java/proto/state/states"
+	"go.minekube.com/gate/pkg/edition/java/proxy/internal/resourcepack"
+	"go.minekube.com/gate/pkg/gate/proto"
 	"go.minekube.com/gate/pkg/util/uuid"
 )
 
@@ -362,4 +367,237 @@ func (*closedTestConn) Context() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	return ctx
+}
+
+// The proxy the player is on may never end its reconfiguration, and a plugin may
+// ask for a switch without a deadline. The next server must not wait forever.
+func TestSwitchGivesUpOnAnEndlessReconfiguration(t *testing.T) {
+	t.Parallel()
+	id, begin, started, end := uuid.New(), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	servers := map[string]string{
+		"target": nextServer(t, id, 0, 0),
+		"hub":    nextServer(t, id, 0, 0),
+		"current": currentServer(t, id, func(c net.Conn) error {
+			<-begin
+			if err := reconfigure(t, c, false); err != nil {
+				return err
+			}
+			close(started)
+			<-end
+			err := swWriteCB(c, swProtocol.Protocol, state.Config, &config.FinishedUpdate{})
+			_ = c.SetReadDeadline(time.Time{})
+			_, _ = io.Copy(io.Discard, c)
+			return err
+		}),
+	}
+	p, logs, conn := ackStartProxy(t, servers, []string{"current"}, 500*time.Millisecond, id, reconfigPlayerName)
+	client := &reconfigClient{}
+	player := joinReconfigPlayer(t, p, logs, conn, id, client)
+	current := player.connectedServer()
+	close(begin)
+	<-started
+
+	failed := make(chan error, 1)
+	go func() {
+		_, err := player.CreateConnectionRequest(p.Server("target")).Connect(context.Background())
+		failed <- err
+	}()
+	select {
+	case err := <-failed:
+		require.ErrorIs(t, err, errClientNotReady)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the switch hangs\n%v", logs.snapshot())
+	}
+	require.Same(t, current, player.connectedServer())
+	require.True(t, current.active(), "the player is still on their server")
+
+	// The next switch works, once the client is free
+	close(end)
+	awaitEvent(t, client.events, logs, "finish")
+	go player.CreateConnectionRequest(p.Server("hub")).ConnectWithIndication(context.Background())
+	require.Equal(t, []string{"start", "finish", "join 2"}, awaitEvent(t, client.events, logs, "join 2", "disconnect", "closed"))
+}
+
+// The next server can hang up while it waits. Gate finds out when it is its turn,
+// and the player goes on as from any server that is lost in its configuration.
+func TestNextServerLostWhileItWaits(t *testing.T) {
+	t.Parallel()
+	id, begin, started, gone := uuid.New(), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	servers := map[string]string{
+		"hub": nextServer(t, id, 0, 0),
+		"target": ackBackend(t, func(c net.Conn) error {
+			defer time.AfterFunc(50*time.Millisecond, func() { close(gone) })
+			return ackBackendLogin(c, id, reconfigPlayerName)
+		}).addr,
+		"current": currentServer(t, id, func(c net.Conn) error {
+			<-begin
+			if err := reconfigure(t, c, false); err != nil {
+				return err
+			}
+			close(started)
+			<-gone
+			err := swWriteCB(c, swProtocol.Protocol, state.Config, &config.FinishedUpdate{})
+			_, _ = io.Copy(io.Discard, c)
+			return err
+		}),
+	}
+	client := &reconfigClient{}
+	p, player, logs := startReconfigPlayer(t, servers, id, client)
+	close(begin)
+	<-started
+	go player.CreateConnectionRequest(p.Server("target")).ConnectWithIndication(context.Background())
+	seen := awaitEvent(t, client.events, logs, "join 2", "disconnect", "closed")
+	require.Equal(t, "join 2", seen[len(seen)-1], "%v", seen)
+}
+
+// The client can answer to the start of a reconfiguration by its server at any
+// moment of a switch by Gate. It must not be asked a second time, and if that server
+// has ended the configuration as well, the next one has to wait for the answer.
+func TestClientAnswersWhileItsServerIsLeft(t *testing.T) {
+	inConfig := func(p *connectedPlayer) (*clientConfigSessionHandler, bool) {
+		h, ok := p.ActiveSessionHandler().(*clientConfigSessionHandler)
+		return h, ok
+	}
+	for _, tt := range []struct {
+		name   string
+		finish bool
+		until  func(player *connectedPlayer, left any) bool
+		want   []string
+	}{
+		{"the start", false, func(p *connectedPlayer, _ any) bool {
+			_, ok := inConfig(p)
+			return ok
+		}, []string{"start", "finish", "join 2"}},
+		{"the start, and owes the end", true, func(p *connectedPlayer, _ any) bool {
+			h, ok := inConfig(p)
+			if !ok {
+				return false
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.mu.finishSent
+		}, []string{"start", "finish", "start", "finish", "join 2"}},
+		{"the start and the end", true, func(p *connectedPlayer, left any) bool {
+			h, ok := p.ActiveSessionHandler().(*clientPlaySessionHandler)
+			return ok && any(h) != left
+		}, []string{"start", "finish", "start", "finish", "join 2"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			id, begin, asked, leaving := uuid.New(), make(chan struct{}), make(chan struct{}), make(chan struct{})
+			idFinished := swServerBoundID(t, swProtocol.Protocol, state.Config, &config.FinishedUpdate{})
+			hub := ackBackend(t, func(c net.Conn) error {
+				<-asked
+				if err := ackBackendLogin(c, id, reconfigPlayerName); err != nil {
+					return err
+				}
+				if err := ackBackendJoin(c, idFinished, 2); err != nil {
+					return err
+				}
+				_, _ = io.Copy(io.Discard, c)
+				return nil
+			})
+			servers := map[string]string{"hub": hub.addr, "current": currentServer(t, id, func(c net.Conn) error {
+				<-begin
+				_ = reconfigure(t, c, tt.finish) // may be left before
+				_, _ = io.Copy(io.Discard, c)
+				return nil
+			})}
+			client := &reconfigClient{startWait: leaving, finishDelay: 30 * time.Millisecond}
+			p, player, logs := startReconfigPlayer(t, servers, id, client)
+			left := any(player.ActiveSessionHandler())
+			var once sync.Once
+			logs.onLine(func(line string) {
+				if !strings.Contains(line, "switching servers") {
+					return
+				}
+				once.Do(func() { // doSwitch, before it leaves the server
+					close(leaving)
+					for end := time.Now().Add(3 * time.Second); !tt.until(player, left) && time.Now().Before(end); {
+						time.Sleep(100 * time.Microsecond)
+					}
+				})
+			})
+			go player.CreateConnectionRequest(p.Server("hub")).ConnectWithIndication(context.Background())
+			close(begin)
+			require.Equal(t, []string{"start"}, awaitEvent(t, client.events, logs, "start"))
+			close(asked)
+			requireJoin(t, client, logs, hub, tt.want[1:]...)
+		})
+	}
+}
+
+// The current server can send the player back to the configuration while they are
+// already there for the next server.
+func TestClientInItsConfigurationIsNotSentThereAgain(t *testing.T) {
+	conn := &testMinecraftConn{}
+	player := &connectedPlayer{MinecraftConn: conn, log: logr.Discard()}
+	player.bundleHandler = &resourcepack.BundleDelimiterHandler{Player: player}
+	conn.activeHandler = newClientConfigSessionHandler(player)
+	player.switchToConfigState()
+	require.Empty(t, conn.writtenPackets)
+}
+
+// switchProbeConn calls onSwitch when its next session handler is active, but the
+// switch to it has not returned yet.
+type switchProbeConn struct {
+	*duplicateLoginTestConn
+	onSwitch func()
+}
+
+func (c *switchProbeConn) SwitchSessionHandler(*state.Registry) bool {
+	c.onSwitch()
+	return true
+}
+
+// The next server can find the handler of the configuration right when the client
+// is back in it. The end of the last cycle must not count as the end of this one.
+func TestNextServerDoesNotTakeTheLastCycleForThisOne(t *testing.T) {
+	handler, player, current, _ := newTestConfigHandler(t)
+	conn := &switchProbeConn{duplicateLoginTestConn: newDuplicateLoginTestConn(state.Config)}
+	player.MinecraftConn = conn
+	player.setInFlightConnection(current)
+	require.NotNil(t, handler.handleBackendFinishUpdate(current, &config.FinishedUpdate{}))
+	handler.HandlePacket(&proto.PacketContext{Packet: &config.FinishedUpdate{}})
+	play, ok := conn.ActiveSessionHandler().(*clientPlaySessionHandler)
+	require.True(t, ok)
+
+	player.setConnectedServer(current)
+	next := newServerConnection(newRegisteredServer(NewServerInfo("next", nil)), nil, player)
+	player.setInFlightConnection(next)
+	var turn atomic.Bool
+	conn.onSwitch = func() {
+		require.True(t, handler.awaitTurn(next, func() { turn.Store(true) }), "the client belongs to the current server")
+	}
+	current.connection = &chunk4FakeBackendConn{testMinecraftConn: &testMinecraftConn{}}
+	player.pendingConfigurationSwitch.Store(true) // the current server asked the client
+	play.HandlePacket(&proto.PacketContext{Packet: &config.FinishedUpdate{}})
+	require.False(t, turn.Load(), "the next server started before the client was done")
+	handler.serverLost()
+	require.True(t, turn.Load())
+}
+
+// Without failover a lost server ends the session, but only of a player who is
+// still on it. A switch can come first, or start right after another one failed.
+func TestLateLossDoesNotEndANewerSwitch(t *testing.T) {
+	for _, arrived := range []bool{false, true} {
+		t.Run(fmt.Sprintf("arrived=%v", arrived), func(t *testing.T) {
+			player, one, two := newSwitchingPlayer(t)
+			player.proxy.cfg.FailoverOnUnexpectedServerDisconnect = false
+			one.connection = &closedTestConn{&testMinecraftConn{}}
+			one.failOver(player.log)
+			require.NotNil(t, one.onSwitchFailed)
+			loss := one.onSwitchFailed
+
+			if arrived {
+				player.setConnectedServer(two)
+			} else {
+				require.True(t, player.clearInFlightConnectionIf(two))
+				_, _, ok := player.claimInFlightConnection(newRegisteredServer(NewServerInfo("three", nil)), nil)
+				require.True(t, ok)
+			}
+			loss()
+			require.True(t, player.Active(), "the player was disconnected")
+		})
+	}
 }

@@ -71,9 +71,11 @@ func newClientConfigSessionHandler(
 	return h
 }
 
-// Activated starts a new client configuration cycle; the same handler is
-// reused across 1.20.2+ server switches, so per-cycle state must reset.
-func (h *clientConfigSessionHandler) Activated() {
+// nextCycle starts a new client configuration cycle; the same handler is
+// reused across 1.20.2+ server switches, so per-cycle state must reset. It has to
+// before the handler is active again: whoever finds it active would take the end
+// of the last cycle for the end of this one.
+func (h *clientConfigSessionHandler) nextCycle() {
 	h.finishedUpdate.Store(false)
 	h.mu.Lock()
 	h.mu.readyServer = nil
@@ -156,7 +158,9 @@ func (h *clientConfigSessionHandler) HandlePacket(pc *proto.PacketContext) {
 		}
 		// The play handler may start the next cycle
 		done := h.switchDone()
-		h.player.SetActiveSessionHandler(state.Play, newClientPlaySessionHandler(h.player))
+		play := newClientPlaySessionHandler(h.player)
+		play.configHandler = h
+		h.player.SetActiveSessionHandler(state.Play, play)
 		done.Complete(nil)
 	case *plugin.Message:
 		h.handlePluginMessage(p)

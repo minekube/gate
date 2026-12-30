@@ -3,6 +3,8 @@ package proxy
 import (
 	"errors"
 	"reflect"
+	"sync"
+	"time"
 
 	"go.minekube.com/gate/pkg/edition/java/internal/velocity"
 	"go.minekube.com/gate/pkg/edition/java/proto/packet/chat"
@@ -306,6 +308,8 @@ func (b *backendLoginSessionHandler) handleApplyOptions(applyOptions *packet.App
 	}
 }
 
+var errClientNotReady = errors.New("the last server did not end the configuration of the player in time")
+
 var velocityIpForwardingFailure = &component.Text{
 	Content: "Your server did not send a forwarding request to the proxy. Is velocity forwarding set up correctly?",
 }
@@ -411,16 +415,30 @@ func (b *backendLoginSessionHandler) handleServerLoginSuccess(success *packet.Se
 		// configuration as well.
 		serverMc.SetAutoReading(false)
 		var start func()
-		start = func() {
-			switch csh := player.ActiveSessionHandler().(type) {
-			case *clientConfigSessionHandler:
-				// The client may still belong to the last server, or has to answer to the
-				// end of its configuration. It is in play then, so it has to be sent back.
-				if csh.awaitTurn(b.serverConn, func() {
+		// The client may still belong to the last server, or has to answer to the end of
+		// its configuration. It is in play then, so it has to be sent back.
+		waits := func(csh *clientConfigSessionHandler) bool {
+			var once sync.Once
+			if !csh.awaitTurn(b.serverConn, func() {
+				once.Do(func() {
 					if b.serverConn.active() {
 						start()
 					}
-				}) {
+				})
+			}) {
+				return false
+			}
+			// The last server may never end it, and the request may have no deadline.
+			// Nothing is read from this server meanwhile, not even that it is gone.
+			time.AfterFunc(time.Duration(b.config().ConnectionTimeout), func() {
+				once.Do(func() { fail(errClientNotReady) })
+			})
+			return true
+		}
+		start = func() {
+			switch csh := player.ActiveSessionHandler().(type) {
+			case *clientConfigSessionHandler:
+				if waits(csh) {
 					return
 				}
 				if err := csh.flushQueuedPluginMessagesTo(b.serverConn); err != nil {
@@ -429,6 +447,18 @@ func (b *backendLoginSessionHandler) handleServerLoginSuccess(success *packet.Se
 				}
 			case *clientPlaySessionHandler:
 				csh.doSwitch().ThenAccept(func(any) {
+					// The last server may have ended its configuration just before it was left
+					switch now := player.ActiveSessionHandler().(type) {
+					case *clientConfigSessionHandler:
+						if waits(now) {
+							return
+						}
+					case *clientPlaySessionHandler:
+						if now != csh && b.serverConn.active() {
+							start()
+							return
+						}
+					}
 					serverMc.SetAutoReading(true)
 				})
 				return

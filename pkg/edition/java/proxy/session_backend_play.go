@@ -188,10 +188,13 @@ func (s *serverConnection) failOver(log logr.Logger) {
 	}
 	s.disconnect()
 	if !s.player.proxy.Config().FailoverOnUnexpectedServerDisconnect {
-		disconnect := func() { s.player.Disconnect(reason) }
-		if !s.player.leaveToSwitch(s, disconnect) {
-			disconnect()
+		var disconnect func()
+		disconnect = func() {
+			if !s.player.leftBehind(s, disconnect) {
+				s.player.Disconnect(reason)
+			}
 		}
+		disconnect()
 		return
 	}
 	// This can run on the client's reader, when it was a write of it that found the

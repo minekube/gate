@@ -34,6 +34,7 @@ const reconfigPlayerName = "Reconfig"
 type reconfigClient struct {
 	conn        net.Conn
 	startDelay  time.Duration // before it answers to the start of a configuration
+	startWait   chan struct{} // what the answer to the start of a configuration waits for
 	finishDelay time.Duration // before it answers to the end of a configuration
 	finishWait  chan struct{} // what the answer to every end but the first waits for
 	packsDelay  time.Duration // before it answers which packs it knows
@@ -97,6 +98,9 @@ func (c *reconfigClient) run(t *testing.T) {
 			case current == state.Play && id == idPlayStart:
 				c.events <- "start"
 				time.Sleep(c.startDelay)
+				if c.startWait != nil {
+					<-c.startWait
+				}
 				c.write(idStarted)
 				current = state.Config
 			case current == state.Play && id == idPlayJoin:

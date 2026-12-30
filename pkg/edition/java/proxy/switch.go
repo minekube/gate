@@ -28,6 +28,11 @@ type ConnectionRequest interface {
 	//
 	// No messages will be communicated to the client:
 	// You are responsible for all error handling.
+	//
+	// A server that fails after it accepted the login leaves the player without a
+	// server, as the last one is disconnected by then: Player.CurrentServer is nil.
+	// Connect them to another server or disconnect them, or use ConnectWithIndication,
+	// which does so.
 	Connect(ctx context.Context) (ConnectionResult, error)
 	// ConnectWithIndication is the same as Connect, but the proxy's built-in
 	// handling will be used to provide errors to the player and returns
@@ -380,10 +385,7 @@ func (p *connectedPlayer) handleDisconnectWithReasonFrom(origin *serverConnectio
 		// If the connection is no longer active, we don't have to try recover it.
 		return
 	}
-	if p.leaveToSwitch(origin, func() { p.handleDisconnectWithReasonFrom(origin, server, reason, safe) }) {
-		return
-	}
-	if origin != nil && origin != p.connectedServer() && p.supersededBy(origin) {
+	if p.leftBehind(origin, func() { p.handleDisconnectWithReasonFrom(origin, server, reason, safe) }) {
 		// An obsolete backend's disconnect cannot drive failover or mutate the
 		// newer connection/player state.
 		return

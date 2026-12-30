@@ -304,6 +304,13 @@ func (p *connectedPlayer) leaveToSwitch(conn *serverConnection, f func()) bool {
 	return true
 }
 
+// leftBehind reports whether the loss of conn is nothing the caller has to act on
+// now: the player is on another server, or left to a switch, see leaveToSwitch.
+func (p *connectedPlayer) leftBehind(conn *serverConnection, f func()) bool {
+	return p.leaveToSwitch(conn, f) ||
+		(conn != nil && conn != p.connectedServer() && p.supersededBy(conn))
+}
+
 // clearConnectedServerIf clears the current connected server only if it is
 // still conn. It prevents a stale switch path from clearing a newer server.
 func (p *connectedPlayer) clearConnectedServerIf(conn *serverConnection) bool {
@@ -906,9 +913,20 @@ func (p *connectedPlayer) config() *config.Config {
 // It does nothing if the client has already been asked to: the server the player
 // was on can be lost before the client has answered.
 func (p *connectedPlayer) switchToConfigState() {
-	if h, ok := p.ActiveSessionHandler().(*clientPlaySessionHandler); ok && !h.configStarted.CompareAndSwap(false, true) {
-		return
+	switch h := p.ActiveSessionHandler().(type) {
+	case *clientPlaySessionHandler:
+		if !h.configStarted.CompareAndSwap(false, true) {
+			return
+		}
+	case *clientConfigSessionHandler:
+		return // it has answered already
 	}
+	p.startConfiguration()
+}
+
+// startConfiguration asks the client in play to go back to its configuration. That
+// may be done once per clientPlaySessionHandler, see configStarted.
+func (p *connectedPlayer) startConfiguration() {
 	if p.bundleHandler.InBundleSession() {
 		p.bundleHandler.ToggleBundleSession()
 		if err := p.BufferPacket(new(packet.BundleDelimiter)); err != nil {

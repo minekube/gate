@@ -56,6 +56,8 @@ type clientPlaySessionHandler struct {
 	// play gets a new handler.
 	configStarted      atomic.Bool
 	configSwitchFuture future.Future[any]
+	// configHandler is the one the client comes from and goes back to, nil before 1.20.2
+	configHandler *clientConfigSessionHandler
 
 	mu struct {
 		sync.RWMutex
@@ -1006,6 +1008,9 @@ func (c *clientPlaySessionHandler) handleFinishedUpdate(p *config.FinishedUpdate
 	}
 	// Complete client switch. A duplicate FinishedUpdate is ignored because the
 	// pending flag was cleared atomically above.
+	if c.configHandler != nil {
+		c.configHandler.nextCycle()
+	}
 	if !c.player.MinecraftConn.SwitchSessionHandler(state.Config) {
 		c.log.Error(errors.New("expected client to have config session handler"), "failed to switch client session handler to config")
 		c.configSwitchFuture.Complete(nil)
@@ -1091,7 +1096,10 @@ func (c *clientPlaySessionHandler) doSwitch() *future.Future[any] {
 		}
 	}
 
-	c.player.switchToConfigState()
+	// The last server may have asked the client already, and it may have answered
+	if c.configStarted.CompareAndSwap(false, true) {
+		c.player.startConfiguration()
+	}
 
 	return &c.configSwitchFuture
 }
