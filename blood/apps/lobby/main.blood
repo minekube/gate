@@ -1,0 +1,86 @@
+/// A small proxy of your own. It greets players, adds a few commands and remembers a note for them.
+///
+/// `lobby [PORT]` listens on this machine and expects the server `lobby` on the next port and the
+/// server `game` on the one after.
+namespace lobby
+
+priv const NOTE: str = "lobby:note"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, gate.crypto.Sys, std.tasks.PoolTasks, std.Log.Null } {
+        let port: Option<u64> = try std.num.parse_u64(std.sys.Env.arg(0) ?? "25565")
+        provide { log.Stderr(log.Stderr.Config {}) } {
+            provide { gate.proxy.Players.Live, Lobby, NoSessions } {
+                match (try gate.proxy.run(config(port ?? 25565))) {
+                    .Ok(_) => 0,
+                    .Err(_) => {
+                        std.Log.error("cannot listen on that port")
+                        1
+                    },
+                }
+            }
+        }
+    }
+}
+
+priv fn config(port: u64) -> gate.proxy.Config {
+    gate.proxy.Config {
+        bind: "127.0.0.1:$port",
+        // Nobody checks the names, so this must stay on this machine. `apps/gate` shows how to
+        // provide `gate.mojang.Sessions` for online mode.
+        online_mode: false,
+        servers: [
+            gate.proxy.Server { name: "lobby", address: "127.0.0.1:${port + 1}" },
+            gate.proxy.Server { name: "game", address: "127.0.0.1:${port + 2}" },
+        ],
+        fallback: ["lobby", "game"],
+        motd: gate.proto.text.Text.parse("§6The Lobby"),
+    }
+}
+
+/// Offline mode never asks.
+layer NoSessions: gate.proxy.Auth {
+    fn has_joined(_name: str, _server_id: str, _address: str) -> gate.proxy.Profile fails { gate.proxy.AuthError } { fail .Unavailable }
+}
+
+priv fn text(s: str) -> gate.proto.text.Text { gate.proto.text.Text.parse(s) }
+priv fn command(name: str, args: Vec<str>) -> gate.proxy.Command { gate.proxy.Command { name: name.clone(), args: args.clone() } }
+
+layer Lobby: gate.proxy.Events needs { gate.proxy.Players } {
+    fn connected(player: gate.proxy.Player, previous: str) {
+        let id = player.profile.id
+        gate.proxy.Players.act(id, .TabList { header: text("§6The Lobby"), footer: text("You are on §b${player.server}") })
+        if previous.is_empty() {
+            gate.proxy.Players.act(id, .Title { title: gate.proto.play.Title { title: text("§6Welcome"), subtitle: text(player.profile.name) } })
+        }
+    }
+
+    fn commands() -> Vec<gate.proxy.Command> { [command("hub", []), command("pack", ["url"]), command("visit", ["host", "port"]), command("note", ["text"])] }
+
+    fn run(player: gate.proxy.Player, name: str, args: str) -> gate.proxy.Chat {
+        let id = player.profile.id
+        match name {
+            "hub" => return .Connect { server: "lobby" },
+            // `/pack URL` offers a resource pack.
+            "pack" => gate.proxy.Players.act(id, .OfferPack { pack: gate.proto.play.Pack { url: args.clone() } }),
+            // `/visit HOST PORT` sends the player to another address.
+            "visit" => {
+                let words = args.split(" ")
+                let port: Option<u16> = try std.num.parse_u16(words[words.len() - 1])
+                if words.len() != 2 || port is .None { return .Reply { message: text("§c/visit HOST PORT") } }
+                gate.proxy.Players.act(id, .Transfer { host: words[0].clone(), port: port ?? 25565 })
+            },
+            // `/note TEXT` keeps a text on the client, and `/note` alone shows it.
+            _ => gate.proxy.Players.act(id, if args.is_empty() { .RequestCookie { key: NOTE } } else { .StoreCookie { key: NOTE, data: std.bytes.of_str(args) } }),
+        }
+        .Drop
+    }
+
+    fn cookie(player: gate.proxy.Player, _key: str, data: Vec<u8>) {
+        gate.proxy.Players.send(player.profile.id, text("Your note: ${std.text.from_utf8(data.clone()) ?? ""}"))
+    }
+
+    fn pack_status(player: gate.proxy.Player, pack: gate.proto.play.Pack, status: gate.proto.play.PackStatus) {
+        if status.is_final() { gate.proxy.Players.act(player.profile.id, .ActionBar { text: text("${pack.url}: $status") }) }
+    }
+}

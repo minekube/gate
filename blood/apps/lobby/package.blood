@@ -1,0 +1,14 @@
+/// An example of a proxy of your own, built from the library.
+Package {
+    name: "lobby"
+    version: "0.1.0"
+    src: "."
+    entry: "lobby.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "gate.proto" }
+        Dep { name: "gate.crypto", allow_ffi: true }
+        Dep { name: "gate.proxy", allow_ffi: true }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+    ]
+}
