@@ -79,8 +79,8 @@ The proxy refuses a config for the same mistakes as Gate. Three things differ: `
 | `gate.query`, `gate.api`, `gate.health` | Server query, Gate's API, gRPC health check |
 
 `apps/gate` puts them together into the stock proxy. `apps/lobby` is an example of your own: about
-80 lines with a greeting, commands, resource packs, transfers and a cookie. It listens on port 25565
-and expects two servers in offline mode with BungeeCord forwarding on ports 25566 and 25567:
+90 lines with a greeting, a boss bar, commands, resource packs, transfers and a cookie. It listens on
+port 25565 and expects two servers in offline mode with BungeeCord forwarding on ports 25566 and 25567:
 
 ```sh
 blood build lobby.main -o lobby
@@ -100,10 +100,24 @@ layer Mine: gate.proxy.Events needs { gate.proxy.Players } {
 ```
 
 `gate.proxy.Players` works from hooks and from your own tasks. It lists players, sends messages,
-connects, kicks, and `act` does the rest: titles, action bars, tab list texts, resource packs,
-transfers and cookies. `adopt` takes over a connection you accepted yourself, such as the end of a
-tunnel, with what you know about its player. All hooks are in `pkg/proxy/api.blood`. They run on the
-event loop that serves the player, so they must not block.
+connects, kicks, and `act` does the rest: titles, action bars, boss bars, sounds, the texts and
+entries of the player list, resource packs, transfers, cookies, plugin messages, and chat lines in a
+player's name. Nothing happens on clients too old for one of them. `adopt` takes over a connection you
+accepted yourself, such as the end of a tunnel, with what you know about its player.
+
+The hooks are in `pkg/proxy/api.blood`. They run on the event loop that serves the player, so they must
+not block. A parameter marked `mut` is yours to change.
+
+| When | Hooks |
+| --- | --- |
+| The proxy starts, or its servers change | `ready`, `servers_changed` |
+| Somebody connects | `handshake`, `ping`, `pre_login`, `login_answer`, `login` |
+| Players move between servers | `choose_server`, `before_connect`, `backend_host`, `login_message`, `connected`, `kicked`, `disconnected` |
+| Players write | `chat`, `command`, `commands`, `run`, `complete`, `permission`, `suggestions`, `server_commands` |
+| A client or a server talks | `channels` and `message` for plugin messages, `changed`, `server_brand`, `transfer`, `pack_offered`, `pack_removed`, `pack_status`, `cookie`, `server_cookie` |
+
+`tests/ext` uses nearly all of them in one small proxy. Code before `Players.stop()` and after `run` runs
+at shutdown.
 
 ## Work on it
 
@@ -120,8 +134,6 @@ event loop that serves the player, so they must not block.
 ## Not ported
 
 - Bedrock players (Geyser and Floodgate), Connect, and Via version translation
-- Boss bars, sounds and tab list entries of the proxy itself
-- Hooks for plugin messages, and changing a player's profile at login
 - Gate's telemetry
 
 ## License
