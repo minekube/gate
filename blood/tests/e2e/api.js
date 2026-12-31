@@ -70,7 +70,7 @@ async function classic (a, b) {
   await refusals(c)
   // Everything but Lite routes needs a restart.
   const file = `${dir}/classic.yml`; const text = fs.readFileSync(file, 'utf8'); fs.writeFileSync(file, text.replace('try:', 'motd: x\n  servers: {}\n  tr:')); fs.writeFileSync(file, text.replace('  try: [a]', '  try: []')); await until('rejected', () => /reload rejected: configuration contains restart-required/.test(out)); fs.writeFileSync(file, text)
-  const cfg = await call('GetConfig'); need('GetConfig', cfg.payload === text && cfg.version.length === 64, cfg)
+  const cfg = await call('GetConfig'); need('GetConfig', cfg.payload.includes('connectionTimeout: ') && cfg.payload.includes('onlineMode: false') && cfg.version.length === 64, cfg)
   need('player stayed', !c.ended && !c.failed, c.ended); need('DisconnectPlayer', (await call('DisconnectPlayer', { player: 'Tester', reason: 'so long' })).status === 200); await until('kicked', () => c.kicked?.includes('so long') && c.ended)
 }
 async function refusals (c) {
@@ -126,7 +126,7 @@ async function lite (a, b) {
   await shared()
   fs.writeFileSync(file, conf(P.b)); await until('reloaded', () => count('config reloaded') === 1); need('ping b', (await ping()).includes('b')); const d = join('Second', P.lite); await until('new player on b', () => last(d) === 2)
   fs.writeFileSync(file, 'config: {lite: {enabled: true}}\n'); await until('bad config refused', () => /reload rejected: .*No routes configured/.test(out)); need('still b', (await ping()).includes('b'))
-  const cur = await call('GetConfig', {}, P.liteApi); need('running config', cur.payload === conf(P.b))
+  const cur = await call('GetConfig', {}, P.liteApi); need('running config', cur.payload.includes(`127.0.0.1:${P.b}`) && cur.payload.includes('noRouteMessage') === conf(P.b).includes('noRouteMessage'), cur)
   need('stale', (await call('ApplyConfig', { ifMatch: 'x', config: conf(P.a) }, P.liteApi)).code === 'failed_precondition'); need('restart', (await call('ApplyConfig', { ifMatch: cur.version, mergePatch: '{"config":{"onlineMode":true}}' }, P.liteApi)).message.includes('restart-required'))
   need('ValidateConfig', (await call('ValidateConfig', { config: '{' }, P.liteApi)).code === 'invalid_argument')
   const done = await call('ApplyConfig', { ifMatch: cur.version, persist: true, mergePatch: JSON.stringify({ config: { lite: { routes: [{ host: '127.0.0.1', backend: `127.0.0.1:${P.a}` }] } } }) }, P.liteApi); need('ApplyConfig', done.status === 200 && done.version !== cur.version, done)

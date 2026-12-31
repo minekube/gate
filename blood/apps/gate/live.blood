@@ -19,7 +19,9 @@ pub layer Live(path: str, text: str, settings: gate.config.Settings, secrets: ga
     let state: std.sync.Shared<std.sync.Mutex<State>> = open_state(text, settings)
     defer close_state(move state)
 
-    fn current() -> gate.api.Edition { state.with_mutex { mut s => gate.api.Edition { text: s.text.clone(), version: version(s.text) } } }
+    fn current() -> gate.api.Edition {
+        state.with_mutex { mut s => gate.api.Edition { text: gate.config.effective(s.text) catch { _ => s.text.clone() }, version: version(s.text) } }
+    }
     fn check(config: str) -> Vec<str> fails { gate.rpc.Refused } { parsed(config, secrets)?.warnings }
     fn apply(change: gate.api.Change, if_match: str, persist: bool) -> Vec<str> fails { gate.rpc.Refused } {
         state.with_mutex { mut s =>
@@ -79,7 +81,7 @@ pub fn watch(path: str, text: str) needs { gate.api.Settings, std.sys.Fs, std.Lo
         let _ = try std.tasks.sleep(SETTLE)
         seen = read(path, seen)
         let now = gate.api.Settings.current() catch { _ => return }
-        if seen == now.text { continue }
+        if version(seen) == now.version { continue }
         match (try gate.api.Settings.apply(.Whole { config: seen.clone() }, now.version, false)) {
             .Ok(warnings) => {
                 for w in warnings { std.Log.warn(w) }

@@ -21,7 +21,7 @@ test "only Lite routes and messages change without a restart" {
         assert gate.proxy.Players.add_server(gate.proxy.Server { name: "b", address: "b:1" })
         provide { Live("config.yml", LITE, settings, gate.config.Secrets {}) } {
             let .Ok(first) = (try gate.api.Settings.current()) else { return assert false }
-            assert first.text == LITE && first.version.len() == 64
+            assert first.text.contains("host: a.com") && first.text.contains("connectionTimeout: 5s") && first.version.len() == 64
             let better = LITE.replace("a.com", "b.com")
             assert code(.Whole { config: better.clone() }, "old") is .Some(.FailedPrecondition)
             assert code(.Whole { config: "config: {lite: {enabled: true}}" }, first.version) is .Some(.InvalidArgument)
@@ -34,7 +34,7 @@ test "only Lite routes and messages change without a restart" {
             assert code(.Whole { config: better.clone() }, first.version) is .None
             assert gate.proxy.Players.config().routes[0].hosts[0] == "b.com" && gate.proxy.Players.config().servers.len() == 2
             let .Ok(second) = (try gate.api.Settings.current()) else { return assert false }
-            assert second.text == better && second.version != first.version
+            assert second.text.contains("host: b.com") && second.version != first.version
 
             // A config that cannot be saved is in use all the same.
             let patch = gate.api.Change.Patch { json: r#"{"config":{"lite":{"noRouteMessage":"nope"}}}"# }
@@ -42,4 +42,17 @@ test "only Lite routes and messages change without a restart" {
             assert warnings.len() == 2 && gate.proxy.Players.config().no_route_message.is_some()
         }
     }
+}
+
+test "the defaults an API caller sees are the ones in use" {
+    let .Ok(all) = (try gate.config.effective("")) else { return assert false }
+    let (.Ok(a), .Ok(b)) = ((try gate.config.parse(all)), (try gate.config.parse(""))) else { return assert false }
+    // Gate builds these texts from more parts than a config with the same words.
+    assert a.proxy.reserved_reason.json.contains("reserved for its") && a.proxy.refused_message.json.contains("{node}") && a.proxy.shutdown_reason.json.contains("shutting down")
+    a.proxy.reserved_reason = b.proxy.reserved_reason.clone()
+    a.proxy.refused_message = b.proxy.refused_message.clone()
+    a.proxy.shutdown_reason = b.proxy.shutdown_reason.clone()
+    assert a == b
+    let .Ok(own) = (try gate.config.effective("config: {bind: ':1', servers: {a: 'a:1'}}")) else { return assert false }
+    assert own.contains("servers:\n    a: a:1\n") && own.contains("onlineMode: true")
 }

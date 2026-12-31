@@ -12,7 +12,7 @@ pub shareable service Settings default gate.api.Settings.None {
 
 pub layer gate.api.Settings.None: Settings {}
 
-/// A config and the name of this very version of it.
+/// A config, with the defaults for what its file leaves out, and the name of this very version of it.
 pub struct Edition { pub text: str, pub version: str }
 
 /// A whole new config, or a JSON Merge Patch for the current one.
