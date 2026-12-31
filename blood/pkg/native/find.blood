@@ -20,11 +20,11 @@ pub fn Here.look(name: str) -> Here needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
-/// A program that GitHub releases carry as `NAME-linux-amd64` and `NAME-linux-arm64`, with their
-/// checksums next to it.
+/// A program that GitHub releases carry as `NAME-linux-amd64`, `NAME-linux-arm64` and maybe
+/// `NAME-darwin-arm64`, with their checksums next to it.
 pub struct Release {
     pub name: str,
-    /// Follows the system in the name of the file, such as `-musl`.
+    /// Follows the system in the name of the file for Linux, such as `-musl`.
     pub suffix: str = "",
     /// The file with the checksums.
     pub checksums: str = "checksums.txt",
@@ -65,12 +65,17 @@ priv fn download(r: Release, cache: str) -> str needs { http.Client, std.sys.Fs,
         .Some(.Aarch64) => "arm64",
         .None => "",
     }
-    if !std.os.linux() || arch.is_empty() { fail Missing { why: "there is no download of ${r.name} for this system, so its path must be in the config" } }
-    let file = "${r.name}-linux-$arch${r.suffix}"
+    let none = "there is no download of ${r.name} for this system, so its path must be in the config"
+    let file = match std.os.target() {
+        _ if arch.is_empty() => fail Missing { why: none },
+        .Linux => "${r.name}-linux-$arch${r.suffix}",
+        .MacOs => "${r.name}-darwin-$arch",
+        _ => fail Missing { why: none },
+    }
     let version = r.tag()?
     let base = "${if r.mirror.is_empty() { "https://github.com/${r.repo}/releases/download" } else { trimmed(r.mirror) }}/$version"
     let sums = text(fetch("$base/${r.checksums}")?)
-    let .Some(sum) = checksum(sums, file) else { fail Missing { why: "$base/${r.checksums} has no checksum for $file" } }
+    let .Some(sum) = checksum(sums, file) else { fail Missing { why: if std.os.linux() { "$base/${r.checksums} has no checksum for $file" } else { none } } }
     let folder = "$cache/${r.name}/$version/$sum"
     let path = "$folder/$file"
     if (try file_sum(path)) == .Ok(sum.clone()) {

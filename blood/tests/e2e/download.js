@@ -3,7 +3,7 @@ const fs = require('fs'); const http = require('http'); const { createHash } = r
 const [gate, base] = [process.argv[2], +process.argv[3]]; const H = '127.0.0.8'
 const dir = `${__dirname}/run/download`; fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true })
 const program = '#!/bin/sh\necho "made-up vialite $1"\nexec sleep 60\n'; const sum = createHash('sha256').update(program).digest('hex')
-const file = `vialite-linux-${process.arch === 'arm64' ? 'arm64' : 'amd64'}`
+const file = `vialite-${process.platform}-${process.arch === 'arm64' ? 'arm64' : 'amd64'}`
 const mirror = (port, tag, bytes) => { const got = []; http.createServer((q, r) => { got.push(q.url); const body = q.url === '/latest' ? tag && JSON.stringify({ tag_name: tag }) : q.url.endsWith('/checksums.txt') ? `${sum}  ${file}\n` : q.url.endsWith('/' + file) ? bytes : ''; r.writeHead(body ? 200 : 404); r.end(body || '') }).listen(port, H); return got }
 const good = mirror(base, 'v9.9.9', program), bad = mirror(base + 1, 'v9.9.9', program + '#'), mute = mirror(base + 2, '', program)
 const sleep = ms => new Promise(r => setTimeout(r, ms)); let port = base + 10; const ran = 'made-up vialite --config'
