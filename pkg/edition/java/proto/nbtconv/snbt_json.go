@@ -291,16 +291,31 @@ func ConvertToSNBT(v any, b *strings.Builder) error {
 			b.WriteString("0")
 		}
 	case json.Number:
-		// Write the literal as it appeared in the JSON document: SNBT has no
-		// exponent form, so a float64 round trip can render an integer
-		// unparseably (2.130706432e+09).
-		b.WriteString(string(v))
+		digits, suffix := snbtNumber(v)
+		b.WriteString(digits + suffix)
 	case snbtLiteral:
 		b.WriteString(string(v))
 	default:
 		b.WriteString(fmt.Sprintf("%v", v))
 	}
 	return nil
+}
+
+// snbtNumber returns n as SNBT digits and the suffix of the smallest type that holds it:
+// none for an int, L for a long and d for a double. The SNBT parser reads a number without
+// a suffix as an int, and drops the last digit of a fraction.
+func snbtNumber(n json.Number) (digits, suffix string) {
+	if _, err := strconv.ParseInt(string(n), 10, 32); err == nil {
+		return string(n), ""
+	}
+	if _, err := strconv.ParseInt(string(n), 10, 64); err == nil {
+		return string(n), "L"
+	}
+	f, err := n.Float64()
+	if err != nil { // too large for a double
+		return strconv.Quote(string(n)), ""
+	}
+	return strconv.FormatFloat(f, 'f', -1, 64), "d" // SNBT has no exponent form
 }
 
 func mapToSNBT(m map[string]any, b *strings.Builder) error {
@@ -354,44 +369,40 @@ func sliceToSNBT(s []any, b *strings.Builder) error {
 type snbtLiteral string
 
 // uniformElements returns the elements of a list so that they have one type in NBT.
-// Numbers of different types become the widest one. In every other mixed list, each
-// element that is not a compound is wrapped into {"": element}, as Java does. It is
-// the way back of unwrapElement, so a compound that looks like a wrapper gets one too.
+// Numbers of different types become the widest one, if it can hold each of them. In
+// every other mixed list, each element that is not a compound is wrapped into
+// {"": element}, as Java does. It is the way back of unwrapElement, so a compound that
+// looks like a wrapper gets one too. So do lists, as go-mc cannot write a list of them.
 func uniformElements(s []any) []any {
-	var lists, texts, integers, longs, fractions int
+	var texts, integers, longs, fractions int
+	exact := true // each integer keeps its value as a double
 	for _, item := range s {
 		switch v := item.(type) {
-		case map[string]any:
-		case []any:
-			lists++
 		case string:
 			texts++
+		case bool:
+			integers++
 		case json.Number:
-			if _, err := strconv.ParseInt(string(v), 10, 32); err == nil {
-				integers++
-			} else if _, err = strconv.ParseInt(string(v), 10, 64); err == nil {
-				longs++
-			} else {
+			switch digits, suffix := snbtNumber(v); suffix {
+			case "d":
 				fractions++
+			case "L":
+				longs++
+				n, _ := strconv.ParseInt(digits, 10, 64)
+				exact = exact && n >= -maxExactInteger && n <= maxExactInteger
+			default:
+				integers++
 			}
-		default:
-			integers++ // a bool
 		}
 	}
 	numbers := integers + longs + fractions
-	switch len(s) {
-	case lists, texts, integers, fractions:
+	switch {
+	case len(s) == texts, len(s) == integers, len(s) == longs, len(s) == fractions:
 		return s
-	case numbers:
-		suffix := "L"
-		if fractions != 0 {
-			suffix = "d"
-		}
-		return mapElements(s, func(item any) any {
-			var literal strings.Builder
-			_ = ConvertToSNBT(item, &literal) // cannot fail for a number
-			return snbtLiteral(literal.String() + suffix)
-		})
+	case len(s) == numbers && fractions == 0:
+		return withSuffix(s, "L")
+	case len(s) == numbers && exact:
+		return withSuffix(s, "d")
 	}
 	return mapElements(s, func(item any) any {
 		if m, ok := item.(map[string]any); ok {
@@ -400,6 +411,25 @@ func uniformElements(s []any) []any {
 			}
 		}
 		return map[string]any{"": item}
+	})
+}
+
+// maxExactInteger is the integer up to which a double holds every one.
+const maxExactInteger = 1 << 53
+
+// withSuffix returns numbers and bools as numbers of the type that suffix stands for.
+func withSuffix(s []any, suffix string) []any {
+	return mapElements(s, func(item any) any {
+		digits := "0"
+		switch v := item.(type) {
+		case json.Number:
+			digits, _ = snbtNumber(v)
+		case bool:
+			if v {
+				digits = "1"
+			}
+		}
+		return snbtLiteral(digits + suffix)
 	})
 }
 

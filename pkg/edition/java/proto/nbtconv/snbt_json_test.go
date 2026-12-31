@@ -412,11 +412,11 @@ func TestJsonToSNBTKeepsJSONIntegerLiterals(t *testing.T) {
 		})
 	}
 
-	// A fractional number is not an integer and must stay a readable literal.
+	// Without its suffix, the SNBT parser drops the last digit of a fraction.
 	snbt, err := JsonToSNBT(json.RawMessage(`{"x":0.5}`))
 	if !assert.NoError(t, err) {
 		return
 	}
-	assert.Equal(t, `{x:0.5}`, snbt)
+	assert.Equal(t, `{x:0.5d}`, snbt)
 	_ = packed
 }

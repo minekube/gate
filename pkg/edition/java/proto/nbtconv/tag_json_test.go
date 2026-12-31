@@ -81,15 +81,21 @@ func TestBinaryTagToJSON_Malformed(t *testing.T) {
 	require.Equal(t, `[]`, string(got))
 }
 
-// A component that Gate has read must be writable again, also with lists whose
+// A component that Gate has read must be writable again, also with numbers and lists whose
 // elements have different types in JSON, such as those of an item in a hover event.
-func TestBinaryTagToJSON_RoundTripOfLists(t *testing.T) {
+func TestBinaryTagToJSON_WritesBack(t *testing.T) {
 	tests := map[string]struct{ snbt, wantTag, wantJSON string }{
 		"texts and components": {`{a:[{"":"A"},{text:"B"}]}`, `{a:[{"":"A"},{text:"B"}]}`, `{"a":["A",{"text":"B"}]}`},
 		"number and text":      {`{a:[{"":1},{"":"s"}]}`, `{a:[{"":1},{"":"s"}]}`, `{"a":[1,"s"]}`},
 		"list and text":        {`{a:[{"":["B","C"]},{"":"D"}]}`, `{a:[{"":["B","C"]},{"":"D"}]}`, `{"a":[["B","C"],"D"]}`},
 		"data like a wrapper":  {`{a:[{"":{"":"x"}}]}`, `{a:[{"":{"":"x"}}]}`, `{"a":[{"":"x"}]}`},
 		"floats":               {`{a:[1.0f,0.5f]}`, `{a:[1.0d,0.5d]}`, `{"a":[1,0.5]}`},
+		"fraction":             {`{a:0.25d}`, `{a:0.25d}`, `{"a":0.25}`},
+		"float":                {`{a:0.5f}`, `{a:0.5d}`, `{"a":0.5}`},
+		"long":                 {`{a:5000000000L}`, `{a:5000000000L}`, `{"a":5000000000}`},
+		"fractions":            {`{a:[0.5d,0.25d]}`, `{a:[0.5d,0.25d]}`, `{"a":[0.5,0.25]}`},
+		"lists":                {`{a:[{"":["A"]},{"":["B"]}]}`, `{a:[{"":["A"]},{"":["B"]}]}`, `{"a":[["A"],["B"]]}`},
+		"empty lists":          {`{a:[{"":[]},{"":[]}]}`, `{a:[{"":[]},{"":[]}]}`, `{"a":[[],[]]}`},
 		"longs":                {`{a:[L;1L,5000000000L]}`, `{a:[1L,5000000000L]}`, `{"a":[1,5000000000]}`},
 	}
 	for name, tt := range tests {
@@ -110,4 +116,15 @@ func TestBinaryTagToJSON_RoundTripOfLists(t *testing.T) {
 			require.JSONEq(t, tt.wantJSON, string(j))
 		})
 	}
+}
+
+// A double does not hold every long, so a list with both keeps their types. The JSON is
+// compared as text, since JSONEq reads its numbers as doubles.
+func TestBinaryTagToJSON_KeepsLargeIntegersNextToFractions(t *testing.T) {
+	const want = `{"a":[9007199254740993,0.5]}`
+	tag, err := JsonToBinaryTag([]byte(want))
+	require.NoError(t, err)
+	got, err := BinaryTagToJSON(&tag)
+	require.NoError(t, err)
+	require.Equal(t, want, string(got))
 }
