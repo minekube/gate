@@ -16,6 +16,8 @@ pub struct Settings {
     /// Watch the file and use what can change while the proxy runs.
     pub reload: bool = true,
     pub query: Option<Query> = .None,
+    /// Lets players in through the tunnels of a Connect network.
+    pub connect: Option<gate.connect.Config> = .None,
     /// Addresses to listen on, when enabled.
     pub api: Option<str> = .None,
     pub health: Option<str> = .None,
@@ -25,7 +27,6 @@ pub struct Settings {
 
 /// Settings that older configs may have but nothing here reads. They matter only when switched on.
 priv const MISSING: [str; 2] = ["via", "bedrock"]
-priv const MISSING_ROOT: [str; 1] = ["connect"]
 
 /// Turns the text of a config file into settings. Missing keys keep their defaults.
 pub fn parse(text: str) -> Settings fails { BadConfig } {
@@ -123,6 +124,7 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
     // Routes are what turns Lite on.
     if !given.lite { c.routes = [] }
     for key in MISSING { if r.wanted(key) { out.warnings.push("config.$key is not supported yet and has no effect") } }
+    out.connect = top.connect(mut notes)?
     out.reload = !top.bool_or("noAutoReload", false)?
     out.api = top.listener("api", "localhost:8080")?
     out.health = top.listener("healthService", "0.0.0.0:9090")?
@@ -138,16 +140,10 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
             out.query = .Some(Query { port: port.to_u16(), show_plugins: q.bool_or("showPlugins", false)? })
         }
     }
-    for key in MISSING_ROOT { if top.wanted(key) { out.warnings.push("$key is not supported yet and has no effect") } }
     out.debug = r.bool_or("debug", false)?
     notes.warnings.append_cloned(out.warnings)
     if !notes.errors.is_empty() { fail invalid(notes.errors, notes.warnings) }
-    if given.names_scope == "connect" {
-        // Only for players who come through Connect, which is not ported.
-        if !c.reserved_names.is_empty() || c.reserve_online_names { notes.warnings.push("config.offlineModeUsernameBlacklistScope is connect, so no name is reserved") }
-        c.reserved_names = []
-        c.reserve_online_names = false
-    }
+    c.reserve_in_tunnels = given.names_scope == "connect"
     out.warnings = notes.warnings.clone()
     out.proxy = move c
     out

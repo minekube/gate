@@ -1,0 +1,41 @@
+/// Reads the `connect` section.
+namespace gate.config
+
+/// The settings when Connect is switched on. What is wrong with them only keeps Connect off, as in Gate.
+fn Node.connect(top: Node, mut notes: Notes) -> Option<gate.connect.Config> fails { BadConfig } {
+    let .Some(n) = top.section("connect")? else { return .None }
+    let c = gate.connect.Config {}
+    let enabled = n.bool_or("enabled", false)?
+    c.name = n.str_or("name", c.name)?
+    c.allow_offline = n.bool_or("allowOfflineModePlayers", c.allow_offline)?
+    c.enforce_passthrough = n.bool_or("enforcePassthrough", c.enforce_passthrough)?
+    c.watch_service = n.str_or("watchServiceAddr", c.watch_service)?
+    c.token_file = n.str_or("tokenFilePath", c.token_file)?
+    let flaw = if c.watch_service.is_empty() { "missing watch service address for listening to session proposals" } else { "" }
+    if n.section("bedrockPrincipal")? is .Some(p) {
+        let mode = p.str_or("mode", "")?
+        let t = gate.connect.Trust { issuer: p.str_or("issuer", "")?, domain: p.str_or("trustDomain", "")?, audience: p.str_or("audience", "")?, keys: [] }
+        let bad: Vec<str> = []
+        if p.get("keys") is .Some(keys) {
+            for (id, value) in keys.entries()? {
+                if gate.connect.Key.parse(id.clone(), value.string()?) is .Some(k) { t.keys.push(k.clone()) } else { bad.push(id.clone()) }
+            }
+        }
+        match mode.trim().lower() {
+            "" | "off" => {},
+            "require" => {
+                if t.issuer.is_empty() || t.domain.is_empty() || t.audience.is_empty() { flaw = "connect.bedrockPrincipal requires issuer, trustDomain and audience" }
+                else if !bad.is_empty() { flaw = "connect.bedrockPrincipal key \"${bad[0]}\" must be an unpadded base64url raw Ed25519 public key" }
+                else if t.keys.is_empty() { flaw = "connect.bedrockPrincipal requires at least one trusted key" }
+                c.principal = .Some(t)
+            },
+            _ => flaw = "connect.bedrockPrincipal.mode must be \"off\" or \"require\", got \"$mode\"",
+        }
+    }
+    if !enabled { return .None }
+    if !flaw.is_empty() {
+        notes.warnings.push("Connect stays off: $flaw")
+        return .None
+    }
+    .Some(c)
+}

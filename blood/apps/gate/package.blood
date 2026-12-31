@@ -14,6 +14,7 @@ Package {
         Dep { name: "gate.query", caps: [.Clock, .Net, .Random], allow_ffi: true }
         Dep { name: "gate.rpc", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "gate.api", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "gate.connect", caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Process], allow_ffi: true }
         Dep { name: "gate.health", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "yaml", source: .Blood }
