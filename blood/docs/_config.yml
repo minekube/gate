@@ -1,7 +1,0 @@
-title: gate-blood
-description: A Minecraft proxy written in Blood
-remote_theme: just-the-docs/just-the-docs@v0.10.1
-plugins: [jekyll-remote-theme, jekyll-relative-links, jekyll-seo-tag]
-relative_links: {enabled: true}
-aux_links:
-  GitHub: https://github.com/simplecloudapp/gate-blood

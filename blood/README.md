@@ -6,10 +6,6 @@ A Minecraft proxy written in [Blood](https://github.com/anomalyco/blood). It is 
 Players connect to the proxy, and the proxy puts them on your servers and moves them between those
 without a new login. You can run it as it is, or use it as a library and build your own proxy.
 
-**[Documentation](docs/index.md)** ·
-**[Downloads](https://github.com/simplecloudapp/gate-blood/releases)** ·
-`docker run -p 25565:25565 -v ./config.yml:/config.yml ghcr.io/simplecloudapp/gate-blood`
-
 ## State
 
 This is an early port. Blood itself is pre-alpha.
@@ -33,8 +29,7 @@ which Blood's own docs call early pre-alpha and unaudited, not for production.
 
 ## Build and run
 
-There are [ready programs and images](docs/install.md). To build it
-yourself you need Blood 0.0.28 and Clang 19 or newer.
+You need Blood 0.0.28 and Clang 19 or newer.
 
 ```sh
 blood build gate.main -o gate
