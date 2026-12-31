@@ -420,3 +420,22 @@ func TestJsonToSNBTKeepsJSONIntegerLiterals(t *testing.T) {
 	assert.Equal(t, `{x:0.5d}`, snbt)
 	_ = packed
 }
+
+func TestSnbtToJSON_NumberSuffixes(t *testing.T) {
+	for snbt, want := range map[string]string{
+		`{a:0.5d,b:5000000000L,c:[-1b, 2s ,3.f],d:.5F}`: `{"a":0.5,"b":5000000000,"c":[-1,2,3],"d":0.5}`,
+		`{a:"0.5d",b:'1L',c:"x\",1b,",d:["2s"]}`:        `{"a":"0.5d","b":"1L","c":"x\",1b,","d":["2s"]}`,
+		`{5d:x,a:v5d,b:1.2.3d}`:                         `{"5d":"x","a":"v5d","b":"1.2.3d"}`,
+	} {
+		got, err := SnbtToJSON(snbt)
+		if assert.NoError(t, err, snbt) {
+			assert.JSONEq(t, want, string(got), snbt)
+		}
+	}
+	const j = `{"a":0.5,"b":5000000000,"c":[1,0.5]}`
+	snbt, err := JsonToSNBT(json.RawMessage(j))
+	assert.NoError(t, err)
+	got, err := SnbtToJSON(snbt)
+	assert.NoError(t, err)
+	assert.JSONEq(t, j, string(got))
+}

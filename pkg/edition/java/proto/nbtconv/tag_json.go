@@ -159,9 +159,12 @@ func unwrapElement(v any) any {
 // jsonFloat returns f as a number without an exponent, which JsonToSNBT could not
 // pass on. JSON has no number for NaN and the infinities.
 func jsonFloat(f float64, bits int) any {
-	s := strconv.FormatFloat(f, 'f', -1, bits)
 	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return s
+		return strconv.FormatFloat(f, 'f', -1, bits)
 	}
-	return json.Number(s)
+	if f == math.Trunc(f) {
+		// All digits, as the shortest form can be another integer.
+		return json.Number(strconv.FormatFloat(f, 'f', 0, 64))
+	}
+	return json.Number(strconv.FormatFloat(f, 'f', -1, bits))
 }
