@@ -65,7 +65,7 @@ priv fn gauges(config: gate.config.Settings) -> Vec<(str, i64)> needs { gate.pro
     let limit = if config.via is .Some(v) { v.max_dynamic } else { 0 }
     let servers = gate.proxy.Players.config().servers.clone()
     // Servers of the config share one program. Those that came later have one each, up to the limit.
-    let added = servers.filter({ s => s.way != .Direct && s.way != .Called && !config.proxy.servers.any({ c => c.name == s.name && c.address == s.address }) }).len()
+    let added = servers.filter({ s => translated(s.way) && !config.proxy.servers.any({ c => c.name == s.name && c.address == s.address }) }).len()
     [
         ("gate.player_count", gate.proxy.Players.count().to_i64()),
         ("gate.registered_servers", servers.len().to_i64()),
@@ -73,6 +73,8 @@ priv fn gauges(config: gate.config.Settings) -> Vec<(str, i64)> needs { gate.pro
         ("gate.vialite_dynamic_backend_limit", limit.to_i64()),
     ].to_vec()
 }
+
+priv fn translated(w: gate.proxy.Way) -> bool { match w { .Through(_) | .Soon | .Closed(_) => true, _ => false } }
 
 priv fn Run.context(r: Run, trace: std.log.TraceId, id: std.log.SpanId) -> otel.TraceContext { otel.TraceContext { span: std.log.SpanContext { trace_id: trace, span_id: id, flags: 1 } } }
 
