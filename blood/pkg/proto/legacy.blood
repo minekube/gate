@@ -1,0 +1,46 @@
+namespace gate.proto.text
+
+priv struct Look { color: str = "", flags: [bool; 5] = [false; 5] }
+
+priv const FLAGS: [str; 5] = ["obfuscated", "bold", "strikethrough", "underlined", "italic"]
+priv const FLAG_CODES: str = "klmno"
+
+/// The component as plain text with `§` codes, for the few places that know no components. Colors
+/// outside the 16 old ones, hover and click parts are lost.
+pub fn Text.legacy(t: Text) -> str {
+    let v = std.json.Value.parse(t.json) catch { _ => return t.json.clone() }
+    let out = ""
+    put_legacy(mut out, v, Look {}, 0)
+    out
+}
+
+priv fn put_legacy(mut out: str, v: std.json.Value, look: Look, depth: u64) {
+    if depth > MAX_DEPTH { return }
+    if v.is_array() {
+        for i in 0..v.len() { if v.at_view(i) is .Some(e) { put_legacy(mut out, e, look, depth + 1) } }
+        return
+    }
+    if !v.is_object() {
+        put_look(mut out, look)
+        out.push(v.as_str() ?? v.encode())
+        return
+    }
+    let own = look.clone()
+    if v.get_view("color") is .Some(c) { own.color = c.as_str() ?? "" }
+    for i in 0..5u64 { if v.get_view(FLAGS[i]) is .Some(f) { own.flags[i] = f.as_bool() ?? false } }
+    let text: str = if v.get_view("text") is .Some(s) { s.as_str() ?? "" } else if v.get_view("translate") is .Some(k) { k.as_str() ?? "" } else { "" }
+    if !text.is_empty() {
+        put_look(mut out, own)
+        out.push(text)
+    }
+    if v.get_view("extra") is .Some(more) { put_legacy(mut out, more, own, depth + 1) }
+}
+
+priv fn put_look(mut out: str, look: Look) {
+    let codes = ""
+    for i in 0..COLORS.len() { if COLORS[i] == look.color { codes.push("§${"0123456789abcdef"[i..i + 1]}") } }
+    for i in 0..5u64 { if look.flags[i] { codes.push("§${FLAG_CODES[i..i + 1]}") } }
+    // A color ends every earlier style, anything else needs a reset first.
+    if !out.is_empty() && !(codes.len() > 2 && codes.byte(2) < 'k') { out.push("§r") }
+    out.push(codes)
+}

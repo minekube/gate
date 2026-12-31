@@ -1,0 +1,94 @@
+namespace gate.proto.play
+
+priv fn text(s: str) -> gate.proto.text.Text { gate.proto.text.Text.plain(s) }
+priv fn hex(b: std.bytes.Bytes) -> str { std.enc.hex_str(b.view_of()) }
+
+test "titles change their packets at 1.11 and 1.17" {
+    let t = Title { title: gate.proto.text.Text { json: "1" }, subtitle: gate.proto.text.Text { json: "2" }, fade_in_ms: 50, stay_ms: 100, fade_out_ms: 0 }
+    let old = t.packets(47)?
+    assert old.len() == 3 && old[0].kind == .TitleLegacy
+    assert hex(old[0].body) == "02000000010000000200000000" && hex(old[1].body) == "010132" && hex(old[2].body) == "000131"
+    assert hex(t.packets(340)?[0].body) == "03000000010000000200000000"
+    let new = t.packets(774)?
+    assert new[0].kind == .TitleTimes && new[1].kind == .TitleSubtitle && new[2].kind == .TitleText
+    assert hex(new[0].body) == "000000010000000200000000"
+}
+
+test "action bars are chat before 1.11" {
+    let red = gate.proto.text.Text.colored("hi", "red")
+    let old = action_bar(red, 47)?
+    assert old.kind == .LegacyChat && old.body.to_str()? == "\u{10}{\"text\":\"§chi\"}\u{2}"
+    assert action_bar(red, 340)?.kind == .TitleLegacy && action_bar(red, 755)?.kind == .TitleActionbar
+}
+
+test "components become old codes" {
+    let t = gate.proto.text.Text { json: "{\"text\":\"a\",\"color\":\"gold\",\"extra\":[{\"text\":\"b\",\"bold\":true},{\"text\":\"c\",\"color\":\"red\"},\"d\"]}" }
+    assert t.legacy() == "§6a§6§lb§cc§6d"
+    assert gate.proto.text.Text.parse("x §nunder").legacy() == "x §r§nunder"
+}
+
+test "packs and answers round trip" {
+    let p = Pack { id: gate.proto.wire.Uuid { hi: 1, lo: 2 }, url: "http://x/a.zip", hash: "0123456789abcdef0123456789abcdef01234567", required: true, prompt: .Some(text("take it")) }
+    let versions: Vec<i32> = [47, 754, 755, 764, 765, 779]
+    for v in versions {
+        let b = std.bytes.Bytes.new()
+        p.encode(mut b, v)?
+        let r = gate.proto.wire.Reader.new(b.view_of())
+        let back = Pack.decode(mut r, v)?
+        assert r.left() == 0 && back.url == p.url && back.hash == p.hash
+        assert back.required == (v >= 755) && back.prompt.is_some() == (v >= 755) && back.id.is_nil() == (v < 765)
+        b.clear()
+        let a = PackAnswer { id: back.id, hash: if v == 47 { p.hash.clone() } else { "" }, status: .Discarded }
+        a.encode(mut b, v)
+        let r2 = gate.proto.wire.Reader.new(b.view_of())
+        assert PackAnswer.decode(mut r2, v)? == a && r2.left() == 0
+    }
+}
+
+test "a hash that is none is dropped" {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_str(mut b, "u")
+    gate.proto.wire.put_str(mut b, "null")
+    let r = gate.proto.wire.Reader.new(b.view_of())
+    assert Pack.decode(mut r, 47)?.hash == ""
+}
+
+test "transfers carry properties from 26.4 on" {
+    let t = Transfer { host: "b", port: 25565, properties: [("k", "v")] }
+    let b = std.bytes.Bytes.new()
+    t.encode(mut b, 766)
+    assert hex(b) == "0162ddc701"
+    b.clear()
+    t.encode(mut b, 778)
+    let r = gate.proto.wire.Reader.new(b.view_of())
+    assert Transfer.decode(mut r, 778)? == t && r.left() == 0
+}
+
+test "cookie keys follow the client's rules" {
+    assert cookie_key("a") == .Some("minecraft:a") && cookie_key(":a/b") == .Some("minecraft:a/b") && cookie_key("x.y:a-1") == .Some("x.y:a-1")
+    for bad in ["", "A", "a b", "..:a", "a/b:c", "a:b:c", "x:"] { assert cookie_key(bad) is .None }
+}
+
+test "server data keeps only the server's flags" {
+    let motd = gate.proto.text.Text { json: "\"m\"" }
+    let icon = "data:image/png;base64,AQID"
+    // 1.19: optional text, optional icon, previews. 1.19.1 adds secure chat, 1.19.3 drops previews.
+    assert hex(server_data([0u8, 0, 1], motd, "", 759)?) == "0103226d220001"
+    assert hex(server_data([0u8, 0, 0, 1], motd, "", 760)?) == "0103226d22000001"
+    assert hex(server_data([0u8, 0, 1], motd, "", 761)?) == "0103226d220001"
+    // 1.19.4 has raw icons, 1.20.3 text in NBT, 1.20.5 no secure chat.
+    assert hex(server_data([0u8, 0, 1], motd, icon, 762)?) == "03226d22010301020301"
+    assert hex(server_data([0u8, 0, 1], motd, icon, 765)?) == "0800016d010301020301"
+    assert hex(server_data([0u8, 0], motd, icon, 766)?) == "0800016d0103010203"
+    let none: Option<std.bytes.Bytes> = try { server_data([], motd, "", 765)? }
+    assert none is .None
+}
+
+test "settings of old and new clients" {
+    let r = gate.proto.wire.Reader.new([5u8, 'd', 'e', '_', 'd', 'e', 8, 1, 0, 2, 3])
+    let s = Settings.decode(mut r, 4)?
+    assert s.locale == "de_de" && s.view_distance == 8 && s.chat == .CommandsOnly && !s.chat_colors && s.skin_parts == 3
+    let n = gate.proto.wire.Reader.new([1u8, 'x', 8, 2, 1, 127, 0, 0, 0, 1])
+    let m = Settings.decode(mut n, 768)?
+    assert m.chat == .Hidden && !m.right_handed && !m.listed
+}

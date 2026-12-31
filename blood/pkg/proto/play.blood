@@ -1,0 +1,250 @@
+/// Packets the proxy sends players on its own, and those it reads to rewrite or answer them.
+/// `encode` appends and `decode` takes the bytes after the packet id.
+namespace gate.proto.play
+
+/// How much a cookie holds.
+pub const MAX_COOKIE: u64 = 5120
+priv const MAX_PROPERTIES: i32 = 1024
+priv const ICON: str = "data:image/png;base64,"
+
+/// A packet and its data.
+pub struct Packet { pub kind: gate.proto.ids.Kind, pub body: std.bytes.Bytes }
+
+priv fn one_text(kind: gate.proto.ids.Kind, text: gate.proto.text.Text, protocol: i32) -> Packet fails { gate.proto.text.Error } {
+    let b = std.bytes.Bytes.new()
+    text.encode(mut b, protocol)?
+    Packet { kind, body: move b }
+}
+
+// Titles. 1.11 put the action bar in front of the later actions.
+
+priv const LEGACY_TITLE: i32 = 0
+priv const LEGACY_SUBTITLE: i32 = 1
+priv const LEGACY_ACTION_BAR: i32 = 2
+priv const LEGACY_TIMES: i32 = 3
+
+priv fn legacy_title(action: i32, protocol: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut b, if protocol < gate.proto.ids.V1_11 && action > LEGACY_ACTION_BAR { action - 1 } else { action })
+    b
+}
+
+priv fn title_text(kind: gate.proto.ids.Kind, action: i32, text: gate.proto.text.Text, protocol: i32) -> Packet fails { gate.proto.text.Error } {
+    if protocol >= gate.proto.ids.V1_17 { return one_text(kind, text, protocol)? }
+    let b = legacy_title(action, protocol)
+    text.encode(mut b, protocol)?
+    Packet { kind: .TitleLegacy, body: move b }
+}
+
+/// Large text in the middle of the screen, from 1.8 on.
+@derive(Eq, Show)
+pub struct Title {
+    pub title: gate.proto.text.Text = gate.proto.text.Text.plain(""),
+    pub subtitle: gate.proto.text.Text = gate.proto.text.Text.plain(""),
+    pub fade_in_ms: u32 = 500,
+    pub stay_ms: u32 = 3000,
+    pub fade_out_ms: u32 = 500,
+}
+
+pub fn Title.packets(t: Title, protocol: i32) -> Vec<Packet> fails { gate.proto.text.Error } {
+    let new = protocol >= gate.proto.ids.V1_17
+    let b = if new { std.bytes.Bytes.new() } else { legacy_title(LEGACY_TIMES, protocol) }
+    for ms in [t.fade_in_ms, t.stay_ms, t.fade_out_ms] { b.push_u32_be(ms / 50) }
+    let out = [Packet { kind: if new { .TitleTimes } else { .TitleLegacy }, body: move b }]
+    // The title starts the show, so it comes last.
+    out.push(title_text(.TitleSubtitle, LEGACY_SUBTITLE, t.subtitle, protocol)?)
+    out.push(title_text(.TitleText, LEGACY_TITLE, t.title, protocol)?)
+    out
+}
+
+/// A line above the hotbar.
+pub fn action_bar(text: gate.proto.text.Text, protocol: i32) -> Packet fails { gate.proto.text.Error } {
+    if protocol >= gate.proto.ids.V1_11 { return title_text(.TitleActionbar, LEGACY_ACTION_BAR, text, protocol)? }
+    // Older clients show the line without its style unless it uses the old codes.
+    let p = one_text(.LegacyChat, gate.proto.text.Text.plain(text.legacy()), protocol)?
+    if protocol >= gate.proto.ids.V1_8 { p.body.push_byte(2) }
+    p
+}
+
+pub fn tab_list(header: gate.proto.text.Text, footer: gate.proto.text.Text, protocol: i32) -> Packet fails { gate.proto.text.Error } {
+    let p = one_text(.HeaderAndFooter, header, protocol)?
+    footer.encode(mut p.body, protocol)?
+    p
+}
+
+// Resource packs
+
+@derive(Eq, Show)
+pub struct Pack {
+    /// Names the pack from 1.20.3 on. Left empty, it follows from the URL.
+    pub id: gate.proto.wire.Uuid = gate.proto.wire.Uuid {},
+    pub url: str,
+    /// The file's SHA-1 as 40 hex digits. Without it clients download the pack every time.
+    pub hash: str = "",
+    /// Disconnects players who decline.
+    pub required: bool = false,
+    /// Shown with the question from 1.17 on.
+    pub prompt: Option<gate.proto.text.Text> = .None,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PackStatus { Loaded, Declined, DownloadFailed, Accepted, Downloaded, BadUrl, ReloadFailed, Discarded }
+
+priv const STATUSES: [PackStatus; 8] = [.Loaded, .Declined, .DownloadFailed, .Accepted, .Downloaded, .BadUrl, .ReloadFailed, .Discarded]
+
+/// Whether nothing more follows for this pack.
+pub fn PackStatus.is_final(s: PackStatus) -> bool { s != .Accepted && s != .Downloaded }
+
+pub fn Pack.decode(mut r: gate.proto.wire.Reader, protocol: i32) -> Pack fails { gate.proto.wire.Error } {
+    let id = if protocol >= gate.proto.ids.V1_20_3 { r.uuid()? } else { gate.proto.wire.Uuid {} }
+    let p = Pack { id, url: r.str(gate.proto.wire.MAX_STRING)?, hash: r.str(gate.proto.wire.MAX_STRING)? }
+    if p.hash.len() != 40 || (try std.enc.hex_decode_vec(p.hash)).is_err() { p.hash = "" }
+    if protocol >= gate.proto.ids.V1_17 {
+        p.required = r.bool()?
+        if r.bool()? { p.prompt = .Some(gate.proto.text.Text.decode(mut r, protocol)?) }
+    }
+    p
+}
+
+pub fn Pack.encode(p: Pack, mut out: std.bytes.Bytes, protocol: i32) fails { gate.proto.text.Error } {
+    if protocol >= gate.proto.ids.V1_20_3 { gate.proto.wire.put_uuid(mut out, p.id) }
+    gate.proto.wire.put_str(mut out, p.url)
+    gate.proto.wire.put_str(mut out, p.hash)
+    if protocol >= gate.proto.ids.V1_17 {
+        gate.proto.wire.put_bool(mut out, p.required)
+        gate.proto.wire.put_bool(mut out, p.prompt.is_some())
+        if p.prompt is .Some(t) { t.encode(mut out, protocol)? }
+    }
+}
+
+@derive(Eq, Show)
+pub struct PackAnswer { pub id: gate.proto.wire.Uuid = gate.proto.wire.Uuid {}, pub hash: str = "", pub status: PackStatus }
+
+pub fn PackAnswer.decode(mut r: gate.proto.wire.Reader, protocol: i32) -> PackAnswer fails { gate.proto.wire.Error } {
+    let id = if protocol >= gate.proto.ids.V1_20_3 { r.uuid()? } else { gate.proto.wire.Uuid {} }
+    let hash = if protocol <= gate.proto.ids.V1_9_4 { r.str(gate.proto.wire.MAX_STRING)? } else { "" }
+    let n = r.varint()?
+    if n < 0 || n >= 8 { fail .BadLength }
+    PackAnswer { id, hash: move hash, status: STATUSES[n.to_u64()] }
+}
+
+pub fn PackAnswer.encode(a: PackAnswer, mut out: std.bytes.Bytes, protocol: i32) {
+    if protocol >= gate.proto.ids.V1_20_3 { gate.proto.wire.put_uuid(mut out, a.id) }
+    if protocol <= gate.proto.ids.V1_9_4 { gate.proto.wire.put_str(mut out, a.hash) }
+    for i in 0..STATUSES.len() { if STATUSES[i] == a.status { gate.proto.wire.put_varint(mut out, i.to_i32()) } }
+}
+
+// 1.20.5: transfers and cookies
+
+@derive(Eq, Show)
+pub struct Transfer {
+    pub host: str,
+    pub port: i32,
+    /// What a 26.4 client adds to the host name of its next handshake.
+    pub properties: Vec<(str, str)> = [],
+}
+
+pub fn Transfer.decode(mut r: gate.proto.wire.Reader, protocol: i32) -> Transfer fails { gate.proto.wire.Error } {
+    let t = Transfer { host: r.str(gate.proto.wire.MAX_STRING)?, port: r.varint()? }
+    if protocol >= gate.proto.ids.V26_4 {
+        let n = r.varint()?
+        if n < 0 || n > MAX_PROPERTIES { fail .BadLength }
+        for _ in 0..n {
+            let key = r.str(gate.proto.wire.MAX_STRING)?
+            t.properties.push((move key, r.str(gate.proto.wire.MAX_STRING)?))
+        }
+    }
+    t
+}
+
+pub fn Transfer.encode(t: Transfer, mut out: std.bytes.Bytes, protocol: i32) {
+    gate.proto.wire.put_str(mut out, t.host)
+    gate.proto.wire.put_varint(mut out, t.port)
+    if protocol < gate.proto.ids.V26_4 { return }
+    gate.proto.wire.put_len(mut out, t.properties.len())
+    for p in t.properties {
+        gate.proto.wire.put_str(mut out, p.0)
+        gate.proto.wire.put_str(mut out, p.1)
+    }
+}
+
+/// `key` with its namespace, or `.None` when clients would refuse it.
+pub fn cookie_key(key: str) -> Option<str> {
+    let full = if key.starts_with(":") { "minecraft$key" } else if key.contains(":") { key.clone() } else { "minecraft:$key" }
+    let split = full.find(":") ?? 0
+    if full[0..split] == ".." || split + 1 == full.len() { return .None }
+    for i in 0..full.len() {
+        let b = full.byte(i)
+        let good = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.' || (b == '/' && i > split) || i == split
+        if !good { return .None }
+    }
+    .Some(full)
+}
+
+/// What a client keeps under a key. Empty when it has nothing.
+pub struct Cookie { pub key: str, pub data: Vec<u8> }
+
+pub fn Cookie.decode(mut r: gate.proto.wire.Reader) -> Cookie fails { gate.proto.wire.Error } {
+    let .Some(key) = cookie_key(r.str(gate.proto.wire.MAX_STRING)?) else { fail .BadLength }
+    let data: Vec<u8> = if r.bool()? { r.bytes(MAX_COOKIE)? } else { [] }
+    Cookie { key, data }
+}
+
+// What a server says about itself, from 1.19 on
+
+/// Puts the proxy's text and icon in the place of the server's.
+pub fn server_data(body: [u8], motd: gate.proto.text.Text, favicon: str, protocol: i32) -> std.bytes.Bytes fails { gate.proto.wire.Error, gate.proto.text.Error } {
+    let inline = protocol >= gate.proto.ids.V1_19_4
+    let b = std.bytes.Bytes.new()
+    if !inline { b.push_byte(1) }
+    motd.encode(mut b, protocol)?
+    let icon = favicon.starts_with(ICON)
+    gate.proto.wire.put_bool(mut b, icon)
+    if icon && inline {
+        let raw: Vec<u8> = std.enc.base64_decode_vec(favicon[ICON.len()..favicon.len()], std.enc.Base64.Standard) catch { _ => fail gate.proto.wire.Error.BadLength }
+        gate.proto.wire.put_bytes(mut b, raw.view_of())
+    } else if icon {
+        gate.proto.wire.put_str(mut b, favicon)
+    }
+    // The server's word on chat previews and secure chat stays, which is the end of its packet.
+    let rest: u64 = if protocol == gate.proto.ids.V1_19_1 { 2 } else if protocol < gate.proto.ids.V1_20_5 { 1 } else { 0 }
+    if body.len() < rest { fail gate.proto.wire.Error.Eof }
+    b.push_bytes(body[body.len() - rest..body.len()])
+    b
+}
+
+// Client settings
+
+@derive(Copy, Eq, Show)
+pub enum ChatMode { All, CommandsOnly, Hidden }
+
+/// What a player chose in the options of their client.
+@derive(Eq, Show)
+pub struct Settings {
+    /// Such as `en_us`.
+    pub locale: str = "en_us",
+    pub view_distance: u8 = 10,
+    pub chat: ChatMode = ChatMode.All,
+    pub chat_colors: bool = true,
+    /// One bit for each visible part of the skin.
+    pub skin_parts: u8 = 127,
+    pub right_handed: bool = true,
+    /// Whether the player agrees to be named in server lists.
+    pub listed: bool = true,
+}
+
+pub fn Settings.decode(mut r: gate.proto.wire.Reader, protocol: i32) -> Settings fails { gate.proto.wire.Error } {
+    let s = Settings { locale: r.str(16)?, view_distance: r.u8()? }
+    s.chat = match r.varint()? {
+        1 => .CommandsOnly,
+        2 => .Hidden,
+        _ => .All,
+    }
+    s.chat_colors = r.bool()?
+    if protocol < gate.proto.ids.V1_8 { r.skip(1)? }
+    s.skin_parts = r.u8()?
+    if protocol >= gate.proto.ids.V1_9 { s.right_handed = r.varint()? == 1 }
+    if protocol >= gate.proto.ids.V1_17 { r.skip(1)? }
+    if protocol >= gate.proto.ids.V1_18 { s.listed = r.bool()? }
+    s
+}
