@@ -75,6 +75,12 @@ func (m *modernHandler) PendingResourcePacks() []*Info {
 	return maps.Values(m.pendingPacks)
 }
 
+func (m *modernHandler) HasOutstandingPacks() bool {
+	m.RLock()
+	defer m.RUnlock()
+	return m.outstandingPacks.Size() != 0
+}
+
 func (m *modernHandler) ClearAppliedResourcePacks() {
 	m.Lock()
 	defer m.Unlock()
