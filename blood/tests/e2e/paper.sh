@@ -1,9 +1,9 @@
 #!/bin/bash
-# paper.sh VERSION PORT MODE : two Paper servers on PORT+1 and PORT+2, set up for MODE forwarding
+# paper.sh VERSION PORT MODE : two Paper servers on PORT+1 and PORT+2, set up for MODE forwarding, in ../paper/$PAPER_RUN
 W=$(cd "$(dirname "$0")/.." && pwd); v=$1; p=$2; mode=$3
 case $v in 1.8*|1.12*|1.16*) j=8;; 1.18*|1.19*|1.20.[0-4]) j=17;; 1.2*) j=21;; *) j=25;; esac
 for i in 1 2; do
-  d=$W/paper/run/$v-$mode-$i; mkdir -p $d/config $d/plugins; cd $d
+  d=$W/paper/${PAPER_RUN:-run}/$v-$mode-$i; mkdir -p $d/config $d/plugins; cd $d
   cat > server.properties <<P
 server-ip=127.0.0.1
 server-port=$((p+i))
