@@ -1,5 +1,5 @@
 FROM debian:bookworm-slim AS build
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang-19 curl
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang-19 curl git
 ENV PATH=/usr/lib/llvm-19/bin:/root/.blood/bin:$PATH
 RUN curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
 WORKDIR /src

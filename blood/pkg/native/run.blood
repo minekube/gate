@@ -25,7 +25,8 @@ pub enum State {
 /// Becomes the program, but leaves a shell behind that ends it once the pipe on its input closes.
 /// The proxy holds the other end, so the program stops with it, even when the proxy is killed. A
 /// line on the pipe says that the program has ended by itself.
-priv const WATCH: str = "exec 3<&0
+priv const WATCH: str = "command -v \"$$1\" >/dev/null || { echo \"$$1 cannot be run\"; exit 127; }
+exec 3<&0
 ( read -r x && exit
   kill $$$$
   for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; kill -0 $$$$ || exit; done
