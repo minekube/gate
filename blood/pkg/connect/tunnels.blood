@@ -1,0 +1,167 @@
+/// One thread that moves the bytes of all tunnels, so that no event loop of the proxy ever waits for
+/// the network.
+namespace gate.connect
+
+/// Above this much unsent data the other side is not read.
+priv const FULL: u64 = 262_144
+/// How long either side may take to say goodbye.
+priv const GOODBYE: u64 = 5 * SECOND
+const TICK: u64 = SECOND / 4
+const WAKE: u64 = 0xffff_ffff
+
+struct Tunnel {
+    link: Link,
+    /// Our end of the pair whose other end the proxy has. `.None` once the player is gone.
+    near: Option<std.os.Fd>,
+    /// What the proxy has not taken yet, from `sent` on.
+    inbox: std.bytes.Bytes = std.bytes.Bytes.new(),
+    sent: u64 = 0,
+    /// What the poller reports about the two sockets.
+    link_mask: u8 = 0,
+    near_mask: u8 = 0,
+    /// When a tunnel that is ending is dropped, or `0`.
+    until: u64 = 0,
+}
+
+fn Tunnel.close(move t: Tunnel) needs { std.sys.Net, tls.Tls } {
+    let Tunnel { link, near, .. } = move t
+    link.close()
+    if move near is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+}
+
+/// Closes our end of the pair and says goodbye to the network.
+priv fn Tunnel.leave(mut t: Tunnel, mut p: std.sys.Poller, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
+    let near = std.mem.replace<Option<std.os.Fd>>(mut t.near, .None)
+    if move near is .Some(fd) {
+        let _ = try watch(mut p, fd.borrow(), 0, t.near_mask, 0)
+        std.sys.Net.close_quiet(move fd)
+    }
+    t.near_mask = 0
+    t.inbox.clear()
+    t.sent = 0
+    t.link.finish()
+    t.until = now + GOODBYE
+}
+
+/// Moves one round of data both ways. Answers whether any moved.
+priv fn Tunnel.step(mut t: Tunnel, mut p: std.sys.Poller, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } {
+    let moved = false
+    if t.inbox.len() - t.sent < FULL && t.link.receive() { moved = true }
+    for e in t.link.events {
+        if e is .Message(.Binary(data)) { if t.near.is_some() { t.inbox.push_bytes(data) } }
+    }
+    t.link.events.clear()
+
+    let gone = false
+    if t.near is .Some(fd) {
+        while t.sent < t.inbox.len() {
+            match (try std.sys.Net.send_from(fd, t.inbox, t.sent)) {
+                .Ok(n) => {
+                    t.sent += n
+                    moved = true
+                },
+                .Err(e) => {
+                    gone = !(e.kind is std.sys.IoKind.WouldBlock || e.is_interrupted())
+                    break
+                },
+            }
+        }
+        if t.sent == t.inbox.len() {
+            t.inbox.clear()
+            t.sent = 0
+        }
+        if t.link.over() {
+            if t.inbox.is_empty() { gone = true } else if t.until == 0 { t.until = now + GOODBYE }
+        } else if t.link.queued() < FULL {
+            let data = std.bytes.Bytes.new()
+            match (try std.sys.Net.recv_upto(fd, mut data, CHUNK)) {
+                .Ok(n) => if n == 0 { gone = true } else {
+                    t.link.send(data.view_of())
+                    moved = true
+                },
+                .Err(e) => if !(e.kind is std.sys.IoKind.WouldBlock || e.is_interrupted()) { gone = true },
+            }
+        }
+    }
+    if gone { t.leave(mut p, now) }
+    if t.link.flush() { moved = true }
+    moved
+}
+
+/// Moves what can be moved now. Answers whether there is more to do at once.
+priv fn Tunnel.turn(mut t: Tunnel, mut p: std.sys.Poller, slot: u64, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } {
+    // Another tunnel's turn comes after a while.
+    let turns = 0u64
+    while t.step(mut p, now) {
+        turns += 1
+        if turns == 8 { return true }
+    }
+    let link: u8 = if t.link.over() { 0 } else {
+        (if t.inbox.len() - t.sent < FULL { READ } else { 0 }) | (if t.link.queued() > 0 { WRITE } else { 0 })
+    }
+    if !(try t.link.watch(mut p, slot * 2, t.link_mask, link)).is_err() { t.link_mask = link }
+    if t.near is .Some(fd) {
+        let near: u8 = (if !t.link.over() && t.link.queued() < FULL { READ } else { 0 }) | (if t.sent < t.inbox.len() { WRITE } else { 0 })
+        if !(try watch(mut p, fd.borrow(), slot * 2 + 1, t.near_mask, near)).is_err() { t.near_mask = near }
+    }
+    false
+}
+
+priv fn Tunnel.done(t: Tunnel, now: u64) -> bool { (t.near.is_none() && t.link.over()) || (t.until != 0 && now >= t.until) }
+
+/// Serves the tunnels that come through `fresh` until the task is cancelled and they had time to end.
+fn pump(mut p: std.sys.Poller, fresh: std.sync.Channel<Tunnel>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks, tls.Tls } {
+    let tunnels = Vec.new_linear<Option<Tunnel>>()
+    // Slots with more to do than one turn allowed.
+    let busy: Vec<u64> = []
+    let events: Vec<std.sys.PollEvent> = []
+    let open = 0u64
+    let stop_by = 0u64
+    let tick = 0u64
+    loop {
+        let now = std.sys.Clock.now()
+        if stop_by == 0 && std.tasks.scope_cancelled() { stop_by = now + 2 * SECOND }
+        if stop_by != 0 && (open == 0 || now >= stop_by) { break }
+        if (try std.sys.Poll.wait(mut p, mut events, .Some(if busy.is_empty() { TICK } else { 0 }))) is .Err(e) {
+            std.Log.error("cannot wait for the tunnels: $e")
+            let _ = try std.tasks.sleep(std.time.seconds(1))
+        }
+        now = std.sys.Clock.now()
+        let turns: Vec<u64> = move busy
+        busy = []
+        for e in events { if e.token.raw != WAKE && !turns.contains(e.token.raw / 2) { turns.push(e.token.raw / 2) } }
+        while true {
+            let next: Option<Tunnel> = match fresh.try_recv() {
+                .Ok(t) => .Some(move t),
+                .Err(_) => .None,
+            }
+            let .Some(t) = move next else { break }
+            let slot = 0u64
+            while slot < tunnels.len() && tunnels[slot].is_some() { slot += 1 }
+            if slot == tunnels.len() { tunnels.push_linear(.None) }
+            let old = std.mem.replace<Option<Tunnel>>(mut tunnels[slot], .Some(move t))
+            if move old is .Some(left) { left.close() }
+            open += 1
+            turns.push(slot)
+        }
+        if now >= tick {
+            tick = now + SECOND
+            for slot in 0..tunnels.len() { if tunnels[slot] is .Some(t) { if t.done(now) && !turns.contains(slot) { turns.push(slot) } } }
+        }
+        for slot in turns {
+            let held = std.mem.replace<Option<Tunnel>>(mut tunnels[slot], .None)
+            let .Some(t) = move held else { continue }
+            if t.turn(mut p, slot, now) { busy.push(slot) }
+            if t.done(now) {
+                let _ = try t.link.watch(mut p, 0, t.link_mask, 0)
+                if t.near is .Some(fd) { let _ = try watch(mut p, fd.borrow(), 0, t.near_mask, 0) }
+                t.close()
+                open -= 1
+            } else {
+                let old = std.mem.replace<Option<Tunnel>>(mut tunnels[slot], .Some(move t))
+                if move old is .Some(left) { left.close() }
+            }
+        }
+    }
+    Vec.drain_with<Option<Tunnel>>(move tunnels) { move held => if move held is .Some(t) { t.close() } }
+}

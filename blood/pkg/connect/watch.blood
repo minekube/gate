@@ -1,0 +1,208 @@
+/// Waits for the network to announce players and opens a tunnel for each.
+namespace gate.connect
+
+/// How many tunnels are opened at the same time.
+priv const OPENERS: u64 = 16
+/// A connection that lasted this long was fine, so the next pause is a short one again.
+priv const HEALTHY: u64 = 60 * SECOND
+/// The pause after the network refused the token several times in a row.
+priv const REFUSED: u64 = 900 * SECOND
+
+/// A proposal or a rejection, and the connection to the watch service it belongs to.
+struct Proposed { turn: u64, session: Session }
+struct Rejected { turn: u64, message: Vec<u8> }
+
+/// Registers the proxy as an endpoint and hands the players who join through it to
+/// `gate.proxy.Players`. Reconnects by itself. Returns only when the task is cancelled, or at once
+/// when `config` is of no use. `auth_token` goes before the token file.
+pub fn run(config: Config, auth_token: Option<str>) needs { gate.proxy.Players, http.Client, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks, tls.Tls } fails { std.sys.IoError } {
+    let c = config.clone()
+    c.name = c.name.trim().clone()
+    if c.name.is_empty() { c.name = made_up_name() }
+    let poller = std.sys.Poll.open()?
+    defer close_poller(mut poller)
+    let opened = poller.waker(std.sys.Token { raw: WAKE })?
+    defer std.sys.Waker.release(move opened)
+    let proposals = std.sync.Channel.new<Proposed>(0)
+    defer std.sync.Channel.release(move proposals)
+    let rejections = std.sync.Channel.new<Rejected>(0)
+    defer std.sync.Channel.release(move rejections)
+    let vault = std.sync.Mutex.new(Vault {})
+    defer forget(move vault)
+    let fresh = std.sync.Channel.new<Tunnel>(0)
+    defer std.sync.Channel.close_drain(move fresh) { move t => t.close() }
+    scope {
+        let watcher = fork { watch_on(c, auth_token, proposals, rejections) }
+        let openers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..OPENERS {
+            openers.push_linear(fork {
+                while true {
+                    let p = proposals.recv() catch { _ => break }
+                    std.Log.info("received session proposal", [.Str("session", p.session.id), .Bool("passthrough", p.session.passthrough)])
+                    match (try open_tunnel(c, p.session, vault)) {
+                        .Ok(t) => {
+                            match fresh.try_send(move t) {
+                                .Ok(_) => {},
+                                .Err(.Full { item }) | .Err(.Closed { item }) => item.close(),
+                            }
+                            opened.wake()
+                        },
+                        .Err(refusal) => {
+                            std.Log.info("rejecting session proposal", [.Str("session", p.session.id), .Str("reason", refusal.why)])
+                            let _ = rejections.try_send(Rejected { turn: p.turn, message: write_rejection(p.session.id, refusal) })
+                        },
+                    }
+                }
+            })
+        }
+        pump(mut poller, fresh)
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move openers) { move t => std.tasks.Task.join_ok(move t) }
+        std.tasks.Task.join_ok(move watcher)
+    }
+}
+
+/// A name from the network's own service, or random letters when it does not answer.
+priv fn made_up_name() -> str needs { http.Client, std.sys.Random } {
+    let r = http.ClientRequest.get("https://randomname.minekube.net").with_timeout(http.ClientTimeout { total_ms: 5000 }).with_max_response_bytes(256)
+    let found: Option<http.ClientResponse> = try http.Client.execute(r)
+    if found is .Some(answer) {
+        let name: Option<str> = try std.text.from_utf8(answer.body.view_of().to_vec())
+        if answer.status == 200 && name is .Some(n) { return "${n.trim()}-${random_text(3) ?? ""}" }
+    }
+    (random_text(20) ?? "gate").lower()
+}
+
+/// Stays connected to the watch service until the task is cancelled.
+priv fn watch_on(c: Config, auth_token: Option<str>, proposals: std.sync.Channel<Proposed>, rejections: std.sync.Channel<Rejected>) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks, tls.Tls } {
+    let turn = 0u64
+    let failures = 0u64
+    let refusals = 0u64
+    while !std.tasks.scope_cancelled() {
+        turn += 1
+        let began = std.sys.Clock.now()
+        let e: NotReached = match (try watch_once(c, auth_token, turn, proposals, rejections)) {
+            .Ok(_) => NotReached { why: "disconnected by watch service" },
+            .Err(e) => e,
+        }
+        if std.tasks.scope_cancelled() { return }
+        if std.sys.Clock.now() - began > HEALTHY {
+            failures = 0
+            refusals = 0
+        }
+        failures += 1
+        if e.status == 401 { refusals += 1 } else { refusals = 0 }
+        let pause = jitter(if refusals >= 3 { REFUSED } else { backoff(failures) })
+        let after = "${pause / SECOND}s"
+        let fields: Vec<std.log.Field> = [.Str("error", e.why), .Str("retryAfter", after)]
+        if failures <= 5 { std.Log.info("no connection to the watch service, retrying", fields) } else { std.Log.debug("no connection to the watch service, retrying", fields) }
+        let _ = try std.tasks.sleep(std.time.nanos(pause))
+    }
+}
+
+/// The pause after the `n`th failure in a row.
+priv fn backoff(n: u64) -> u64 { if n > 5 { 120 * SECOND } else { (5 << (n - 1)) * SECOND } }
+
+/// Up to a fifth more or less, so that proxies which lost the network together do not return together.
+priv fn jitter(pause: u64) -> u64 needs { std.sys.Random } {
+    let r: Vec<u8> = std.sys.Random.bytes(1) catch { _ => [128] }
+    pause - pause / 5 + pause * 2 / 5 * r[0].to_u64() / 255
+}
+
+/// Connects to the watch service and passes on what it proposes until the connection ends.
+priv fn watch_once(c: Config, auth_token: Option<str>, turn: u64, proposals: std.sync.Channel<Proposed>, rejections: std.sync.Channel<Rejected>) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, tls.Tls } fails { NotReached } {
+    let secret: str = if auth_token is .Some(t) { t.clone() } else { token(c.token_file) catch { e => fail NotReached { why: e.why } } }
+    let headers: Vec<(str, str)> = [("Authorization", "Bearer $secret"), ("connect-endpoint", c.name.clone()), ("connect-connector", "gate")]
+    if c.allow_offline { headers.push(("connect-endpoint-offline-mode", "true")) }
+    if c.principal.is_some() { headers.push(("connect-capabilities", PRINCIPAL)) } else if c.identities() { headers.push(("connect-capabilities", IDENTITY)) }
+    std.Log.info("connecting to watch service", [.Str("endpoint", c.name), .Str("addr", c.watch_service)])
+    let link = Link.dial(c.watch_service, headers)?
+    defer link.close()
+    std.Log.info("connected to watch service")
+    let poller = std.sys.Poll.open() catch { e => fail NotReached { why: "$e" } }
+    defer close_poller(mut poller)
+    let mask = 0u8
+    let events: Vec<std.sys.PollEvent> = []
+    while !std.tasks.scope_cancelled() {
+        while link.receive() {}
+        let arrived = std.mem.take(mut link.events)
+        for e in arrived {
+            if e is .Message(.Binary(data)) {
+                let found: Option<Session> = read_proposal(data) catch { _ => fail NotReached { why: "the watch service sent a malformed message" } }
+                if found is .Some(s) { let _ = proposals.try_send(Proposed { turn, session: s.clone() }) }
+            }
+        }
+        while rejections.try_recv() is .Ok(r) { if r.turn == turn { link.send(r.message) } }
+        link.flush()
+        if link.over() { break }
+        let want = if link.queued() > 0 { READ | WRITE } else { READ }
+        link.watch(mut poller, 0, mask, want) catch { e => fail NotReached { why: "$e" } }
+        mask = want
+        // The short wait is for rejections.
+        let _ = try std.sys.Poll.wait(mut poller, mut events, .Some(TICK))
+    }
+    link.finish()
+    link.flush()
+    let _ = try link.watch(mut poller, 0, mask, 0)
+}
+
+/// Checks a proposal, opens its tunnel and hands the player to the proxy.
+priv fn open_tunnel(c: Config, s: Session, vault: std.sync.Mutex<Vault>) -> Tunnel needs { gate.proxy.Players, http.Client, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, tls.Tls } fails { Refusal } {
+    if s.id.is_empty() { fail Refusal { code: "InvalidArgument", why: "session proposal is missing id" } }
+    if s.tunnel.is_empty() { fail Refusal { code: "InvalidArgument", why: "session proposal is missing tunnel service address" } }
+    if s.address.is_empty() { fail Refusal { code: "InvalidArgument", why: "session proposal is missing player address" } }
+    if c.enforce_passthrough && !s.passthrough { fail Refusal { code: "Unauthenticated", why: "only allowing pass-through connections" } }
+    let profile = vouched(c, s, vault)?
+
+    let link = Link.dial(s.tunnel, [("connect-session", s.id.clone())]) catch { e => fail Refusal { code: "Aborted", why: "could not connect to tunnel service: ${e.why}" } }
+    let (near, far) = std.os.unix_pair_nonblocking() catch { e => {
+        link.close()
+        fail Refusal { code: "Aborted", why: "$e" }
+    }, }
+    std.Log.info("established tunnel for session", [.Str("session", s.id)])
+    let at = s.address.rfind(":") ?? s.address.len()
+    let port: u16 = if at < s.address.len() { std.num.parse_u16(s.address[at + 1..s.address.len()]) ?? 0 } else { 0 }
+    let host = if s.address.starts_with("[") && at > 2 { s.address[1..at - 1].clone() } else { s.address[0..at].clone() }
+    let authenticated = profile.is_some()
+    gate.proxy.Players.adopt(move far, [], gate.proxy.Origin { address: host, port, profile, authenticated, tunnel: true })
+    Tunnel { link, near: .Some(near) }
+}
+
+/// What it takes to check signed identities.
+struct Vault { seen: Seen = Seen {}, principals: Seen = Seen {}, published: Published = Published {} }
+
+priv fn forget(move v: std.sync.Mutex<Vault>) { let _ = std.sync.Mutex.into_inner(move v) }
+
+/// Whether the network's own signed identities count. A watch service of your own cannot vouch with
+/// the public network's keys, and `principal` asks for more than they say.
+priv fn Config.identities(c: Config) -> bool { (c.watch_service == WATCH_SERVICE || c.watch_service == "$WATCH_SERVICE/") && !c.enforce_passthrough && c.principal.is_none() }
+
+/// The profile the network vouches for, or `.None` when players prove themselves who they are.
+fn vouched(c: Config, s: Session, vault: std.sync.Mutex<Vault>) -> Option<gate.proxy.Profile> needs { http.Client, std.sys.Clock } fails { Refusal } {
+    let unproven = Refusal { code: UNPROVEN.code, why: UNPROVEN.why }
+    if !s.principal.is_empty() {
+        if s.nonce.len() != 16 || s.principal.len() > MAX_ENVELOPE { fail Refusal { code: "InvalidArgument", why: "session proposal carries invalid bedrock principal fields" } }
+        if s.profile is .Some(p) { for x in p.properties { if x.name == ENVELOPE || x.name == SCOPE { fail unproven } } }
+        let .Some(t) = c.principal else { fail Refusal { code: "Unauthenticated", why: "READINESS" } }
+        if !s.bedrock { fail Refusal { code: "Unauthenticated", why: "BINDING_MISMATCH" } }
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        return .Some(vault.with { mut v => verify_principal(t, s, mut v.principals, now)? })
+    }
+    if c.principal.is_some() && s.bedrock { fail Refusal { code: "Unauthenticated", why: "bedrock session proposal is missing a signed principal envelope" } }
+    if signed_identity(s)? is .Some((envelope, scope)) {
+        if !c.identities() { fail unproven }
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        return .Some(vault.with { mut v =>
+            // A key may be newer than what we know, so there is a second look.
+            let keys = v.published.get(false)
+            if keys.is_empty() { fail Refusal { code: "Unauthenticated", why: "bedrock identity verifier keys unavailable" } }
+            let first: Option<gate.proxy.Profile> = try identify(s, envelope, scope, c.name.lower(), keys, mut v.seen, now)
+            if first is .Some(p) { return p.clone() }
+            identify(s, envelope, scope, c.name.lower(), v.published.get(true), mut v.seen, now) catch { _ => fail unproven }
+        })
+    }
+    if s.passthrough { return .None }
+    let p = s.profile ?? Claimed {}
+    if p.name.is_empty() { fail Refusal { code: "InvalidArgument", why: "session proposal provided an invalid player game profile: missing username" } }
+    let id = gate.proto.wire.Uuid.parse(p.id) catch { _ => fail Refusal { code: "InvalidArgument", why: "session proposal provided an invalid player game profile: invalid player id" } }
+    .Some(gate.proxy.Profile { id, name: p.name.clone(), properties: p.properties.clone() })
+}
