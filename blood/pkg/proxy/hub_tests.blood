@@ -45,3 +45,17 @@ test "stopping ends the job queue" {
         assert Hub.next_job() is .None
     }
 }
+
+test "settings change while the proxy runs" {
+    provide { gate.proxy.Players.Live } {
+        Players.change { mut c => c = Config { servers: [Server { name: "Lobby", address: "a:1" }], max_players: 7 } }
+        let seen = 0u64
+        assert Hub.changed(mut seen).is_some() && Hub.changed(mut seen).is_none()
+        assert !Players.add_server(Server { name: "lobby", address: "b:1" })
+        assert Players.add_server(Server { name: "games", address: "b:1" })
+        let .Some(c) = Hub.changed(mut seen) else { assert false; return }
+        assert c.max_players == 7 && c.servers.len() == 2 && c.server("GAMES").is_some()
+        assert Players.remove_server("LOBBY") && !Players.remove_server("lobby")
+        assert Players.config().servers.len() == 1
+    }
+}

@@ -20,6 +20,14 @@ pub shareable service Players {
     /// Moves the player to `server`, as `/server` does.
     fn connect(id: gate.proto.wire.Uuid, server: str)
     fn kick(id: gate.proto.wire.Uuid, reason: gate.proto.text.Text)
+    /// The connections a Lite proxy passes on right now.
+    fn piped() -> u64
+    /// The settings in use.
+    fn config() -> Config
+    /// Changes the settings of a running proxy without disconnecting anyone. They hold before a later
+    /// `connect` or `kick` is carried out. `bind`, `workers` and `key_bits` are read only at start.
+    /// `edit` must not call `Players` itself.
+    fn change(edit: (mut Config) -> ())
     /// Disconnects everybody and makes `run` return.
     fn stop()
 }
@@ -44,11 +52,36 @@ priv enum Job {
     Resolve { from: Address, link: u64, attempt: u64, host: str },
 }
 
+/// Adds a server to a running proxy. Answers `false` when its name is taken.
+pub fn Players.add_server(server: Server) -> bool needs { Players } {
+    let added = false
+    Players.change { mut c =>
+        if c.server(server.name) is .None {
+            c.servers.push(server.clone())
+            added = true
+        }
+    }
+    added
+}
+
+/// Takes a server off the list. Players who are on it stay. Answers `false` when there is none.
+pub fn Players.remove_server(name: str) -> bool needs { Players } {
+    let removed = false
+    Players.change { mut c =>
+        let before = c.servers.len()
+        c.servers.retain { s => !s.name.eq_ignore_ascii_case(name) }
+        removed = c.servers.len() < before
+    }
+    removed
+}
+
 priv shareable service Hub {
     /// Called once by each loop before it accepts anyone.
     fn open_box(worker: u64, move waker: std.sys.Waker)
     fn post(to: Address, move mail: Mail)
     fn collect(worker: u64) -> Vec<Letter>
+    /// The settings, when they changed since the edition `seen`, which is then updated.
+    fn changed(mut seen: u64) -> Option<Config>
     /// Claims the player's name and id. Answers who already holds one of them otherwise.
     fn enter(id: gate.proto.wire.Uuid, name: str, at: Address) -> Option<Address>
     fn moved(id: gate.proto.wire.Uuid, server: str)
@@ -84,6 +117,13 @@ priv struct Shared {
     connects: Quota = Quota {},
     logins: Quota = Quota {},
     balance: Balance = Balance {},
+    config: Config = Config {},
+    /// Counts the changes to `config`.
+    edition: u64 = 1,
+}
+
+priv fn Shared.wake_all(s: Shared) {
+    for i in 0..s.boxes.len() { if s.wakers[i] is .Some(w) { w.wake() } }
 }
 
 priv fn Shared.post(mut s: Shared, to: Address, move mail: Mail) {
@@ -172,8 +212,16 @@ pub layer gate.proxy.Players.Live: Players, Hub {
     fn stop() {
         halt.store(true, std.sync.Ordering.Release)
         std.sync.Channel.close(jobs)
+        shared.with_mutex { mut s => s.wake_all() }
+    }
+    fn piped() -> u64 { shared.with_mutex { mut s => s.balance.total() } }
+    fn config() -> Config { shared.with_mutex { mut s => s.config.clone() } }
+    fn change(edit: (mut Config) -> ()) {
         shared.with_mutex { mut s =>
-            for i in 0..s.boxes.len() { if s.wakers[i] is .Some(w) { w.wake() } }
+            edit(mut s.config)
+            s.edition += 1
+            s.balance.pings.clear()
+            s.wake_all()
         }
     }
 
@@ -186,6 +234,14 @@ pub layer gate.proxy.Players.Live: Players, Hub {
     fn post(to: Address, move mail: Mail) { shared.with_mutex { mut s => s.post(to, move mail) } }
     fn collect(worker: u64) -> Vec<Letter> {
         shared.with_mutex { mut s => std.mem.replace<Vec<Letter>>(mut s.boxes[worker], []) }
+    }
+    fn changed(mut seen: u64) -> Option<Config> {
+        shared.with_mutex { mut s =>
+            if s.edition == seen { .None } else {
+                seen = s.edition
+                .Some(s.config.clone())
+            }
+        }
     }
     fn enter(id: gate.proto.wire.Uuid, name: str, at: Address) -> Option<Address> {
         shared.with_mutex { mut s =>

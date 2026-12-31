@@ -9,7 +9,7 @@ pub enum RunError { BadAddress { bind: str }, Io { error: std.sys.IoError }, Cry
 /// Accepts players on `config.bind` until `Players.stop`. Provide `Players.Live` around it, and an
 /// `Auth` layer, which only online mode uses.
 pub fn run(config: Config)
-    needs { Events, Auth, Hub, gate.crypto.Sys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { Events, Auth, Players, Hub, gate.crypto.Sys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { RunError }
 {
     let (host, port) = split_address(config.bind)
@@ -32,18 +32,15 @@ pub fn run(config: Config)
     let key = gate.crypto.KeyPair.generate(config.key_bits) catch { _ => fail RunError.Crypto }
     let id = std.sys.Random.bytes(16) catch { _ => fail RunError.Crypto }
     let r = gate.proto.wire.Reader.new(id.view_of())
-    let fixed = Fixed {
-        config: config.clone(),
-        key: move key,
-        instance: r.uuid() catch { _ => fail RunError.Crypto },
-        mojang: std.enc.hex_decode_vec(gate.crypto.MOJANG_KEY) catch { _ => fail RunError.Crypto },
-    }
+    let instance = r.uuid() catch { _ => fail RunError.Crypto }
+    let mojang = std.enc.hex_decode_vec(gate.crypto.MOJANG_KEY) catch { _ => fail RunError.Crypto }
+    Players.change { mut c => c = config.clone() }
     std.Log.info("listening on ${addr.text()} with $loops event loops")
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..loops {
             tasks.push_linear(fork {
-                if (try serve(i, listeners[i], fixed)) is .Err(e) { std.Log.error("event loop $i stopped: $e") }
+                if (try serve(i, listeners[i], key, instance, mojang)) is .Err(e) { std.Log.error("event loop $i stopped: $e") }
             })
         }
         for _ in 0..JOB_WORKERS { tasks.push_linear(fork { work() }) }

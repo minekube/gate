@@ -30,6 +30,7 @@ priv struct Link {
     stage: LinkStage = LinkStage.Idle,
     attempt: u64 = 0,
     server: str = "",
+    /// As the config has it.
     address: str = "",
     port: u16 = 0,
     conn: Conn,
@@ -53,8 +54,9 @@ priv struct Link {
     pings: Vec<Vec<u8>> = [],
 }
 
-/// Everything a loop's sessions share without changing it.
-priv struct Fixed { config: Config, key: gate.crypto.KeyPair, instance: gate.proto.wire.Uuid, mojang: Vec<u8> }
+/// Everything a loop's sessions share without changing it. The loop swaps `config` for a new one
+/// between two events, so a session keeps for itself what must stay the same for longer.
+priv struct Fixed { config: Config, key: view gate.crypto.KeyPair, instance: gate.proto.wire.Uuid, mojang: view Vec<u8> }
 
 struct Session {
     at: Address,
@@ -69,7 +71,8 @@ struct Session {
     salt: i64 = 0,
     /// The ciphers to switch to once a 26.4 client applied its options.
     next_ciphers: Vec<gate.crypto.Cfb8> = [],
-    compress_later: bool = false,
+    /// The threshold a 26.4 client was told, until it applies it.
+    compress_later: Option<i32> = .None,
     settings: Vec<u8> = [],
     channels: Vec<str> = [],
     queued: Vec<Vec<u8>> = [],
@@ -261,10 +264,8 @@ priv fn Session.login(mut s: Session, fixed: Fixed, kind: gate.proto.ids.Kind, b
             s.complete(fixed)
         },
         (.Acknowledge, .LoginAcknowledged) => {
-            if s.compress_later {
-                s.client.threshold = fixed.config.compression_threshold
-                s.compress_later = false
-            }
+            if s.compress_later is .Some(t) { s.client.threshold = t }
+            s.compress_later = .None
             s.client.enter(.Config)
             s.stage = .Online
             s.first_server(fixed)
@@ -435,7 +436,7 @@ priv fn Session.complete(mut s: Session, fixed: Fixed) needs { Events, Hub, gate
         gate.proto.wire.put_varint(mut b, fixed.config.compression_threshold)
         s.client.send(.SetCompression, b)
         if p >= gate.proto.ids.V26_4 {
-            s.compress_later = true
+            s.compress_later = .Some(fixed.config.compression_threshold)
             success.options = OPTION_COMPRESSION
         } else {
             s.client.threshold = fixed.config.compression_threshold
@@ -501,14 +502,14 @@ fn Session.dial(mut s: Session, fixed: Fixed, i: u64, name: str, address: str) n
     l.deadline = now + fixed.config.connect_timeout_ms * MS
     l.seen = now
     let (host, port) = split_address(address)
-    l.address = move host
+    l.address = address.clone()
     l.port = port
-    if (try std.sys.SocketAddr.parse_ip(l.address, port)) is .Ok(addr) {
+    if (try std.sys.SocketAddr.parse_ip(host, port)) is .Ok(addr) {
         l.stage = .Connecting
         l.dial = .Some(addr)
     } else {
         l.stage = .Resolving
-        Hub.submit(Job.Resolve { from: s.at, link: i, attempt: l.attempt, host: l.address.clone() })
+        Hub.submit(Job.Resolve { from: s.at, link: i, attempt: l.attempt, host: move host })
     }
     s.links[i] = move l
 }
@@ -567,7 +568,7 @@ fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { Hub, gate.cry
         s.lite_connected(fixed)
         return
     }
-    let .Some(server) = fixed.config.server(s.links[i].server) else { return }
+    let server = Server { name: s.links[i].server.clone(), address: s.links[i].address.clone() }
     let h = gate.proto.login.Handshake {
         protocol: s.client.protocol,
         host: handshake_host(fixed.config, server, s.player, s.raw_host),

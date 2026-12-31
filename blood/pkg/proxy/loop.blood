@@ -28,10 +28,12 @@ priv struct Loop {
 }
 
 /// Runs one loop until the proxy stops and its players are gone.
-fn serve(worker: u64, listener: std.os.Fd, fixed: Fixed) needs { Events, Hub, gate.crypto.Sys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } fails { std.sys.IoError } {
+fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: gate.proto.wire.Uuid, mojang: Vec<u8>) needs { Events, Hub, gate.crypto.Sys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } fails { std.sys.IoError } {
     let net = Sockets.open()?
     defer Sockets.close(move net)
     Hub.open_box(worker, net.poller.waker(std.sys.Token { raw: WAKE })?)
+    let edition = 0u64
+    let fixed = Fixed { config: Hub.changed(mut edition) ?? Config {}, key, instance, mojang }
     let readable = std.sys.Interest.of(.Readable)
     std.sys.Poll.register_fd(mut net.poller, listener.borrow(), std.sys.Token { raw: LISTENER }, readable)?
     let l = Loop { worker }
@@ -74,7 +76,10 @@ fn serve(worker: u64, listener: std.os.Fd, fixed: Fixed) needs { Events, Hub, ga
             if e.token.raw == LISTENER {
                 l.accept(listener, fixed, mut net)
             } else if e.token.raw == WAKE {
-                for letter in move Hub.collect(worker) {
+                // Mail may rely on a change made before it was sent, so the change comes first.
+                let letters = Hub.collect(worker)
+                if Hub.changed(mut edition) is .Some(config) { fixed.config = config.clone() }
+                for letter in move letters {
                     let Letter { to, mail } = move letter
                     if to.slot >= l.used.len() || !l.used[to.slot] || l.linger[to.slot] != 0 || l.sessions[to.slot].at != to { continue }
                     l.sessions[to.slot].receive(fixed, move mail)

@@ -6,7 +6,7 @@ struct Lite {
     /// The client only wants the server list entry.
     status: bool = false,
     handshake: gate.proto.login.Handshake = gate.proto.login.Handshake { protocol: 0, host: "", port: 0, next: 0 },
-    route: u64 = 0,
+    route: Route = Route { hosts: [], backends: [] },
     /// The pattern that matched, which round-robin counts by.
     host: str = "",
     /// Servers not tried yet, and the one in use.
@@ -40,7 +40,7 @@ fn Session.lite_ping(mut s: Session, fixed: Fixed) needs { Hub, gate.crypto.Sys,
 
 priv fn Session.lite_route(mut s: Session, fixed: Fixed) -> bool {
     let .Some(f) = find_route(fixed.config.routes, s.player.host) else { return false }
-    s.lite.route = f.route
+    s.lite.route = fixed.config.routes[f.route].clone()
     s.lite.host = f.host.clone()
     s.lite.left = f.backends.clone()
     true
@@ -48,7 +48,7 @@ priv fn Session.lite_route(mut s: Session, fixed: Fixed) -> bool {
 
 /// Turns to the next server, or gives up when there is none left.
 priv fn Session.lite_next(mut s: Session, fixed: Fixed) needs { Hub, gate.crypto.Sys, std.sys.Clock, std.Log } {
-    let r = fixed.config.routes[s.lite.route].clone()
+    let r = s.lite.route.clone()
     while !s.lite.left.is_empty() {
         let now = std.sys.Clock.now()
         let i = Hub.pick(r.strategy, s.lite.host, s.lite.left, now)
@@ -97,7 +97,7 @@ priv fn Session.lite_refuse(mut s: Session, message: Option<gate.proto.text.Text
 
 /// The server answers: introduce the client, then join the connections or ask for the list entry.
 fn Session.lite_connected(mut s: Session, fixed: Fixed) needs { Hub, gate.crypto.Sys, std.sys.Clock, std.Log } {
-    let r = fixed.config.routes[s.lite.route].clone()
+    let r = s.lite.route.clone()
     let h = s.lite.handshake.clone()
     let (name, _) = split_address(s.lite.backend)
     if r.rewrite_host && !s.player.host.is_empty() && s.player.host != name.lower() {
@@ -141,7 +141,7 @@ fn Session.lite_status(mut s: Session, fixed: Fixed, body: [u8]) needs { Hub, ga
 }
 
 priv fn Session.lite_remember(s: Session, fixed: Fixed, answer: Option<str>) needs { Hub, std.sys.Clock } {
-    let ttl = fixed.config.routes[s.lite.route].cache_ping_ms
+    let ttl = s.lite.route.cache_ping_ms
     if ttl == 0 { return }
     let now = std.sys.Clock.now()
     Hub.remember(s.ping_key(), answer, now + ttl * MS, now)

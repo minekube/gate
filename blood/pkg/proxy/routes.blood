@@ -165,6 +165,9 @@ fn Balance.pick(mut b: Balance, strategy: Strategy, host: str, backends: Vec<str
 
 priv fn Balance.connections(b: Balance, backend: str) -> u64 { b.active.get_cloned(backend) ?? 0 }
 
+/// The connections open to all servers together.
+fn Balance.total(b: Balance) -> u64 { b.active.values().fold(0u64) { sum, n => sum + n } }
+
 fn Balance.opened(mut b: Balance, backend: str) { b.active.insert(backend.clone(), b.connections(backend) + 1) }
 
 fn Balance.closed(mut b: Balance, backend: str) {
