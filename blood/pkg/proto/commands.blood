@@ -9,6 +9,9 @@ priv const EXECUTABLE: u8 = 4
 priv const REDIRECT: u8 = 8
 priv const SUGGESTIONS: u8 = 16
 priv const MAX_REQUEST: u64 = 2048
+/// How CrossStitch marks an argument type that only mods know: as type -256, by name before 1.19.
+priv const WRAPPED: [u8; 5] = [0x80, 0xfe, 0xff, 0xff, 0x0f]
+priv const WRAPPED_NAME: str = "\u{18}crossstitch:mod_argument"
 
 /// A command to add to a tree. The last argument takes the rest of the line, the others one word.
 pub struct Command { pub name: str, pub args: Vec<str> = [] }
@@ -68,6 +71,29 @@ pub fn add(body: [u8], protocol: i32, commands: Vec<Command>, hidden: Vec<str>) 
     out.push_bytes(nodes.view_of())
     out.push_byte(0)
     out
+}
+
+/// The tree in `body` with the argument types that a server wrapped for the proxy as the client
+/// knows them, or `.None` when there are none. No name or number in a tree looks like the mark.
+pub fn unwrap(body: [u8], protocol: i32) -> Option<Vec<u8>> fails { gate.proto.wire.Error } {
+    let named = protocol < gate.proto.ids.V1_19
+    let mark = if named { std.bytes.of_str(WRAPPED_NAME) } else { WRAPPED.to_vec() }
+    let out = std.bytes.Bytes.new()
+    let r = gate.proto.wire.Reader.new(body)
+    while r.left() > 0 {
+        let from = r.position()
+        let at = std.bytes.find(body, from, body.len(), mark.view_of())
+        if at == body.len() {
+            if from == 0 { return .None }
+            break
+        }
+        out.push_bytes(body[from..at])
+        r.skip(at - from + mark.len())?
+        if named { gate.proto.wire.put_str(mut out, r.str(gate.proto.wire.MAX_STRING)?) } else { gate.proto.wire.put_varint(mut out, r.varint()?) }
+        out.push_bytes(r.bytes(r.left())?.view_of())
+    }
+    out.push_bytes(r.rest().view_of())
+    .Some((move out).into_vec())
 }
 
 priv fn numbers(mut r: gate.proto.wire.Reader) -> Vec<i32> fails { gate.proto.wire.Error } {

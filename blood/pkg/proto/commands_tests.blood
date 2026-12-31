@@ -28,6 +28,23 @@ test "commands join the tree and unknown argument types stay as they are" {
     assert std.enc.hex_str(raw[7 + kept.len()..raw.len()]) == "050106067365727665721600046e616d65050214${ask}050005676c69737400"
 }
 
+test "argument types wrapped for the proxy are unwrapped" {
+    // A node "x" of type 52 without properties, then one of type 51 with two bytes of them.
+    let new: Vec<u8> = [2, 0, 1, 'x', 0x80, 0xfe, 0xff, 0xff, 0x0f, 52, 0, 6, 0, 1, 'y', 0x80, 0xfe, 0xff, 0xff, 0x0f, 51, 2, 8, 9, 0]
+    let .Some(plain) = unwrap(new.view_of(), 763)? else { assert false; return }
+    assert std.enc.hex_str(plain.view_of()) == "02000178340600017933080900"
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_str(mut b, "crossstitch:mod_argument")
+    gate.proto.wire.put_str(mut b, "a:b")
+    b.push_bytes([1, 7, 0])
+    let .Some(named) = unwrap(b.view_of(), 754)? else { assert false; return }
+    assert std.enc.hex_str(named.view_of()) == "03613a620700"
+    assert unwrap(tree(true).view_of(), 763)?.is_none()
+    // Cut off in the middle.
+    assert (try unwrap(new.view_of()[0..9], 763)).is_err()
+    assert (try unwrap(new.view_of()[0..23], 763)).is_err()
+}
+
 test "a tree that is not understood fails" {
     let none: Vec<Command> = [Command { name: "glist" }]
     assert (try add(tree(false).view_of(), 774, none, [])).is_err()

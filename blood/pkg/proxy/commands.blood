@@ -291,6 +291,17 @@ fn Session.offer_commands(mut s: Session, fixed: Fixed, body: [u8]) needs { Even
 
 /// Passes on the server's command tree with the proxy's commands in it.
 fn Session.announce(mut s: Session, fixed: Fixed, packet: [u8], body: [u8]) needs { Events, gate.crypto.Sys, std.Log } {
+    if (gate.proto.commands.unwrap(body, s.client.protocol) catch { _ => .None }) is .Some(plain) {
+        // The same packet, unwrapped.
+        let p = packet[0..packet.len() - body.len()].to_vec()
+        p.push_bytes(plain.view_of())
+        s.announce_plain(fixed, p.view_of(), plain.view_of())
+        return
+    }
+    s.announce_plain(fixed, packet, body)
+}
+
+priv fn Session.announce_plain(mut s: Session, fixed: Fixed, packet: [u8], body: [u8]) needs { Events, gate.crypto.Sys, std.Log } {
     let commands: Vec<gate.proto.commands.Command> = []
     if fixed.config.announce_commands {
         for k in known(fixed.config) {

@@ -127,7 +127,11 @@ const modern = (version, mark, mode) => world('login questions', version, mode, 
     if (reject) { c.write('disconnect', { reason: '{"text":"wrong mods"}' }); c.end(); return false }
   }
   server(t, 'a', 0, { login: login(false, true) }); const m = server(t, 'b', 0, { login: login(false) }), n = server(t, 'c', 0, { login: login(true) }), v = server(t, 'd', 0, mode === 'velocity' ? { login: async c => { await c.ask(1, 'velocity:player_info', b()) } } : {})
-  const c = client(t, `\0${mark}\0`)
+  const c = client(t, `\0${mark}\0`); c.on('declare_commands', p => { c.tree = p.nodes })
+  // `/x <y>` with a type as CrossStitch wraps it for proxies.
+  const type = t.data.version.version >= 759 ? b(0x80, 0xfe, 0xff, 0xff, 0x0f, 5, 1, 2) : Buffer.concat([str('crossstitch:mod_argument'), str('brigadier:string'), b(1, 2)])
+  const id = { '1.13.2': 17, '1.16.5': 16, '1.18.2': 18, '1.20.1': 16 }[version]
+  const wrapped = s => { c.tree = null; s.last.writeRaw(Buffer.concat([b(id, 3, 0, 1, 1, 1, 1, 2), str('x'), b(6, 0), str('y'), type, b(0)])) }
   c.removeAllListeners('login_plugin_request'); let k = 0; const ids = []
   c.on('login_plugin_request', p => { c.ev.push('ask'); ids.push(p.messageId); c.write('login_plugin_response', { messageId: p.messageId, data: b(0xaa, p.data[0], ++k) }) })
   await t.until('join b', () => c.ev.includes('join b'))
@@ -135,6 +139,7 @@ const modern = (version, mark, mode) => world('login questions', version, mode, 
   t.need(new Set(ids).size === 6, 'own ids ' + ids)
   t.need(ask.join(' ') === 'aa0501,aa0602,aa8403,- aa0504,aa0605,aa8406,-', 'answers ' + ask.join(' '))
   t.need(mode === 'velocity' ? m.hosts[0] === `127.0.0.1\0${mark}\0` : m.hosts[0].includes(`"\\u0001${mark}"`), 'marker in ' + JSON.stringify(m.hosts[0]))
+  wrapped(m); await t.until('unwrapped command tree', () => c.tree?.some(n => n.extraNodeData?.parser === 'brigadier:string' && n.extraNodeData.properties === 'GREEDY_PHRASE' && n.extraNodeData.name === 'y'))
   ask = []; c.ev.length = 0; c.chat('/server c'); await t.until('switch', () => c.ev.includes('join c') && n.in === 1)
   t.need(ask.join() === 'aa0504,aa0605,aa8406,-,-', 'answers repeated ' + ask)
   t.need(!c.ev.includes('ask'), 'client not asked again')
