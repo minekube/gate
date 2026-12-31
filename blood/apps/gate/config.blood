@@ -22,7 +22,7 @@ pub struct Settings {
     pub warnings: Vec<str> = [],
 }
 
-/// Settings of the Go version that are not ported. They matter only when switched on.
+/// Settings that older configs may have but nothing here reads. They matter only when switched on.
 priv const MISSING: [str; 2] = ["via", "bedrock"]
 priv const MISSING_ROOT: [str; 1] = ["connect"]
 
@@ -99,7 +99,7 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
         c.compression_threshold = s.int_or("threshold", c.compression_threshold.to_i64())?.to_i32()
         let level = s.int_or("level", -1)?
         if level < -1 || level > 9 { fail BadConfig { why: "config.compression.level must be -1 to 9" } }
-        c.compression_level = if level < 0 { 6 } else { level.to_u8() }
+        c.compression_level = level.to_i32()
     }
     if r.get("forwarding") is .Some(s) {
         let mode = s.str_or("mode", "legacy")?
@@ -111,9 +111,6 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
             _ => fail BadConfig { why: "config.forwarding.mode has no mode \"$mode\"" },
         }
         c.forwarding_secret = s.str_or(if c.forwarding == .BungeeGuard { "bungeeGuardSecret" } else { "velocitySecret" }, "")?
-        if (c.forwarding == .BungeeGuard || c.forwarding == .Velocity) && c.forwarding_secret.is_empty() {
-            fail BadConfig { why: "config.forwarding needs a secret for mode \"$mode\"" }
-        }
     }
     if r.get("auth") is .Some(s) {
         out.session_server = s.str_or("sessionServerUrl", out.session_server)?

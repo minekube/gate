@@ -1,13 +1,21 @@
-/// Server icons given as a file.
+/// What the config takes from outside its text: icon files and secrets.
 namespace gate.config
 
 priv const URL: str = "data:image/"
 priv const MAX_ICON: u64 = 1048576
 priv const PNG: [u8; 8] = [0x89, 'P', 'N', 'G', 13, 10, 26, 10]
 
-/// `parse`, with the icon files the text names in place of their paths.
-pub fn load(text: str) -> Settings needs { std.sys.Fs } fails { BadConfig } {
+/// Forwarding secrets kept out of the config file. They win over those in it.
+pub struct Secrets { pub velocity: str = "", pub bungee_guard: str = "" }
+
+/// `parse`, with `secrets` and with the icon files the text names in place of their paths.
+pub fn load(text: str, secrets: Secrets) -> Settings needs { std.sys.Fs } fails { BadConfig } {
     let s = parse(text)?
+    let secret = match s.proxy.forwarding { .Velocity => secrets.velocity.clone(), .BungeeGuard => secrets.bungee_guard.clone(), _ => "" }
+    if !secret.is_empty() { s.proxy.forwarding_secret = secret }
+    if (s.proxy.forwarding == .Velocity || s.proxy.forwarding == .BungeeGuard) && s.proxy.forwarding_secret.is_empty() {
+        fail BadConfig { why: "config.forwarding.mode needs a secret" }
+    }
     s.proxy.favicon = icon(s.proxy.favicon, mut s.warnings)?
     for i in 0..s.proxy.routes.len() {
         if s.proxy.routes[i].fallback is .Some(f) {

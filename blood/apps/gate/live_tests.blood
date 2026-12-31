@@ -19,7 +19,7 @@ test "only Lite routes and messages change without a restart" {
         gate.proxy.Players.change { mut c => c = settings.proxy.clone() }
         // A server added at runtime outlives a reload.
         assert gate.proxy.Players.add_server(gate.proxy.Server { name: "b", address: "b:1" })
-        provide { Live("config.yml", LITE, settings) } {
+        provide { Live("config.yml", LITE, settings, gate.config.Secrets {}) } {
             let .Ok(first) = (try gate.api.Settings.current()) else { return assert false }
             assert first.text == LITE && first.version.len() == 64
             let better = LITE.replace("a.com", "b.com")

@@ -1,44 +1,111 @@
 namespace gate
 
-/// `gate [CONFIG]` runs the proxy. The config file defaults to `config.yml`.
+priv const USAGE: str = "gate [OPTIONS] [CONFIG]
+
+  -c, --config FILE   config file, or $$GATE_CONFIG (default: config.yml)
+  -d, --debug         log more, or $$GATE_DEBUG=true
+  --no-auto-reload    ignore changes to the config file, or $$GATE_NO_AUTO_RELOAD=true
+  -h, --help          show this
+
+$$GATE_VELOCITY_SECRET and $$GATE_BUNGEEGUARD_SECRET replace the secrets in the config."
+
+/// Runs the proxy until SIGINT or SIGTERM.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, gate.crypto.Sys, tls.awslc.Sys, std.tasks.PoolTasks, std.Log.Null } {
-        let path = std.sys.Env.arg(0) ?? "config.yml"
-        match (try load(path)) {
-            .Ok((text, settings)) => {
-                let level: std.log.Level = if settings.debug { .Debug } else { .Info }
-                provide { log.Stderr(log.Stderr.Config { min_level: level }) } {
-                    for w in settings.warnings { std.Log.warn(w) }
-                    run(path, text, settings)
-                }
-            },
-            .Err(e) => {
-                provide { log.Stderr(log.Stderr.Config {}) } { std.Log.error(e.why) }
-                1
-            },
+    provide { std.sys.Host, std.os.Libc, gate.crypto.Sys, tls.awslc.Sys, std.Log.Null } {
+        let options = Options.read() catch { e => {
+            std.sys.Stdio.eprintln(e.why)
+            return 2
+        }, }
+        if options.help {
+            let _ = try std.sys.Stdio.write_out("$USAGE\n")
+            return 0
+        }
+        // Comes before the first thread, so that all of them leave the signals to it.
+        let signals: Option<std.sys.SignalWatcher> = try std.sys.Signals.open([.Int, .Term])
+        defer close_signals(move signals)
+        provide { std.tasks.PoolTasks } {
+            let secrets = gate.config.Secrets {
+                velocity: std.sys.Env.var_non_empty("GATE_VELOCITY_SECRET") ?? "",
+                bungee_guard: std.sys.Env.var_non_empty("GATE_BUNGEEGUARD_SECRET") ?? "",
+            }
+            match (try load(options.path, secrets)) {
+                .Ok((text, settings)) => {
+                    let level: std.log.Level = if settings.debug || options.debug { .Debug } else { .Info }
+                    if options.no_reload { settings.reload = false }
+                    provide { log.Stderr(log.Stderr.Config { min_level: level }) } {
+                        for w in settings.warnings { std.Log.warn(w) }
+                        run(options.path, text, settings, secrets, signals)
+                    }
+                },
+                .Err(e) => {
+                    provide { log.Stderr(log.Stderr.Config {}) } { std.Log.error(e.why) }
+                    1
+                },
+            }
         }
     }
 }
 
+priv struct Options { path: str = "config.yml", debug: bool = false, no_reload: bool = false, help: bool = false }
+
+priv fn Options.read() -> Options needs { std.sys.Env } fails { gate.config.BadConfig } {
+    let o = Options {
+        path: std.sys.Env.var_non_empty("GATE_CONFIG") ?? "config.yml",
+        debug: std.sys.Env.var_non_empty("GATE_DEBUG") == .Some("true"),
+        no_reload: std.sys.Env.var_non_empty("GATE_NO_AUTO_RELOAD") == .Some("true"),
+    }
+    let i = 0u64
+    while std.sys.Env.arg(i) is .Some(arg) {
+        i += 1
+        match arg {
+            "-c" | "--config" => {
+                let .Some(path) = std.sys.Env.arg(i) else { fail gate.config.BadConfig { why: "$arg needs a file" } }
+                o.path = path
+                i += 1
+            },
+            "-d" | "--debug" => o.debug = true,
+            "--no-auto-reload" => o.no_reload = true,
+            "-h" | "--help" => o.help = true,
+            _ => {
+                if arg.starts_with("-") { fail gate.config.BadConfig { why: "unknown option $arg\n\n$USAGE" } }
+                o.path = arg.clone()
+            },
+        }
+    }
+    o
+}
+
+priv fn close_signals(move watcher: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+    if move watcher is .Some(w) { let _ = try std.sys.Signals.close(move w) }
+}
+
 /// The text of the config file and what it means.
-priv fn load(path: str) -> (str, gate.config.Settings) needs { std.sys.Fs } fails { gate.config.BadConfig } {
+priv fn load(path: str, secrets: gate.config.Secrets) -> (str, gate.config.Settings) needs { std.sys.Fs } fails { gate.config.BadConfig } {
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { kind, .. } => fail gate.config.BadConfig { why: "cannot read $path: $kind" },
         std.Malformed { .. } => fail gate.config.BadConfig { why: "$path is not UTF-8 text" },
     }
-    let settings = gate.config.load(text)?
+    let settings = gate.config.load(text, secrets)?
     (text, settings)
 }
 
-priv fn run(path: str, text: str, settings: gate.config.Settings) -> u8 needs { gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+priv fn run(path: str, text: str, settings: gate.config.Settings, secrets: gate.config.Secrets, signals: Option<std.sys.SignalWatcher>) -> u8 needs { gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
     // A session server of your own may well be on this machine and without TLS.
     let own = settings.session_server != gate.mojang.SESSION_SERVER
     let client = http.ClientReactorConfig { allow_http: own, allow_private_ips: own }
     provide { tls.awslc.Live, http.DnsLookup, http.Client.Reactor(client) } {
         provide { gate.proxy.Players.Live, gate.proxy.Events.Default, gate.mojang.Sessions(settings.session_server) } {
             scope {
-                let extras = fork { serve_extras(path, text, settings) }
-                let ended = try gate.proxy.run(settings.proxy)
+                let extras = fork { serve_extras(path, text, settings, secrets) }
+                let proxy = fork { gate.proxy.run(settings.proxy)? }
+                while !std.tasks.Task.is_finished(proxy) {
+                    if asked_to_stop(signals) {
+                        std.Log.info("shutting down")
+                        gate.proxy.Players.stop()
+                        break
+                    }
+                }
+                let ended = std.tasks.Task.join(move proxy)
                 std.tasks.Task.cancel(extras)
                 match ended {
                     .Ok(_) => 0,
@@ -56,11 +123,20 @@ priv fn run(path: str, text: str, settings: gate.config.Settings) -> u8 needs { 
     }
 }
 
+/// Waits a moment for a signal.
+priv fn asked_to_stop(signals: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals, std.tasks.Tasks } {
+    if signals is .Some(w) {
+        if (try std.sys.Signals.wait(w, .Some(250_000_000))) is .Ok(got) { return got.is_some() }
+    }
+    let _ = try std.tasks.sleep(std.time.millis(250))
+    false
+}
+
 /// Runs what the config switches on besides the proxy. The proxy goes on when one of them cannot start.
-priv fn serve_extras(path: str, text: str, settings: gate.config.Settings)
+priv fn serve_extras(path: str, text: str, settings: gate.config.Settings, secrets: gate.config.Secrets)
     needs { gate.proxy.Players, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks }
 {
-    provide { gate.live.Live(path, text, settings) } {
+    provide { gate.live.Live(path, text, settings, secrets) } {
         scope {
             let watch = fork { if settings.reload { gate.live.watch(path, text) } }
             let query = fork {

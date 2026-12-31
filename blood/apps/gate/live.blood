@@ -1,5 +1,5 @@
-/// Changes the settings while the proxy runs, from the file or through the API. As in the Go
-/// version only the routes and messages of a Lite proxy can change; anything else needs a restart.
+/// Changes the settings while the proxy runs, from the file or through the API. Only the
+/// routes and messages of a Lite proxy can change. Anything else needs a restart.
 namespace gate.live
 
 priv const POLL: std.time.Duration = std.time.millis(250)
@@ -15,12 +15,12 @@ priv fn open_state(text: str, settings: gate.config.Settings) -> std.sync.Shared
 priv fn close_state(move s: std.sync.Shared<std.sync.Mutex<State>>) { std.sync.Shared.release_mutex<State>(move s) }
 
 /// `text` is what the file at `path` holds, and `settings` what it means.
-pub layer Live(path: str, text: str, settings: gate.config.Settings): gate.api.Settings needs { gate.proxy.Players, std.sys.Fs } {
+pub layer Live(path: str, text: str, settings: gate.config.Settings, secrets: gate.config.Secrets): gate.api.Settings needs { gate.proxy.Players, std.sys.Fs } {
     let state: std.sync.Shared<std.sync.Mutex<State>> = open_state(text, settings)
     defer close_state(move state)
 
     fn current() -> gate.api.Edition { state.with_mutex { mut s => gate.api.Edition { text: s.text.clone(), version: version(s.text) } } }
-    fn check(config: str) -> Vec<str> fails { gate.rpc.Refused } { parsed(config)?.warnings }
+    fn check(config: str) -> Vec<str> fails { gate.rpc.Refused } { parsed(config, secrets)?.warnings }
     fn apply(change: gate.api.Change, if_match: str, persist: bool) -> Vec<str> fails { gate.rpc.Refused } {
         state.with_mutex { mut s =>
             if if_match != version(s.text) { fail refused(.FailedPrecondition, "configuration version does not match") }
@@ -28,7 +28,7 @@ pub layer Live(path: str, text: str, settings: gate.config.Settings): gate.api.S
                 .Whole { config } => config.clone(),
                 .Patch { json } => gate.config.merged(s.text, json) catch { e => fail refused(.InvalidArgument, e.why) },
             }
-            let settings = parsed(next)?
+            let settings = parsed(next, secrets)?
             if !live(s.settings, settings) {
                 fail refused(.FailedPrecondition, "configuration contains restart-required changes; only Java Lite routes and disconnect messages can be reloaded")
             }
@@ -50,7 +50,7 @@ pub layer Live(path: str, text: str, settings: gate.config.Settings): gate.api.S
 }
 
 priv fn refused(code: gate.rpc.Code, message: str) -> gate.rpc.Refused { gate.rpc.Refused { code, message: message.clone() } }
-priv fn parsed(text: str) -> gate.config.Settings needs { std.sys.Fs } fails { gate.rpc.Refused } { gate.config.load(text) catch { e => fail refused(.InvalidArgument, e.why) } }
+priv fn parsed(text: str, secrets: gate.config.Secrets) -> gate.config.Settings needs { std.sys.Fs } fails { gate.rpc.Refused } { gate.config.load(text, secrets) catch { e => fail refused(.InvalidArgument, e.why) } }
 priv fn version(text: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text).view_of())) }
 
 /// Whether `new` only changes what can change while the proxy runs.

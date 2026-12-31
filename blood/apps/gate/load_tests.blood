@@ -5,13 +5,13 @@ test "icons are read from PNG files" {
         let path = "/tmp/gate-blood-icon-test.png"
         let png: Vec<u8> = [0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 64, 0, 0, 0, 32]
         std.sys.Fs.write_atomic(path, png.view_of())?
-        let .Ok(s) = (try load("config: {status: {favicon: $path}}")) else { assert false; return }
+        let .Ok(s) = (try load("config: {status: {favicon: $path}}", Secrets {})) else { assert false; return }
         assert s.proxy.favicon == "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAAg" && s.warnings.len() == 1
         std.sys.Fs.write_atomic(path, std.bytes.of_str("GIF89a, or something else").view_of())?
-        assert (try load("config: {status: {favicon: $path}}")).is_err()
+        assert (try load("config: {status: {favicon: $path}}", Secrets {})).is_err()
         std.sys.Fs.remove(path)?
-        assert (try load("config: {status: {favicon: $path}}")).is_err()
-        let .Ok(own) = (try load("config: {}")) else { assert false; return }
+        assert (try load("config: {status: {favicon: $path}}", Secrets {})).is_err()
+        let .Ok(own) = (try load("config: {}", Secrets {})) else { assert false; return }
         assert own.proxy.favicon == gate.proxy.ICON
     }
 }
@@ -24,5 +24,16 @@ test "reserved names are read and checked" {
     assert connect.proxy.reserved_names.is_empty() && connect.warnings.len() == 1
     for bad in ["offlineModeUsernameBlacklist: [a]", "offlineModeUsernameBlacklist: [Notch, notch]", "offlineModeUsernameBlacklistScope: some"] {
         assert (try parse("config: {$bad}")).is_err()
+    }
+}
+
+test "secrets from outside win over the text" {
+    provide { std.sys.Host } {
+        let from = Secrets { velocity: "outside" }
+        let .Ok(a) = (try load("config: {forwarding: {mode: velocity, velocitySecret: inside}}", from)) else { assert false; return }
+        assert a.proxy.forwarding_secret == "outside"
+        let .Ok(b) = (try load("config: {forwarding: {mode: bungeeguard, bungeeGuardSecret: inside}}", from)) else { assert false; return }
+        assert b.proxy.forwarding_secret == "inside"
+        assert (try load("config: {forwarding: {mode: bungeeguard}}", from)).is_err()
     }
 }
