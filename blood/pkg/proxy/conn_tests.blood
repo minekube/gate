@@ -1,0 +1,15 @@
+namespace gate.proxy
+
+test "a connection is stuck once nothing goes out for the whole limit" {
+    let c = Conn.new(.ServerBound, gate.proto.ids.MIN, .Handshake)
+    let s = 1000 * MS
+    assert !c.stuck(2000, s) && !c.stuck(2000, 9 * s)
+    c.tx.push_bytes([1u8, 2, 3])
+    assert !c.stuck(2000, 10 * s) && !c.stuck(2000, 11 * s)
+    c.sent = 1
+    c.out = 1
+    assert !c.stuck(2000, 12 * s) && !c.stuck(2000, 13 * s) && !c.stuck(2000, 14 * s)
+    assert c.stuck(2000, 15 * s)
+    c.forget()
+    assert c.queued() == 0 && !c.stuck(2000, 16 * s)
+}

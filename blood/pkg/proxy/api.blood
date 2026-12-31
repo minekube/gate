@@ -37,6 +37,8 @@ pub struct Config {
     pub compression_level: u8 = 6,
     pub connect_timeout_ms: u64 = 5000,
     pub read_timeout_ms: u64 = 30000,
+    /// Closes a connection whose other end takes nothing of what is queued for this long. `0` never does.
+    pub write_timeout_ms: u64 = 10000,
     pub accept_transfers: bool = false,
     pub brand_suffix: str = " (Gate)",
     pub key_bits: u32 = 1024,

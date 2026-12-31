@@ -27,6 +27,10 @@ struct Conn {
     eof: bool = false,
     /// This side was told that no more is coming.
     shut: bool = false,
+    /// Bytes sent ever, how many that were at the last look, and since when no more followed, or `0`.
+    out: u64 = 0,
+    mark: u64 = 0,
+    stuck_since: u64 = 0,
 }
 
 @derive(Copy)
@@ -71,7 +75,10 @@ fn Conn.next(mut c: Conn) -> Option<Vec<u8>> fails { gate.proto.frame.Error } {
 fn Conn.flush(mut c: Conn, fd: std.os.Fd) -> Io needs { std.sys.Net } {
     while c.sent < c.tx.len() {
         match (try std.sys.Net.send_from(fd, c.tx, c.sent)) {
-            .Ok(n) => c.sent += n,
+            .Ok(n) => {
+                c.sent += n
+                c.out += n
+            },
             .Err(e) => {
                 if !(e.kind is std.sys.IoKind.WouldBlock || e.is_interrupted()) { return Io.Closed }
                 // A slow reader may never empty the buffer, so what is sent leaves it early.
@@ -91,6 +98,17 @@ fn Conn.flush(mut c: Conn, fd: std.os.Fd) -> Io needs { std.sys.Net } {
 fn Conn.forget(mut c: Conn) {
     if c.tx.cap() > 4 * READ_BYTES { c.tx = std.bytes.Bytes.new() } else { c.tx.clear() }
     c.sent = 0
+}
+
+/// Whether nothing of what is queued went out for `limit_ms`. Asked about once a second.
+fn Conn.stuck(mut c: Conn, limit_ms: u64, now: u64) -> bool {
+    if c.queued() == 0 || c.out != c.mark {
+        c.mark = c.out
+        c.stuck_since = 0
+        return false
+    }
+    if c.stuck_since == 0 { c.stuck_since = now }
+    now - c.stuck_since >= limit_ms * MS
 }
 
 /// Queues one packet, given as id and data.

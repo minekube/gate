@@ -54,6 +54,11 @@ fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: g
                     if now > l.linger[slot] { l.release(slot, mut net) }
                     continue
                 }
+                if l.sessions[slot].stalled(fixed, now) {
+                    l.sessions[slot].ended()
+                    l.release(slot, mut net)
+                    continue
+                }
                 l.sessions[slot].tick(fixed, now)
                 l.settle(slot, fixed, mut net)
             }
@@ -205,6 +210,25 @@ priv fn Session.hear(mut s: Session, fixed: Fixed) needs { Events, Hub, gate.cry
             },
         }
     }
+}
+
+/// Gives up on servers that stopped reading. Answers whether the client did.
+priv fn Session.stalled(mut s: Session, fixed: Fixed, now: u64) -> bool needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+    let ending = s.client.closing || s.client.eof || s.links[0].conn.eof
+    // Joined Lite connections may take their time, as in Gate, until one side ends.
+    if !ending && (s.client.raw || fixed.config.write_timeout_ms == 0) { return false }
+    let limit = if fixed.config.write_timeout_ms == 0 { fixed.config.read_timeout_ms } else { fixed.config.write_timeout_ms }
+    if s.client.stuck(limit, now) {
+        std.Log.info("${s.player.address} stopped reading")
+        return true
+    }
+    for i in 0..2u64 {
+        if !s.links[i].conn.stuck(limit, now) { continue }
+        std.Log.warn("${s.links[i].server} stopped reading")
+        if s.client.raw { return true }
+        s.link_lost(fixed, i, red("The server stopped responding."))
+    }
+    false
 }
 
 /// Reads the PROXY header in front of the first packet. Answers whether packets may follow now.

@@ -42,6 +42,10 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
     c.brand_suffix = r.str_or("brandSuffix", c.brand_suffix)?
     c.connect_timeout_ms = r.duration_or("connectionTimeout", c.connect_timeout_ms)?
     c.read_timeout_ms = r.duration_or("readTimeout", c.read_timeout_ms)?
+    if r.get("writeTimeout") is .Some(n) {
+        // Anything negative means no limit.
+        c.write_timeout_ms = if n.string()?.starts_with("-") { 0 } else { r.duration_or("writeTimeout", 0)? }
+    }
     if r.get("shutdownReason") is .Some(n) { c.shutdown_reason = gate.proto.text.Text.parse(n.string()?.trim()) }
     if r.get("servers") is .Some(n) {
         for (name, address) in n.entries()? { c.servers.push(gate.proxy.Server { name: name.clone(), address: address.string()? }) }

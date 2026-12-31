@@ -33,3 +33,10 @@ test "command permissions are read and typos refused" {
         assert (try parse("config:\n  permissions: {$bad}\n")).is_err()
     }
 }
+
+test "the write timeout can be switched off" {
+    for (text, want) in [("", 10000u64), ("writeTimeout: 3s", 3000), ("writeTimeout: 0", 0), ("writeTimeout: -1s", 0)] {
+        let .Ok(s) = (try parse("config:\n  bind: '0.0.0.0:1'\n  $text\n")) else { assert false; return }
+        assert s.proxy.write_timeout_ms == want
+    }
+}
