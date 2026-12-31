@@ -1,0 +1,14 @@
+/// The proxy that `tests/e2e/ext.js` talks to. It uses every hook and action there is.
+Package {
+    name: "ext"
+    version: "0.1.0"
+    src: "."
+    entry: "ext.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "gate.proto" }
+        Dep { name: "gate.crypto", allow_ffi: true }
+        Dep { name: "gate.proxy", allow_ffi: true }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+    ]
+}

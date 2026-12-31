@@ -1,0 +1,166 @@
+/// `ext PORT` listens on this machine and expects the servers `lobby` and `game` on the next two ports.
+namespace ext
+
+priv const BAR: gate.proto.wire.Uuid = gate.proto.wire.Uuid { hi: 1, lo: 1 }
+priv const LINE: gate.proto.wire.Uuid = gate.proto.wire.Uuid { hi: 1, lo: 2 }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, gate.crypto.Sys, std.tasks.PoolTasks, std.Log.Null } {
+        let port = std.num.parse_u64(std.sys.Env.arg(0) ?? "") catch { _ => return 2 }
+        provide { log.Stderr(log.Stderr.Config {}) } {
+            provide { gate.proxy.Players.Live, Hooks, NoSessions } {
+                let config = gate.proxy.Config {
+                    bind: "127.0.0.1:$port",
+                    online_mode: false,
+                    force_key: false,
+                    accept_transfers: true,
+                    workers: 2,
+                    forwarding: .Off,
+                    servers: [server("lobby", port + 1), server("game", port + 2)],
+                    fallback: ["lobby"],
+                    connection_quota: gate.proxy.QuotaConfig { enabled: false, per_second: 0.0, burst: 0 },
+                    login_quota: gate.proxy.QuotaConfig { enabled: false, per_second: 0.0, burst: 0 },
+                }
+                if (try gate.proxy.run(config)).is_err() { return 1 }
+                std.Log.info("stopped")
+                0
+            }
+        }
+    }
+}
+
+priv fn server(name: str, port: u64) -> gate.proxy.Server { gate.proxy.Server { name: name.clone(), address: "127.0.0.1:$port" } }
+priv fn text(s: str) -> gate.proto.text.Text { gate.proto.text.Text.plain(s) }
+priv fn names(servers: Vec<gate.proxy.Server>) -> str { std.text.join([s.name.clone() for s in servers], " ") }
+
+layer NoSessions: gate.proxy.Auth {
+    fn has_joined(_name: str, _server_id: str, _address: str) -> gate.proxy.Profile fails { gate.proxy.AuthError } { fail .Unavailable }
+}
+
+layer Hooks: gate.proxy.Events needs { gate.proxy.Players, std.Log } {
+    fn ready(address: str) { std.Log.info("ready on $address") }
+    fn servers_changed(added: Vec<gate.proxy.Server>, removed: Vec<gate.proxy.Server>) { std.Log.info("servers in: ${names(added)}, out: ${names(removed)}") }
+    fn handshake(mut player: gate.proxy.Player, raw_host: str, intent: gate.proxy.Intent) -> bool {
+        std.Log.info("handshake $intent $raw_host")
+        if player.host == "alias.test" { player.host = "real.test" }
+        raw_host != "nobody.test"
+    }
+    fn ping(mut status: gate.proxy.Status, asker: gate.proxy.Player) {
+        status.motd = text("hello ${asker.host} ${asker.protocol}")
+        status.sample = [gate.proxy.Sample { name: "Somebody" }]
+    }
+
+    // Names decide what happens at login.
+    fn pre_login(player: gate.proxy.Player) -> gate.proxy.Entry {
+        if player.profile.name == "Asked" { return .Ask { channel: "ext:question", data: std.bytes.of_str("who") } }
+        .Offline
+    }
+    fn login_answer(_player: gate.proxy.Player, channel: str, data: Option<Vec<u8>>) -> gate.proxy.Entry {
+        let .Some(d) = data else { return .Deny { reason: text("no mod for $channel") } }
+        std.Log.info("answered ${std.text.from_utf8(d.clone()) ?? ""}")
+        .Offline
+    }
+    fn login(mut player: gate.proxy.Player) -> gate.proxy.Verdict {
+        if player.profile.name == "Tester" { player.profile.name = "Renamed" }
+        .Allow
+    }
+
+    fn before_connect(_player: gate.proxy.Player, mut server: str) -> gate.proxy.Verdict {
+        if server == "alias" { server = "game" }
+        if server == "closed" { return .Deny { reason: text("closed today") } }
+        .Allow
+    }
+    fn backend_host(player: gate.proxy.Player, server: str, mut host: str) { host = "${player.host}+$server" }
+    fn login_message(_player: gate.proxy.Player, server: str, channel: str, data: Vec<u8>) -> Option<Vec<u8>> {
+        if channel != "ext:server" { return .None }
+        let answer = data.clone()
+        answer.append_copy(std.bytes.of_str(server))
+        .Some(move answer)
+    }
+    fn kicked(_player: gate.proxy.Player, _server: str, reason: gate.proto.text.Text, move usual: gate.proxy.Kicked) -> gate.proxy.Kicked {
+        if reason.json.contains("full") { return .Redirect { server: "lobby", message: .Some(text("back you go")) } }
+        usual
+    }
+
+    fn channels() -> Vec<str> { ["ext:chan"] }
+    fn message(_player: gate.proxy.Player, from: gate.proxy.Side, _channel: str, mut data: Vec<u8>) -> bool {
+        if data.view_of() == b"drop" { return false }
+        data.append_copy(std.bytes.of_str("$from"))
+        true
+    }
+    fn changed(player: gate.proxy.Player, what: gate.proxy.Change) {
+        let news: str = match what {
+            .Settings => "settings ${player.settings.locale}",
+            .Brand => "brand ${player.brand}",
+            .Mods => "mods ${player.mods.len()}",
+            .Registered(channels) => "in ${std.text.join(channels, " ")}",
+            .Unregistered(channels) => "out ${std.text.join(channels, " ")}",
+        }
+        std.Log.info("changed $news")
+    }
+
+    fn chat(_player: gate.proxy.Player, line: str) -> gate.proxy.Chat { if line == "old" { .Change { line: "new" } } else { .Forward } }
+    fn command(_player: gate.proxy.Player, line: str) -> gate.proxy.Chat {
+        match line {
+            "old" => .Change { line: "new" },
+            "glist" => .ToServer,
+            _ => .Forward,
+        }
+    }
+    fn suggestions(_player: gate.proxy.Player, typed: str, mut words: Vec<str>) { words.push("for-$typed") }
+    fn server_commands(_player: gate.proxy.Player, mut names: Vec<str>) { names.retain { n => n != "secret" } }
+
+    fn pack_removed(_player: gate.proxy.Player, id: Option<gate.proto.wire.Uuid>) -> bool { id.is_some() }
+    fn server_cookie(_player: gate.proxy.Player, what: gate.proxy.CookieUse, mut key: str, mut data: Vec<u8>) -> bool {
+        if key == "ext:private" { return false }
+        if what == .Request { key = "ext:other" }
+        if what == .Answer { key = "ext:first" }
+        if what != .Request { data.append_copy(std.bytes.of_str("$what")) }
+        true
+    }
+
+    fn commands() -> Vec<gate.proxy.Command> { [gate.proxy.Command { name: "do", args: ["what"] }] }
+    fn run(player: gate.proxy.Player, _command: str, what: str) -> gate.proxy.Chat {
+        let id = player.profile.id
+        let bar = gate.proto.play.BossBar { id: BAR, title: text("a bar"), progress: 0.5, color: .Red, style: .Notched6 }
+        let entry = gate.proto.tablist.Entry { id: LINE, name: "Line", display: .Some(text("a line")), latency_ms: 42, order: 7 }
+        gate.proxy.Players.act(id, match what {
+            "bar" => .BossBar { bar },
+            "more" => .BossBar { bar: gate.proto.play.BossBar { id: BAR, title: text("a bar"), progress: 0.75, color: .Red, style: .Notched6 } },
+            "nobar" => .HideBossBar { id: BAR },
+            "sound" => .PlaySound { sound: gate.proto.play.Sound { name: "entity.player.levelup", source: .Player } },
+            "silence" => .StopSound { name: "", source: .Some(.Player) },
+            "entry" => .TabEntry { entry },
+            "edit" => .EditTabEntry { id: LINE, edit: gate.proto.tablist.Edit { latency_ms: .Some(500) } },
+            "remove" => .RemoveTabEntry { id: LINE },
+            "subtitle" => .Title { title: gate.proto.play.Title { subtitle: text("only this"), update: true } },
+            "hide" => .HideTitle,
+            "client" => .ToClient { channel: "ext:own", data: std.bytes.of_str("to client") },
+            "server" => .ToServer { channel: "ext:own", data: std.bytes.of_str("to server") },
+            "say" => .Chat { line: "said by the proxy" },
+            "command" => .Chat { line: "/run by the proxy" },
+            "raw" => raw(player.protocol),
+            _ => {
+                let o = gate.proxy.Players.get(id)
+                if what == "who" && o is .Some(p) { return .Reply { message: text("${p.name} ${p.host} ${p.address} ${p.protocol}") } }
+                if what == "add" { let _ = gate.proxy.Players.add_server(server("extra", 1)) }
+                if what == "stop" {
+                    gate.proxy.Players.kick(id, text("sent before the stop"))
+                    gate.proxy.Players.stop()
+                }
+                return .Drop
+            },
+        })
+        .Drop
+    }
+}
+
+/// A plugin message as a packet.
+priv fn raw(protocol: i32) -> gate.proxy.Action {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut b, gate.proto.ids.id_of(.Play, .ClientBound, protocol, .PluginMessage) ?? 0)
+    gate.proto.wire.put_str(mut b, "ext:raw")
+    if protocol < gate.proto.ids.V1_8 { b.push_u16_be(3) }
+    b.push_str("raw")
+    .Raw { packet: (move b).into_vec() }
+}
