@@ -17,12 +17,12 @@ pub fn run(config: Config)
     let loops = if config.workers == 0 { std.tasks.Tasks.width() } else { config.workers }
     let listeners = Vec.new_linear<std.os.Fd>()
     defer close_listeners(move listeners)
+    let options = std.sys.ListenOptions { backlog: 4096, v6_only: if addr.is_v6() { .Some(false) } else { .None } }
+    // The loops share the port, which would let a second proxy take part unnoticed. This refuses it.
+    std.sys.Net.close_quiet(move std.sys.Net.listen(addr, options) catch { e => fail RunError.Io { error: e } })
+    options.reuse_port = loops > 1
     for _ in 0..loops {
-        let fd = std.sys.Net.listen(addr, std.sys.ListenOptions {
-            reuse_port: loops > 1,
-            backlog: 4096,
-            v6_only: if addr.is_v6() { .Some(false) } else { .None },
-        }) catch { e => fail RunError.Io { error: e } }
+        let fd = std.sys.Net.listen(addr, options) catch { e => fail RunError.Io { error: e } }
         std.sys.Net.set_nonblocking(fd, true) catch { e => { std.sys.Net.close_quiet(move fd); fail RunError.Io { error: e } } }
         let bound = std.sys.Net.local_port(fd) catch { e => { std.sys.Net.close_quiet(move fd); fail RunError.Io { error: e } } }
         // Every loop has to share the port the first one got.
