@@ -132,66 +132,92 @@ pub fn Text.encode(t: Text, mut out: std.bytes.Bytes, protocol: i32) fails { Err
         return
     }
     let v = std.json.Value.parse(t.json) catch { _ => fail .BadJson }
-    out.push_byte(tag_of(v))
-    put_tag(mut out, v, 0)?
+    let kind = tag_of(v)
+    out.push_byte(kind)
+    put_tag(mut out, v, kind, 0)?
 }
 
-priv fn is_whole(v: std.json.Value) -> bool { v.as_i64() is .Some(_) }
-
+/// A whole number becomes an int or a long, any other a double.
 priv fn tag_of(v: std.json.Value) -> u8 {
     match v {
         std.json.Value.Null | std.json.Value.Bool(_) => 1,
-        std.json.Value.Number(_) => if is_whole(v) { 3 } else { 6 },
+        std.json.Value.Number(_) => match v.as_i64() {
+            .Some(n) => if n >= -2147483648 && n <= 2147483647 { 3 } else { 4 },
+            .None => 6,
+        },
         std.json.Value.Str(_) => 8,
         std.json.Value.List(_) => 9,
         std.json.Value.Object { .. } => 10,
     }
 }
 
-priv fn put_tag(mut out: std.bytes.Bytes, v: std.json.Value, depth: u64) fails { Error } {
+/// Whether Java would take the object for the wrapping of a list element.
+priv fn is_wrapper(v: std.json.Value) -> bool {
+    match v {
+        std.json.Value.Object { keys, .. } => keys.len() == 1 && keys[0].is_empty(),
+        _ => false,
+    }
+}
+
+/// The one type all elements of a list are written as. Different numbers take the widest one, and
+/// anything else that is mixed becomes compounds.
+priv fn kind_of(list: std.json.Value) -> u8 {
+    let kind: u8 = 0
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(e) {
+            let t = tag_of(e)
+            if i == 0 { kind = t } else if kind != t { kind = if kind <= 6 && t <= 6 { std.num.max(kind, t) } else { 10 } }
+        }
+    }
+    // A double cannot hold every long.
+    if kind == 6 {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(e) { if e.as_i64() is .Some(n) { if n > 9007199254740992 || n < -9007199254740992 { return 10 } } }
+        }
+    }
+    kind
+}
+
+priv fn put_number(mut out: std.bytes.Bytes, v: std.json.Value, kind: u8) {
+    let flag = v.as_bool() ?? false
+    let whole = v.as_i64() ?? if flag { 1 } else { 0 }
+    match kind {
+        1 => gate.proto.wire.put_bool(mut out, flag),
+        3 => out.push_u32_be(whole.to_i32().to_u32()),
+        4 => out.push_u64_be(whole.to_u64()),
+        _ => out.push_u64_be(std.f64.to_bits(v.as_f64() ?? whole.to_f64())),
+    }
+}
+
+priv fn put_tag(mut out: std.bytes.Bytes, v: std.json.Value, kind: u8, depth: u64) fails { Error } {
     if depth > MAX_DEPTH { fail .TooDeep }
     match v {
-        std.json.Value.Null => out.push_byte(0),
-        std.json.Value.Bool(b) => gate.proto.wire.put_bool(mut out, b),
-        std.json.Value.Number(_) => {
-            if v.as_i64() is .Some(n) {
-                out.push_u32_be(n.to_i32().to_u32())
-            } else {
-                out.push_u64_be(std.f64.to_bits(v.as_f64() ?? 0.0))
-            }
-        },
+        std.json.Value.Null | std.json.Value.Bool(_) | std.json.Value.Number(_) => put_number(mut out, v, kind),
         std.json.Value.Str(s) => put_text(mut out, s),
-        std.json.Value.List(items) => {
-            let n = v.len()
-            // A list has one element type. Mixed ones wrap each element in a compound with an empty name.
-            let kind: u8 = 0
-            for i in 0..n {
+        std.json.Value.List(_) => {
+            let of = kind_of(v)
+            out.push_byte(of)
+            out.push_u32_be(v.len().to_u32())
+            for i in 0..v.len() {
                 if v.at_view(i) is .Some(e) {
                     let t = tag_of(e)
-                    kind = if i == 0 || kind == t { t } else { 10 }
-                }
-            }
-            out.push_byte(kind)
-            out.push_u32_be(n.to_u32())
-            for i in 0..n {
-                if v.at_view(i) is .Some(e) {
-                    let t = tag_of(e)
-                    if kind == 10 && t != 10 {
+                    if of == 10 && (t != 10 || is_wrapper(e)) {
                         out.push_byte(t)
                         put_text(mut out, "")
-                        put_tag(mut out, e, depth + 1)?
+                        put_tag(mut out, e, t, depth + 1)?
                         out.push_byte(0)
                     } else {
-                        put_tag(mut out, e, depth + 1)?
+                        put_tag(mut out, e, of, depth + 1)?
                     }
                 }
             }
         },
         std.json.Value.Object { keys, values } => {
             for i in 0..v.len() {
-                out.push_byte(tag_of(values[i]))
+                let t = tag_of(values[i])
+                out.push_byte(t)
                 put_text(mut out, keys[i])
-                put_tag(mut out, values[i], depth + 1)?
+                put_tag(mut out, values[i], t, depth + 1)?
             }
             out.push_byte(0)
         },
@@ -239,32 +265,28 @@ pub fn Text.decode(mut r: gate.proto.wire.Reader, protocol: i32) -> Text fails {
 priv fn read_tag(mut r: gate.proto.wire.Reader, kind: u8, mut w: std.json.Writer, depth: u64) fails { gate.proto.wire.Error } {
     if depth > MAX_DEPTH { fail .BadLength }
     match kind {
-        // Components have no byte numbers, only flags.
-        1 => w.bool(r.u8()? != 0),
+        1 => {
+            // Nearly always a flag.
+            let b = r.i8()?
+            if b == 0 || b == 1 { w.bool(b == 1) } else { w.i64(b.to_i64()) }
+        },
         2 => w.i64(r.u16()?.to_i16().to_i64()),
         3 => w.i64(r.i32()?.to_i64()),
         4 => w.i64(r.i64()?),
-        5 => w.f64(std.f32.from_bits(r.i32()?.to_u32()).to_f64()),
-        6 => w.f64(std.f64.from_bits(r.i64()?.to_u64())),
+        5 => put_float(mut w, std.f32.from_bits(r.i32()?.to_u32()).to_f64()),
+        6 => put_float(mut w, std.f64.from_bits(r.i64()?.to_u64())),
         8 => w.str(read_text(mut r)?),
         9 => {
             let of = r.u8()?
             let n = r.i32()?
             if n < 0 || (of == 0 && n > 0) { fail .BadLength }
             w.begin_array()
-            for _ in 0..n { read_tag(mut r, of, mut w, depth + 1)? }
+            for _ in 0..n { if of == 10 { read_element(mut r, mut w, depth + 1)? } else { read_tag(mut r, of, mut w, depth + 1)? } }
             w.end_array()
         },
         10 => {
             w.begin_object()
-            while true {
-                let inner = r.u8()?
-                if inner == 0 { break }
-                // A mixed list wraps its plain elements in a compound whose only key is empty.
-                let name = read_text(mut r)?
-                w.key(if name.is_empty() { "text" } else { name })
-                read_tag(mut r, inner, mut w, depth + 1)?
-            }
+            read_fields(mut r, mut w, depth)?
             w.end_object()
         },
         7 | 11 | 12 => {
@@ -279,6 +301,37 @@ priv fn read_tag(mut r: gate.proto.wire.Reader, kind: u8, mut w: std.json.Writer
         _ => fail .BadLength,
     }
 }
+
+/// The entries of a compound up to its end.
+priv fn read_fields(mut r: gate.proto.wire.Reader, mut w: std.json.Writer, depth: u64) fails { gate.proto.wire.Error } {
+    while true {
+        let kind = r.u8()?
+        if kind == 0 { return }
+        w.key(read_text(mut r)?)
+        read_tag(mut r, kind, mut w, depth + 1)?
+    }
+}
+
+/// A compound in a list. A mixed list wraps its elements in compounds whose only key is empty.
+priv fn read_element(mut r: gate.proto.wire.Reader, mut w: std.json.Writer, depth: u64) fails { gate.proto.wire.Error } {
+    let kind = r.u8()?
+    let name = if kind == 0 { "" } else { read_text(mut r)? }
+    if kind != 0 && name.is_empty() {
+        read_tag(mut r, kind, mut w, depth + 1)?
+        if r.u8()? != 0 { fail .BadLength }
+        return
+    }
+    w.begin_object()
+    if kind != 0 {
+        w.key(name)
+        read_tag(mut r, kind, mut w, depth + 1)?
+        read_fields(mut r, mut w, depth)?
+    }
+    w.end_object()
+}
+
+/// JSON has no number for what is not finite.
+priv fn put_float(mut w: std.json.Writer, v: f64) { if std.f64.is_finite(v) { w.f64(v) } else { w.str("$v") } }
 
 priv fn read_text(mut r: gate.proto.wire.Reader) -> str fails { gate.proto.wire.Error } {
     let raw = r.take(r.u16()?.to_u64())?

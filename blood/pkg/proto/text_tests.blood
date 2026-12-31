@@ -27,11 +27,21 @@ test "mixed lists and characters outside the BMP" {
 }
 
 test "components survive a trip through NBT" {
-    for json in [r#"{"text":"a","bold":true,"extra":[{"text":"😀 é"},{"translate":"x","with":[{"text":"1"}]}]}"#, "\"plain\"", r#"{"score":3,"big":1.5}"#] {
+    for json in [r#"{"text":"a","bold":true,"extra":[{"text":"😀 é"},{"translate":"x","with":[{"text":"1"}]}]}"#, "\"plain\"", r#"{"score":3,"big":1.5}"#,
+        // Longs, mixed lists, lists in lists, flags next to numbers, and an object that looks like a wrapping.
+        r#"{"a":2130706432000,"b":[1,"x",{"text":"y"}],"c":[[1,2],["z"]],"d":[{"":"w"}],"e":[],"f":{}}"#] {
         let b = std.bytes.Bytes.new()
         Text { json: json.clone() }.encode(mut b, 774)?
         let r = gate.proto.wire.Reader.new(b.view_of())
         assert Text.decode(mut r, 774)?.json == json
         assert r.left() == 0
+    }
+}
+
+test "numbers of a list share the widest type" {
+    for (json, want) in [("[1,5000000000]", "0904000000020000000000000001000000012a05f200"), ("[true,2]", "0903000000020000000100000002"), ("[1,0.5]", "0906000000023ff00000000000003fe0000000000000")] {
+        let b = std.bytes.Bytes.new()
+        Text { json: json.clone() }.encode(mut b, 774)?
+        assert std.enc.hex_str(b.view_of()) == want
     }
 }
