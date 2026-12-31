@@ -10,6 +10,8 @@ pub struct Program {
     pub folder: str = "",
     /// How long it may take to get ready.
     pub ready_ms: u64 = 30_000,
+    /// What a line of its output has once it is ready. Without it, `check` tells.
+    pub ready_line: str = "",
 }
 
 /// How a program is doing.
@@ -65,7 +67,7 @@ priv fn Program.once(p: Program, check: () -> bool, tell: (State) -> ()) -> str 
     let options = std.sys.SpawnOptions.piped()
     options.stderr = .MergeStdout
     let child = std.sys.spawn_io(c, options)?
-    let out = Lines { name: p.name.clone() }
+    let out = Lines { name: p.name.clone(), awaited: p.ready_line.clone() }
     let started = std.sys.Clock.now()
     let ready = false
     let why: Option<str> = .None
@@ -76,7 +78,7 @@ priv fn Program.once(p: Program, check: () -> bool, tell: (State) -> ()) -> str 
             .Err(e) => if !(e.kind is .TimedOut) { break },
         }
         if ready { continue }
-        if check() {
+        if if p.ready_line.is_empty() { check() } else { out.found } {
             ready = true
             tell(.Ready)
         } else if std.sys.Clock.now() - started > p.ready_ms * 1_000_000 {
@@ -100,7 +102,7 @@ priv fn Program.once(p: Program, check: () -> bool, tell: (State) -> ()) -> str 
 }
 
 /// Output of a program, cut into lines.
-struct Lines { name: str, rest: std.bytes.Bytes = std.bytes.Bytes.new() }
+struct Lines { name: str, rest: std.bytes.Bytes = std.bytes.Bytes.new(), awaited: str = "", found: bool = false }
 
 /// Logs the lines that are complete, and one that is far too long as if it were.
 fn Lines.log(mut l: Lines) needs { std.Log } {
@@ -115,9 +117,10 @@ fn Lines.log(mut l: Lines) needs { std.Log } {
 }
 
 /// Logs the first `end` bytes at the level they name.
-priv fn Lines.put(l: Lines, end: u64) needs { std.Log } {
+priv fn Lines.put(mut l: Lines, end: u64) needs { std.Log } {
     let line = std.text.from_utf8_lossy(l.rest.view_of()[0..end]).trim().clone()
     if line.is_empty() { return }
+    if !l.awaited.is_empty() && line.contains(l.awaited) { l.found = true }
     let text = "${l.name}: $line"
     if line.contains("ERROR]") || line.starts_with("SEVERE:") {
         std.Log.error(text)
