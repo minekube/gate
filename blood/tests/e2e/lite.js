@@ -34,7 +34,7 @@ async function start (port, yaml, bind = '127.0.0.1') {
   g.proc.on('exit', (c, s) => { if (s !== 'SIGKILL') { check(`gate on ${port} stays up`, false, `${c} ${s} ${g.out.slice(-600)}`) } })
   await until(() => g.out.includes('listening')); if (!g.out.includes('listening')) throw new Error('gate did not start: ' + g.out)
   const ps = what => execSync(`ps -o ${what}= -p ${g.proc.pid}`).toString().trim(), linux = process.platform === 'linux'
-  g.fds = () => linux ? fs.readdirSync(`/proc/${g.proc.pid}/fd`).length : execSync(`lsof -p ${g.proc.pid} | grep -c TCP`) * 1
+  g.fds = () => linux ? fs.readdirSync(`/proc/${g.proc.pid}/fd`).length : execSync(`lsof -nPa -iTCP -p ${g.proc.pid} | grep -c TCP`) * 1
   g.rss = () => ps('rss') / 1024
   g.cpu = () => { if (!linux) return ps('time').split(':').reduce((a, x) => a * 60 + +x, 0) * 1000; const f = fs.readFileSync(`/proc/${g.proc.pid}/stat`, 'utf8').split(') ')[1].split(' '); return (+f[11] + +f[12]) * 10 }
   return g
@@ -168,13 +168,13 @@ const parts = {
   },
   async vanish () {
     const p = base + 300; const hole = spawn('python3', ['-c', `import socket,time
-s=socket.socket(); s.setsockopt(1,2,1); s.bind(('127.0.0.1',${p + 1})); s.listen(0)
+s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('127.0.0.1',${p + 1})); s.listen(${process.platform === 'linux' ? 0 : 1})
 k=[socket.socket() for _ in range(4)]
 for c in k: c.setblocking(False); c.connect_ex(('127.0.0.1',${p + 1}))
 print('up',flush=True); time.sleep(100)`]); kids.push(hole); await new Promise(resolve => hole.stdout.once('data', resolve))
     const ok = serve(p + 2, 'ok')
     const g = await start(p, NOQ + `  connectionTimeout: 1s\n  lite:\n    enabled: true\n    noBackendMessage: Gone\n    routes:\n    - {host: hole, backend: 127.0.0.1:${p + 1}}\n    - {host: next, backend: ['127.0.0.1:${p + 1}', '127.0.0.1:${p + 2}']}\n`)
-    const before = g.fds(); const z = [...Array(100)].map(() => dial(p, Buffer.concat([hs('hole', 2), login()]))); const y = [...Array(50)].map(() => dial(p, Buffer.concat([hs('hole', 1), frame(0)]))); await until(() => g.fds() >= before + 250, 700); const mid = g.fds(); const u = g.cpu()
+    await sleep(500); const before = g.fds(); const z = [...Array(100)].map(() => dial(p, Buffer.concat([hs('hole', 2), login()]))); const y = [...Array(50)].map(() => dial(p, Buffer.concat([hs('hole', 1), frame(0)]))); await until(() => g.fds() >= before + 250, 700); const mid = g.fds(); const u = g.cpu()
     z.forEach((c, i) => i & 1 ? c.destroy() : c.resetAndDestroy()); y.forEach(c => c.destroy()); await sleep(700); check('waiting for a silent server costs nothing', g.cpu() - u <= 60, `${g.cpu() - u} ms`)
     check('clients that vanish while connecting are cleaned up', mid > before + 150 && await until(() => g.fds() <= before, 6000), `${before} -> ${mid} -> ${g.fds()}`)
     const t = Date.now(); const k = await kick(p, Buffer.concat([hs('hole', 2), login()])); check('a silent server times out with the message', k.text && k.text.includes('Gone') && Date.now() - t < 3500, k)
