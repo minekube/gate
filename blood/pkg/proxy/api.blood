@@ -40,6 +40,12 @@ pub struct Config {
     pub accept_transfers: bool = false,
     pub brand_suffix: str = " (Gate)",
     pub key_bits: u32 = 1024,
+    /// Refuses 1.19 to 1.19.2 clients that send no chat signing key.
+    pub force_key: bool = true,
+    /// Tells the session server the player's address, so it refuses logins relayed by another host.
+    pub prevent_proxies: bool = false,
+    /// Whether the proxy answers `/server` itself.
+    pub builtin_commands: bool = true,
     pub shutdown_reason: gate.proto.text.Text = gate.proto.text.Text.parse("§cGate proxy is shutting down...\nPlease reconnect in a moment!"),
     /// Event loops. `0` takes one per CPU.
     pub workers: u64 = 0,

@@ -53,6 +53,9 @@ priv shareable service Hub {
     fn enter(id: gate.proto.wire.Uuid, name: str, at: Address) -> Option<Address>
     fn moved(id: gate.proto.wire.Uuid, server: str)
     fn leave(id: gate.proto.wire.Uuid, at: Address)
+    /// Frees a name and id for the session that replaces their holder.
+    fn evict(id: gate.proto.wire.Uuid, name: str)
+    fn online() -> u64
     fn submit(move job: Job)
     /// Waits for work. `.None` once the proxy stops.
     fn next_job() -> Option<Job>
@@ -196,6 +199,13 @@ pub layer gate.proxy.Players.Live: Players, Hub {
             if s.by_id.get_cloned(id) is .Some(i) { if s.online[i].at == at { s.remove(i) } }
         }
     }
+    fn evict(id: gate.proto.wire.Uuid, name: str) {
+        shared.with_mutex { mut s =>
+            if s.by_id.get_cloned(id) is .Some(i) { s.remove(i) }
+            if s.by_name.get_cloned(name.lower()) is .Some(i) { s.remove(i) }
+        }
+    }
+    fn online() -> u64 { shared.with_mutex { mut s => s.online.len() } }
     fn submit(move job: Job) { let _ = std.sync.Channel.try_send(jobs, move job) }
     fn next_job() -> Option<Job> {
         match (try std.sync.Channel.recv(jobs)) {

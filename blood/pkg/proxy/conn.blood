@@ -5,7 +5,7 @@ priv const READ_BYTES: u64 = 65536
 /// Reading from one side stops while the other still has this much to send.
 priv const HIGH_WATER: u64 = 1048576
 
-priv struct Conn {
+struct Conn {
     rx: gate.proto.frame.Decoder,
     tx: std.bytes.Bytes = std.bytes.Bytes.new(),
     sent: u64 = 0,
@@ -22,22 +22,22 @@ priv struct Conn {
     closing: bool = false,
 }
 
-priv enum Io { Done, Blocked, Closed }
+enum Io { Done, Blocked, Closed }
 
-priv fn Conn.new(side: gate.proto.ids.Side, protocol: i32, state: gate.proto.ids.State) -> Conn {
+fn Conn.new(side: gate.proto.ids.Side, protocol: i32, state: gate.proto.ids.State) -> Conn {
     let max = if side == .ServerBound { gate.proto.frame.MAX_FROM_CLIENT } else { gate.proto.frame.MAX_FROM_SERVER }
     Conn { rx: gate.proto.frame.Decoder.new(max), side, protocol, state, kinds: gate.proto.ids.Table.new(state, side, protocol) }
 }
 
-priv fn Conn.enter(mut c: Conn, state: gate.proto.ids.State) {
+fn Conn.enter(mut c: Conn, state: gate.proto.ids.State) {
     c.state = state
     c.kinds = gate.proto.ids.Table.new(state, c.side, c.protocol)
 }
 
-priv fn Conn.queued(c: Conn) -> u64 { c.tx.len() - c.sent }
+fn Conn.queued(c: Conn) -> u64 { c.tx.len() - c.sent }
 
 /// Reads once from the socket into the decoder.
-priv fn Conn.fill(mut c: Conn, fd: std.os.Fd, mut scratch: std.bytes.Bytes) -> Io needs { std.sys.Net, gate.crypto.Sys } {
+fn Conn.fill(mut c: Conn, fd: std.os.Fd, mut scratch: std.bytes.Bytes) -> Io needs { std.sys.Net, gate.crypto.Sys } {
     scratch.clear()
     match (try std.sys.Net.recv_upto(fd, mut scratch, READ_BYTES)) {
         .Ok(n) => {
@@ -50,7 +50,7 @@ priv fn Conn.fill(mut c: Conn, fd: std.os.Fd, mut scratch: std.bytes.Bytes) -> I
     }
 }
 
-priv fn Conn.flush(mut c: Conn, fd: std.os.Fd) -> Io needs { std.sys.Net } {
+fn Conn.flush(mut c: Conn, fd: std.os.Fd) -> Io needs { std.sys.Net } {
     while c.sent < c.tx.len() {
         match (try std.sys.Net.send_from(fd, c.tx, c.sent)) {
             .Ok(n) => c.sent += n,
@@ -63,7 +63,7 @@ priv fn Conn.flush(mut c: Conn, fd: std.os.Fd) -> Io needs { std.sys.Net } {
 }
 
 /// Queues one packet, given as id and data.
-priv fn Conn.write(mut c: Conn, packet: [u8]) needs { gate.crypto.Sys } {
+fn Conn.write(mut c: Conn, packet: [u8]) needs { gate.crypto.Sys } {
     let from = c.tx.len()
     gate.proto.frame.encode(mut c.tx, packet, c.threshold, c.level)
     let to = c.tx.len()
@@ -71,7 +71,7 @@ priv fn Conn.write(mut c: Conn, packet: [u8]) needs { gate.crypto.Sys } {
 }
 
 /// Queues a packet of `kind`. Does nothing when this version has no such packet.
-priv fn Conn.send(mut c: Conn, kind: gate.proto.ids.Kind, body: std.bytes.Bytes) needs { gate.crypto.Sys } {
+fn Conn.send(mut c: Conn, kind: gate.proto.ids.Kind, body: std.bytes.Bytes) needs { gate.crypto.Sys } {
     let out = if c.side == .ServerBound { gate.proto.ids.Side.ClientBound } else { gate.proto.ids.Side.ServerBound }
     if gate.proto.ids.id_of(c.state, out, c.protocol, kind) is .Some(id) {
         let p = std.bytes.Bytes.new()
@@ -82,11 +82,11 @@ priv fn Conn.send(mut c: Conn, kind: gate.proto.ids.Kind, body: std.bytes.Bytes)
 }
 
 /// Sends the client a disconnect screen and closes once it is out.
-priv fn Conn.disconnect(mut c: Conn, reason: gate.proto.text.Text) needs { gate.crypto.Sys } {
+fn Conn.disconnect(mut c: Conn, reason: gate.proto.text.Text) needs { gate.crypto.Sys } {
     if c.closing { return }
     let b = std.bytes.Bytes.new()
     // The login packet stays JSON on every version.
     let version = if c.state == .Login { gate.proto.ids.MIN } else { c.protocol }
-    if (try reason.encode(mut b, version)).is_ok() { c.send(.Disconnect, b) }
+    if c.state != .Handshake && c.state != .Status && (try reason.encode(mut b, version)).is_ok() { c.send(.Disconnect, b) }
     c.closing = true
 }
