@@ -1,0 +1,151 @@
+/// Minecraft's wire primitives: a bounds-checked reader over one packet and the matching writers.
+namespace gate.proto.wire
+
+pub const MAX_STRING: u64 = 65536
+
+@derive(Copy, Eq, Show)
+pub enum Error { Eof, VarIntTooBig, BadLength, BadUtf8 }
+
+/// Reads one packet's bytes front to back.
+pub struct Reader {
+    priv data: Vec<u8>,
+    priv at: u64,
+}
+
+pub fn Reader.new(data: [u8]) -> Reader { Reader { data: data.to_vec(), at: 0 } }
+pub fn Reader.left(r: Reader) -> u64 { r.data.len() - r.at }
+
+pub fn Reader.u8(mut r: Reader) -> u8 fails { Error } {
+    if r.at >= r.data.len() { fail .Eof }
+    let b = r.data[r.at]
+    r.at += 1
+    b
+}
+
+pub fn Reader.bool(mut r: Reader) -> bool fails { Error } { r.u8()? != 0 }
+
+priv fn Reader.be(mut r: Reader, n: u64) -> u64 fails { Error } {
+    if r.left() < n { fail .Eof }
+    let v = 0u64
+    for _ in 0..n { v = (v << 8) | r.u8()?.to_u64() }
+    v
+}
+
+pub fn Reader.u16(mut r: Reader) -> u16 fails { Error } { r.be(2)?.to_u16() }
+pub fn Reader.i8(mut r: Reader) -> i32 fails { Error } {
+    let b = r.u8()?.to_i32()
+    if b >= 128 { b - 256 } else { b }
+}
+pub fn Reader.i32(mut r: Reader) -> i32 fails { Error } { r.be(4)?.to_u32().to_i32() }
+pub fn Reader.i64(mut r: Reader) -> i64 fails { Error } { r.be(8)?.to_i64() }
+
+pub fn Reader.varint(mut r: Reader) -> i32 fails { Error } {
+    let v = 0u64
+    for i in 0..5u64 {
+        let b = r.u8()?.to_u64()
+        v |= (b & 0x7f) << (7 * i)
+        if b & 0x80 == 0 { return v.to_u32().to_i32() }
+    }
+    fail .VarIntTooBig
+}
+
+pub fn Reader.take(mut r: Reader, n: u64) -> Vec<u8> fails { Error } {
+    if r.left() < n { fail .Eof }
+    let out = r.data.view_of()[r.at..r.at + n].to_vec()
+    r.at += n
+    out
+}
+
+/// Moves past `n` bytes.
+pub fn Reader.skip(mut r: Reader, n: u64) fails { Error } {
+    if r.left() < n { fail .Eof }
+    r.at += n
+}
+
+/// How many bytes have been read.
+pub fn Reader.position(r: Reader) -> u64 { r.at }
+
+pub fn Reader.rest(mut r: Reader) -> Vec<u8> {
+    let out = r.data.view_of()[r.at..r.data.len()].to_vec()
+    r.at = r.data.len()
+    out
+}
+
+/// A length-prefixed byte array of at most `max` bytes.
+pub fn Reader.bytes(mut r: Reader, max: u64) -> Vec<u8> fails { Error } {
+    let n = r.varint()?
+    if n < 0 || n.to_u64() > max { fail .BadLength }
+    r.take(n.to_u64())?
+}
+
+/// A string of at most `max` characters, which UTF-8 stores in up to four bytes each.
+pub fn Reader.str(mut r: Reader, max: u64) -> str fails { Error } {
+    let raw = r.bytes(max * 4)?
+    std.text.from_utf8(raw) catch { std.Malformed { .. } => fail .BadUtf8 }
+}
+
+pub fn Reader.uuid(mut r: Reader) -> Uuid fails { Error } {
+    Uuid { hi: r.be(8)?, lo: r.be(8)? }
+}
+
+@derive(Copy, Eq, Show, Hash)
+pub struct Uuid { pub hi: u64 = 0, pub lo: u64 = 0 }
+
+pub fn Uuid.is_nil(u: Uuid) -> bool { u.hi == 0 && u.lo == 0 }
+
+/// The 32 hex digits, as Mojang's API and legacy forwarding write it.
+pub fn Uuid.undashed(u: Uuid) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_be(u.hi)
+    b.push_u64_be(u.lo)
+    std.enc.hex_str(b.view_of())
+}
+
+pub fn Uuid.dashed(u: Uuid) -> str {
+    let h = u.undashed()
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+/// Accepts both spellings.
+pub fn Uuid.parse(s: str) -> Uuid fails { Error } {
+    let raw = std.enc.hex_decode_vec(s.replace("-", "")) catch { std.Malformed { .. } => fail .BadLength }
+    if raw.len() != 16 { fail .BadLength }
+    let r = Reader.new(raw.view_of())
+    r.uuid()?
+}
+
+/// The version 3 id vanilla gives an offline player.
+pub fn Uuid.offline(name: str) -> Uuid {
+    let d: Vec<u8> = std.crypto.md5("OfflinePlayer:$name").to_vec()
+    d[6] = (d[6] & 0x0f) | 0x30
+    d[8] = (d[8] & 0x3f) | 0x80
+    let r = Reader.new(d.view_of())
+    r.uuid() ?? Uuid {}
+}
+
+pub fn put_varint(mut out: std.bytes.Bytes, v: i32) {
+    let u = v.to_u32()
+    while u >= 0x80 {
+        out.push_byte((u & 0x7f).to_u8() | 0x80)
+        u = u >> 7
+    }
+    out.push_byte(u.to_u8())
+}
+
+pub fn put_len(mut out: std.bytes.Bytes, n: u64) { put_varint(mut out, n.to_i32()) }
+pub fn put_bool(mut out: std.bytes.Bytes, b: bool) { out.push_byte(if b { 1 } else { 0 }) }
+
+pub fn put_bytes(mut out: std.bytes.Bytes, b: [u8]) {
+    put_len(mut out, b.len())
+    out.push_bytes(b)
+}
+
+pub fn put_str(mut out: std.bytes.Bytes, s: str) {
+    put_len(mut out, s.len())
+    out.push_str(s)
+}
+
+pub fn put_uuid(mut out: std.bytes.Bytes, u: Uuid) {
+    out.push_u64_be(u.hi)
+    out.push_u64_be(u.lo)
+}

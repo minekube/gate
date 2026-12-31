@@ -1,0 +1,7 @@
+/// The Java edition protocol: wire types, framing and packets. Pure code with no host access.
+Package {
+    name: "gate.proto"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

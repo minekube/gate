@@ -1,0 +1,34 @@
+namespace gate.proto.wire
+
+test "varints match the protocol's sample values" {
+    let cases: Vec<(i32, str)> = [
+        (0, "00"), (127, "7f"), (128, "8001"), (25565, "ddc701"),
+        (2097151, "ffff7f"), (2147483647, "ffffffff07"), (-1, "ffffffff0f"), (-2147483648, "8080808008"),
+    ]
+    for c in cases {
+        let b = std.bytes.Bytes.new()
+        put_varint(mut b, c.0)
+        assert std.enc.hex_str(b.view_of()) == c.1
+        let r = Reader.new(b.view_of())
+        assert r.varint()? == c.0
+        assert r.left() == 0
+    }
+}
+
+test "malformed input fails instead of trapping" {
+    let long = Reader.new([0xffu8, 0xff, 0xff, 0xff, 0xff, 0x01])
+    assert (try long.varint()) == .Err(.VarIntTooBig)
+    let short = Reader.new([5u8, 'a', 'b'])
+    assert (try short.str(16)) == .Err(.Eof)
+    let huge = Reader.new([0xffu8, 0xff, 0xff, 0xff, 0x07])
+    assert (try huge.bytes(1024)) == .Err(.BadLength)
+    let negative = Reader.new([0xffu8, 0xff, 0xff, 0xff, 0x0f])
+    assert (try negative.bytes(1024)) == .Err(.BadLength)
+}
+
+test "uuids round trip and offline ids match vanilla" {
+    let u = Uuid.parse("069a79f4-44e9-4726-a5be-fca90e38aaf5")?
+    assert u.dashed() == "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+    assert u.undashed() == "069a79f444e94726a5befca90e38aaf5"
+    assert Uuid.offline("Notch").dashed() == "b50ad385-829d-3141-a216-7e7d7539ba7f"
+}
