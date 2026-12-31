@@ -52,6 +52,52 @@ type Manager struct {
 	// delivery is never modified afterwards, so deliveries read it without a lock.
 	mu    sync.RWMutex
 	types map[event.Type]*list
+
+	// fires counts the deliveries that Wait waits for.
+	fires fires
+}
+
+// fires counts running deliveries per event type. The wrapped manager uses a
+// sync.WaitGroup for this, which must not be waited on while a first delivery may
+// start. At shutdown, Gate does exactly that: a connection accepted just before
+// the listener closed still fires its events.
+type fires struct {
+	mu      sync.Mutex
+	total   int
+	running map[event.Type]int
+	changed sync.Cond // a delivery of some type is done, uses mu
+}
+
+func (f *fires) begin(typ event.Type) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.total++
+	f.running[typ]++
+}
+
+func (f *fires) end(typ event.Type) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.total--
+	if f.running[typ]--; f.running[typ] == 0 {
+		delete(f.running, typ)
+	}
+	f.changed.Broadcast()
+}
+
+// wait blocks until no delivery of the given types is running, or none at all if
+// there are no types. A nil type stands for every event, like for a subscriber.
+func (f *fires) wait(types ...event.Type) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(types) == 0 {
+		types = []event.Type{nil}
+	}
+	for _, typ := range types {
+		for typ == nil && f.total != 0 || typ != nil && f.running[typ] != 0 {
+			f.changed.Wait()
+		}
+	}
 }
 
 // list is the subscriber list of one event type.
@@ -95,21 +141,28 @@ func WithLogger(log logr.Logger) Option {
 // equivalent options.
 func New(opts ...Option) *Manager {
 	o := newOptions(opts...)
-	return &Manager{
-		mgr: event.New(
-			event.WithRecoverPanic(o.recoverPanic),
-			event.WithLogger(o.log),
-		),
+	return newManager(event.New(
+		event.WithRecoverPanic(o.recoverPanic),
+		event.WithLogger(o.log),
+	), o)
+}
+
+func newManager(mgr event.Manager, o options) *Manager {
+	m := &Manager{
+		mgr:          mgr,
 		recoverPanic: o.recoverPanic,
 		log:          o.log,
 		types:        make(map[event.Type]*list),
 	}
+	m.fires.running = make(map[event.Type]int)
+	m.fires.changed.L = &m.fires.mu
+	return m
 }
 
 // Safe returns an event.Manager that is safe against an unsubscribe concurrent
 // with a delivery of the same event type.
 //
-// A nil manager yields event.Nop (no events). An already wrapped manager is
+// A nil manager and event.Nop yield event.Nop (no events). An already wrapped manager is
 // returned unchanged, so wrapping is idempotent.
 //
 // The wrapped manager may hold subscribers of its own (registered directly,
@@ -119,19 +172,13 @@ func New(opts ...Option) *Manager {
 // default panic recovery (enabled); use New or WithRecoverPanic(false) when
 // wrapping a manager built with event.WithRecoverPanic(false).
 func Safe(mgr event.Manager, opts ...Option) event.Manager {
-	if mgr == nil {
+	if mgr == nil || mgr == event.Nop {
 		return event.Nop
 	}
 	if m, ok := mgr.(*Manager); ok {
 		return m
 	}
-	o := newOptions(opts...)
-	return &Manager{
-		mgr:          mgr,
-		recoverPanic: o.recoverPanic,
-		log:          o.log,
-		types:        make(map[event.Type]*list),
-	}
+	return newManager(mgr, newOptions(opts...))
 }
 
 func newOptions(opts ...Option) options {
@@ -243,17 +290,45 @@ func (m *Manager) HasSubscriber(events ...event.Event) bool {
 // Fire fires an event in the calling goroutine and returns after all
 // subscribers are done handling it.
 func (m *Manager) Fire(event event.Event) {
+	typ := typeOf(event)
+	m.fires.begin(typ)
+	defer m.fires.end(typ)
 	m.mgr.Fire(event)
 }
 
 // FireParallel fires an event in a new goroutine and returns immediately.
-func (m *Manager) FireParallel(event event.Event, after ...event.HandlerFunc) {
-	m.mgr.FireParallel(event, after...)
+func (m *Manager) FireParallel(e event.Event, after ...event.HandlerFunc) {
+	typ := typeOf(e)
+	m.fires.begin(typ)
+	go func() {
+		defer m.fires.end(typ)
+		m.mgr.Fire(e)
+
+		var i int
+		if m.recoverPanic {
+			defer func() {
+				if r := recover(); r != nil {
+					m.log.Error(nil, "recovered from panic by an 'after fire' func",
+						"panic", r,
+						"eventType", typ,
+						"index", i)
+				}
+			}()
+		}
+		var fn event.HandlerFunc
+		for i, fn = range after {
+			fn(e)
+		}
+	}()
 }
 
 // Wait blocks until no handlers are running for the given events.
 func (m *Manager) Wait(events ...event.Event) {
-	m.mgr.Wait(events...)
+	types := make([]event.Type, len(events))
+	for i, e := range events {
+		types[i] = typeOf(e)
+	}
+	m.fires.wait(types...)
 }
 
 // dispatcher returns the single subscriber the wrapped manager holds for typ.
