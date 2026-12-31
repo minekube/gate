@@ -12,8 +12,9 @@ import (
 func TestBinaryTagToJSON(t *testing.T) {
 	tests := map[string]struct{ snbt, want string }{
 		"empty text":             {`{text:"",extra:[{text:"A"}]}`, `{"text":"","extra":[{"text":"A"}]}`},
-		"wrapped texts":          {`{text:"",extra:[{"":"A"},{color:"gray",text:"B"}]}`, `{"text":"","extra":[{"text":"A"},{"color":"gray","text":"B"}]}`},
-		"named text wins":        {`{"":"A",text:"B"}`, `{"text":"B"}`},
+		"wrapped texts":          {`{text:"",extra:[{"":"A"},{color:"gray",text:"B"}]}`, `{"text":"","extra":["A",{"color":"gray","text":"B"}]}`},
+		"wrapped list":           {`{extra:[{"":["B","C"]},{text:"D"}]}`, `{"extra":[["B","C"],{"text":"D"}]}`},
+		"empty key of data":      {`{a:{"":"x"},b:[{"":1,c:2}]}`, `{"a":{"":"x"},"b":[{"":1,"c":2}]}`},
 		"line breaks":            {"{text:\"A\n\nB\n\"}", `{"text":"A\n\nB\n"}`},
 		"special characters":     {`{text:"\"a\" \\ {b: 'c', d}"}`, `{"text":"\"a\" \\ {b: 'c', d}"}`},
 		"texts like other types": {`{extra:["true","1b","null","~","1"]}`, `{"extra":["true","1b","null","~","1"]}`},
@@ -45,6 +46,16 @@ func TestBinaryTagToJSON_RoundTrip(t *testing.T) {
 	got, err := BinaryTagToJSON(&tag)
 	require.NoError(t, err)
 	require.JSONEq(t, want, string(got))
+}
+
+func TestBinaryTagToJSON_WritesNumbersWithoutExponent(t *testing.T) {
+	tag, err := SnbtToBinaryTag(`{a:1000000f,b:0.0000001d}`)
+	require.NoError(t, err)
+	got, err := BinaryTagToJSON(&tag)
+	require.NoError(t, err)
+	require.Equal(t, `{"a":1000000,"b":0.0000001}`, string(got))
+	_, err = JsonToBinaryTag(got)
+	require.NoError(t, err)
 }
 
 func TestBinaryTagToJSON_Malformed(t *testing.T) {
