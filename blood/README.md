@@ -126,6 +126,27 @@ not block. A parameter marked `mut` is yours to change.
 `tests/ext` uses nearly all of them in one small proxy. Code before `Players.stop()` and after `run` runs
 at shutdown.
 
+## Watch it from outside
+
+The API and the health check take calls over gRPC, gRPC-Web and Connect, also compressed with gzip, so
+clients made for Gate work. The health check answers `Check`, `List` and `Watch`.
+
+The proxy can send metrics and traces to an OpenTelemetry collector, with Gate's names and
+environment variables. Nothing is sent or kept until one of the first two is `true`:
+
+| Variable | Meaning |
+| --- | --- |
+| `OTEL_METRICS_ENABLED`, `OTEL_TRACES_ENABLED` | What to send |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | The collector, by default `localhost:4317` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` (default) or `http/protobuf` |
+| `OTEL_EXPORTER_OTLP_INSECURE` | `true` for a collector without TLS |
+| `OTEL_EXPORTER_OTLP_HEADERS` | `name=value,name=value` |
+| `OTEL_EXPORTER_OTLP_METRICS_PERIOD` | Time between metrics, by default `30s` |
+| `OTEL_SERVICE_NAME`, `OTEL_SERVICE_VERSION`, `OTEL_RESOURCE_ATTRIBUTES` | How the proxy calls itself |
+
+The exporter variables also exist for one signal, as in `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Metrics
+never tell who a player is. Traces contain names and addresses.
+
 ## Work on it
 
 `blood check` checks the code and `blood test` runs the unit tests.
@@ -141,7 +162,6 @@ at shutdown.
 ## Not ported
 
 - Bedrock players (Geyser and Floodgate) and Connect
-- Gate's telemetry
 
 ## License
 

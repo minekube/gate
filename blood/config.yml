@@ -353,7 +353,8 @@ config:
           #  max: 1000
           #favicon: server-icon.png
 
-# Gate HTTP API configuration.
+# Gate HTTP API configuration. It takes gRPC, gRPC-Web and Connect calls.
+# Metrics and traces for OpenTelemetry are set up with environment variables, see the README.
 api:
   # Whether to enable the API for Gate.
   # Default: false
