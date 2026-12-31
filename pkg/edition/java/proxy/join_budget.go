@@ -94,8 +94,8 @@ func (b *joinBudget) packQueued(pack *resourcepack.Info) {
 }
 
 // settlePacks forgets the packs that are not outstanding anymore. A pack is queued
-// only once, so one that has left the queue never returns. IsOutstanding can wait for
-// a plugin, so it is not called under the lock of the budget.
+// only once, so one that has left the queue never returns. IsOutstanding can wait for a
+// write to a connection, so it is not called under the lock of the budget.
 func (b *joinBudget) settlePacks(packs resourcepack.Handler) {
 	if b == nil {
 		return
