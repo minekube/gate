@@ -1,0 +1,53 @@
+namespace gate.via
+
+test "port ranges" {
+    assert range("") == .Some((30000, 31999)) && range(" 2000 - 2000") == .Some((2000, 2000))
+    for bad in ["x", "2000", "80-90", "3000-2000", "60000-70000"] { assert range(bad) is .None }
+}
+
+test "addresses to listen on" {
+    assert split("") == ("127.0.0.1", 0) && split("localhost:7") == ("127.0.0.1", 7)
+    assert split("127.0.0.2:0") == ("127.0.0.2", 0) && split("[::1]:8") == ("[::1]", 8)
+    assert socket("[::1]:8").is_some() && socket("x:8") is .None
+}
+
+priv fn via(max: u64, servers: Vec<gate.proxy.Server>, path: str) -> Via {
+    Via { config: Config { max_dynamic: max, dynamic_memory_mb: 64 }, path: path.clone(), temp: "/tmp", ports: (34900, 34999), forwarding: "velocity", proxy: gate.proxy.Config { servers: servers.clone() } }
+}
+
+test "only programs for added servers have a memory limit" {
+    let v = via(0, [], "")
+    assert v.args(0, "f") == ["--config", "f"]
+    assert v.args(1, "f") == ["-Xmx64m", "-XX:MaxHeapFree=4m", "-XX:ActiveProcessorCount=1", "-XX:MaxDirectMemorySize=16m", "-Dio.netty.maxDirectMemory=16777216", "--config", "f"]
+}
+
+/// Whether the way to the server becomes `want` within 3 seconds.
+priv fn becomes(name: str, want: gate.proxy.Way) -> bool needs { gate.proxy.Players, std.tasks.Tasks } {
+    for _ in 0..60 {
+        if gate.proxy.Players.config().server(name) is .Some(s) { if s.way == want { return true } }
+        let _ = try std.tasks.sleep(std.time.millis(50))
+    }
+    false
+}
+
+test "servers without a program are closed, and a limit holds until one goes" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, std.Log.Null, gate.proxy.Players.Live, std.tasks.PoolTasks } {
+        let first = gate.proxy.Server { name: "a", address: "127.0.0.1:1", way: .Soon }
+        gate.proxy.Players.change { mut c => { c.servers = [first.clone(), gate.proxy.Server { name: "free", address: "127.0.0.1:4" }]; c.new_way = .Soon } }
+        let v = via(1, [first], "/nowhere/vialite")
+        scope {
+            let t = fork { v.run() }
+            let down = gate.proxy.Way.Closed { why: "version translation is down, it ended with code 127" }
+            let limit = gate.proxy.Way.Closed { why: "the limit of 1 translated servers is reached" }
+            assert becomes("a", down)
+            assert gate.proxy.Players.add_server(gate.proxy.Server { name: "b", address: "127.0.0.1:2" })
+            assert becomes("b", down)
+            assert gate.proxy.Players.add_server(gate.proxy.Server { name: "c", address: "127.0.0.1:3" })
+            assert becomes("c", limit)
+            assert gate.proxy.Players.remove_server("b")
+            assert becomes("c", down)
+            assert becomes("free", .Direct)
+            std.tasks.Task.cancel(move t)
+        }
+    }
+}

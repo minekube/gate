@@ -1,0 +1,11 @@
+/// Lets players join servers of other versions, by running vialite between the proxy and them.
+Package {
+    name: "gate.via"
+    version: "0.1.0"
+    src: "."
+    deps: [
+        Dep { name: "gate.proxy", allow_ffi: true }
+        Dep { name: "gate.native", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
