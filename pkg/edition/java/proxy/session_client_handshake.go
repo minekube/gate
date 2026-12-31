@@ -130,7 +130,7 @@ func (h *handshakeSessionHandler) handleHandshake(handshake *packet.Handshake, p
 		dialTimeout := time.Duration(cfg.ConnectionTimeout)
 		if nextState == state.Login {
 			// Lite mode enabled, pipe the connection.
-			lite.Forward(dialTimeout, &cfg.Lite, h.log, h.conn, handshake, pc, h.proxy.Lite().StrategyManager())
+			lite.ForwardWithConfig(dialTimeout, &cfg.Lite, h.log, h.conn, handshake, pc, h.proxy.Lite().StrategyManager())
 			return
 		}
 		// Resolve ping response for lite mode.

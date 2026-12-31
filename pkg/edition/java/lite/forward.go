@@ -38,7 +38,23 @@ func IsConnectionRefused(err error) bool {
 }
 
 // Forward forwards a client connection to a matching backend route.
+// Use ForwardWithConfig to also apply the settings that are not part of a route.
 func Forward(
+	dialTimeout time.Duration,
+	routes []config.Route,
+	log logr.Logger,
+	client netmc.MinecraftConn,
+	handshake *packet.Handshake,
+	pc *proto.PacketContext,
+	strategyManager *StrategyManager,
+) {
+	ForwardWithConfig(dialTimeout, &config.Config{Routes: routes}, log, client, handshake, pc, strategyManager)
+}
+
+// ForwardWithConfig forwards a client connection to a matching backend route. If
+// there is none, or none of its backends can be reached, it disconnects the client
+// with the message cfg has for that case.
+func ForwardWithConfig(
 	dialTimeout time.Duration,
 	cfg *config.Config,
 	log logr.Logger,
