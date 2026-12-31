@@ -1,6 +1,7 @@
 // node api.js GATE BASEPORT [VERSION] : query, API (JSON, protobuf, gRPC), health check, servers added at runtime
 // with a player online, and live reload of a Lite proxy. Scripted servers. Uses 8 ports.
 const mc = require('minecraft-protocol'); const fs = require('fs'); const http = require('http'); const http2 = require('http2'); const dgram = require('dgram'); const { spawn } = require('child_process')
+const { clients, code, HEALTH } = require('./clients.js')
 const [gate, b0, version = '1.21.4'] = process.argv.slice(2); const base = +b0; const data = require('minecraft-data')(version)
 const P = { gate: base, api: base + 1, health: base + 2, query: base + 3, a: base + 4, b: base + 5, lite: base + 6, liteApi: base + 7 }
 const dir = `${__dirname}/run/api-${base}`; fs.mkdirSync(dir, { recursive: true })
@@ -34,7 +35,7 @@ function server (name, port, id) {
     c.write('login', { gameMode: 0, dimension: 0, difficulty: 1, levelType: 'default', ...data.loginPacket, enforceSecureChat: false, entityId: id, hashedSeed: [0, 0], maxPlayers: 5, viewDistance: 10, reducedDebugInfo: false, enableRespawnScreen: true, isDebug: false, isFlat: false }) })
   return s
 }
-const join = (name, port) => { const c = mc.createClient({ host: '127.0.0.1', port, version, username: name, auth: 'offline' }); c.logins = []; c.cookies = []; c.on('login', p => c.logins.push(p.entityId)); c.on('store_cookie', p => c.cookies.push(p)); c.on('error', e => { c.failed = e }); c.on('end', r => { c.ended = r ?? 'end' }); for (const n of ['kick_disconnect', 'disconnect']) c.on(n, p => { c.kicked = JSON.stringify(p) }); return c }
+const join = (name, port) => { const c = mc.createClient({ host: '127.0.0.1', port, version, username: name, auth: 'offline' }); c.logins = []; c.cookies = []; c.on('login', p => c.logins.push(p.entityId)); c.on('store_cookie', p => c.cookies.push(p)); c.on('cookie_request', p => c.write('cookie_response', { key: p.cookie ?? p.key, value: p.cookie === 'x:none' || p.key === 'x:none' ? undefined : Buffer.from('jar') })); c.on('error', e => { c.failed = e }); c.on('end', r => { c.ended = r ?? 'end' }); for (const n of ['kick_disconnect', 'disconnect']) c.on(n, p => { c.kicked = JSON.stringify(p) }); return c }
 const last = c => c.logins[c.logins.length - 1]
 const common = `  onlineMode: false\n  forceKeyAuthentication: false\n  quota: {connections: {enabled: false}, logins: {enabled: false}}\n`
 
@@ -54,6 +55,7 @@ async function classic (a, b) {
   await Promise.all(names.map(name => call('RegisterServer', { name, address: 'localhost:1' }))); need('1001 servers', (await call('ListServers')).servers.length === 1001)
   const [g1, g2] = await Promise.all([1, 2].map(() => grpc(P.api, SVC + 'ListServers', Buffer.alloc(0)))); need('large gRPC answers', g1.code === '0' && g1.all.length > 70000 && g1.all.readUInt32BE(1) === g1.body.length && g1.body.equals(g2.body), g1.all.length)
   await Promise.all(names.map(name => call('UnregisterServer', { name }))); need('gone again', (await call('ListServers')).servers.length === 1)
+  await real()
   // A server added while the player is online.
   need('unknown server', (await call('ConnectPlayer', { player: 'Tester', server: 'b' })).code === 'not_found')
   need('RegisterServer', (await call('RegisterServer', { name: 'b', address: `127.0.0.1:${P.b}` })).status === 200); need('twice', (await call('RegisterServer', { name: 'B', address: 'x:1' })).code === 'already_exists')
@@ -64,10 +66,46 @@ async function classic (a, b) {
   need('UnregisterServer', (await call('UnregisterServer', { name: 'b' })).status === 200); c.chat('still here'); await until('b keeps the player', () => b.chat.includes('still here'))
   c.chat('/server a'); await until('back on a', () => last(c) === 1)
   if (data.version.version >= 766) { need('StoreCookie', (await call('StoreCookie', { player: 'Tester', key: 'x:y', payload: 'aGk=' })).status === 200); await until('cookie', () => c.cookies.length === 1); need('cookie value', c.cookies[0].key === 'x:y' && Buffer.from(c.cookies[0].value).toString() === 'hi', c.cookies[0]) }
+  await refusals(c)
   // Everything but Lite routes needs a restart.
   const file = `${dir}/classic.yml`; const text = fs.readFileSync(file, 'utf8'); fs.writeFileSync(file, text.replace('try:', 'motd: x\n  servers: {}\n  tr:')); fs.writeFileSync(file, text.replace('  try: [a]', '  try: []')); await until('rejected', () => /reload rejected: configuration contains restart-required/.test(out)); fs.writeFileSync(file, text)
   const cfg = await call('GetConfig'); need('GetConfig', cfg.payload === text && cfg.version.length === 64, cfg)
   need('player stayed', !c.ended && !c.failed, c.ended); need('DisconnectPlayer', (await call('DisconnectPlayer', { player: 'Tester', reason: 'so long' })).status === 200); await until('kicked', () => c.kicked?.includes('so long') && c.ended)
+}
+async function refusals (c) {
+  const is = async (name, q, want, message = '') => { const r = await call(name, q); need(`${name} ${JSON.stringify(q)}`, (r.code ?? 'ok') === want && (r.message ?? '').includes(message), r); return r }
+  const player = 'Tester'; const had = c.logins.length
+  await is('RegisterServer', { name: 'closed', address: 'localhost:1' }, 'ok'); let t = Date.now()
+  await is('ConnectPlayer', { player, server: 'closed' }, 'failed_precondition', 'could not connect to closed'); need('fails at once', Date.now() - t < 1000, Date.now() - t)
+  await is('ConnectPlayer', { player, server: 'a' }, 'ok'); need('nobody moved', c.logins.length === had && !c.ended)
+  await is('UnregisterServer', { name: 'closed', address: 'x:1' }, 'not_found', 'server not found with name "closed" and address "x:1"'); await is('UnregisterServer', { name: 'x' }, 'not_found', 'by name'); await is('UnregisterServer', { address: 'x:1' }, 'not_found', 'by address')
+  await is('UnregisterServer', { address: 'localhost:1' }, 'ok'); await is('UnregisterServer', {}, 'invalid_argument'); await is('DisconnectPlayer', { player, reason: '{' }, 'invalid_argument', 'could not parse reason')
+  for (const name of ['StoreCookie', 'RequestCookie']) { await is(name, { player: 'x', key: 'x:y' }, 'not_found'); await is(name, { player, key: 'x' }, 'invalid_argument', 'invalid key') }
+  if (data.version.version < 766) return is('RequestCookie', { player, key: 'x:y' }, 'failed_precondition', 'at least 1.20.5')
+  await is('RequestCookie', { player, key: 'X:y' }, 'failed_precondition'); await is('StoreCookie', { player, key: 'x:y', payload: Buffer.alloc(5121).toString('base64') }, 'failed_precondition', 'exceeds 5 kiB')
+  need('RequestCookie', (await is('RequestCookie', { player, key: 'x:y' }, 'ok')).payload === 'amFy'); need('no cookie', !(await is('RequestCookie', { player, key: 'x:none' }, 'ok')).payload)
+}
+// Every client library, each in its own protocol.
+async function real () {
+  const api = clients(`${__dirname}/../../pkg/api/gate_service.proto`, 'minekube.gate.v1.GateService', P.api)
+  const long = 'x'.repeat(3000) + '.y'
+  for (const [name, c] of Object.entries(api)) {
+    const s = await c.getStatus({}); need(name + ' getStatus', (s.classic ?? s.details?.value)?.players === 1 || s.stats?.value?.players === 1, s)
+    const l = await c.listServers({}); need(name + ' listServers', l.servers.length === 1 && l.servers[0].name === 'a', l)
+    const no = await code(c.getPlayer({ username: long })); need(name + ' error', no === 5, no)
+    const p = await c.getPlayer({ username: 'Tester' }, { timeoutMs: 5000 }); need(name + ' getPlayer', p.player.username === 'Tester', p)
+  }
+  fs.writeFileSync(`${dir}/health.proto`, HEALTH)
+  for (const [name, c] of Object.entries(clients(`${dir}/health.proto`, 'grpc.health.v1.Health', P.health))) {
+    const is = (s, name, n) => s === name || s === n
+    need(name + ' check', is((await c.check({})).status, 'SERVING', 1)); need(name + ' check unknown', await code(c.check({ service: 'x' })) === 5)
+    need(name + ' list', is((await c.list({})).statuses[''].status, 'SERVING', 1))
+    if (/^connect (json|h2|gzip)/.test(name)) continue
+    for (const [service, ...want] of [['', 'SERVING', 1], ['x', 'SERVICE_UNKNOWN', 3]]) {
+      const it = c.watch({ service })[Symbol.asyncIterator](); const first = await it.next(); need(name + ' watch', is(first.value.status, ...want), first)
+      const more = it.next().then(() => 'ended', () => 'ended'); need(name + ' watch stays open', await Promise.race([more, sleep(50)]) !== 'ended')
+    }
+  }
 }
 async function lite (a, b) {
   const conf = (backend, more = '') => `config:\n  bind: 127.0.0.1:${P.lite}\n${common}  lite:\n    enabled: true\n    routes:\n    - {host: 127.0.0.1, backend: '127.0.0.1:${backend}', cachePingTTL: 1h}\n${more}api: {enabled: true, bind: '127.0.0.1:${P.liteApi}'}\n`
