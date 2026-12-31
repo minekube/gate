@@ -105,13 +105,37 @@ func Forward(
 	pipe(log, src, dst)
 }
 
+// loginPacketTimeout bounds how long a client that is about to be rejected with a
+// message may take to send its login packet.
+const loginPacketTimeout = 5 * time.Second
+
 // disconnect closes the client with the reason, or silently if it is nil.
+//
+// The reason is only sent once the client's login packet has been read, which a
+// Minecraft client sends right behind the handshake:
+//   - closing a TCP socket that still has unread bytes, or that receives some
+//     afterwards, resets the connection, and a reset can discard the reason before
+//     the client has read it;
+//   - a scanner that sends nothing but a handshake gets no answer.
 func disconnect(client netmc.MinecraftConn, reason *configutil.TextComponent) {
-	if reason == nil {
+	if reason == nil || !awaitLoginPacket(client) {
 		_ = client.Close()
 		return
 	}
 	_ = netmc.CloseWith(client, packet.NewDisconnect(reason.T(), client.Protocol(), client.State().State))
+}
+
+// awaitLoginPacket reports whether the client sent its login packet in time. It must
+// be called from the goroutine that reads the client connection.
+func awaitLoginPacket(client netmc.MinecraftConn) bool {
+	timeout := time.AfterFunc(loginPacketTimeout, func() { _ = client.Close() })
+	defer timeout.Stop()
+
+	_, err := client.Reader().ReadPacket()
+	// A login packet that cannot be decoded is a complete one nevertheless, for
+	// example from a client that is newer than the versions Gate knows.
+	var decodeErr *codec.PacketDecodeError
+	return err == nil || errors.As(err, &decodeErr)
 }
 
 // errAllBackendsFailed is returned when all backends failed to dial.
