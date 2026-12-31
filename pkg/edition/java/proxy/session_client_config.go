@@ -151,6 +151,14 @@ func (h *clientConfigSessionHandler) HandlePacket(pc *proto.PacketContext) {
 		if !handleResourcePackResponse(p, h.player.resourcePackHandler, h.log) {
 			h.forwardConfigPacketToBackend(pc)
 		}
+		if s := h.player.connectionInFlight(); s != nil {
+			s.settleResourcePackQuestion()
+		}
+	case *config.CodeOfConductAcceptPacket:
+		h.forwardConfigPacketToBackend(pc)
+		if s := h.player.connectionInFlight(); s != nil {
+			s.joinBudget.Load().answered(codeOfConductQuestion)
+		}
 	case *config.FinishedUpdate:
 		if !h.finishedUpdate.CompareAndSwap(false, true) {
 			h.log.V(1).Info("ignoring duplicate config finished update")

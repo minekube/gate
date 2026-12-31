@@ -19,6 +19,8 @@ type (
 		FirstPendingPack() *Info
 		AppliedResourcePacks() []*Info
 		PendingResourcePacks() []*Info
+		// HasOutstandingPacks reports whether the player still has to answer a request, or to load a pack.
+		HasOutstandingPacks() bool
 		// ClearAppliedResourcePacks clears the applied resource pack field.
 		ClearAppliedResourcePacks()
 		Remove(id uuid.UUID) bool

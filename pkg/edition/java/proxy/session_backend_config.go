@@ -82,6 +82,9 @@ func (b *backendConfigSessionHandler) HandlePacket(pc *proto.PacketContext) {
 			h.packsAsked(b.serverConn)
 		}
 		b.forwardToPlayer(pc, nil)
+	case *config.CodeOfConductPacket:
+		b.serverConn.joinBudget.Load().ask(codeOfConductQuestion)
+		b.forwardToPlayer(pc, nil)
 	case *config.TagsUpdate:
 		b.forwardToPlayer(pc, nil)
 	case *config.RegistrySync:
@@ -160,7 +163,18 @@ func (b *backendConfigSessionHandler) Disconnected() {
 }
 
 func (b *backendConfigSessionHandler) handleResourcePackRequest(p *packet.ResourcePackRequest) {
+	// The answer may arrive before this returns.
+	b.serverConn.joinBudget.Load().ask(resourcePackQuestion)
 	handleResourcePacketRequest(p, b.serverConn, b.proxy().Event(), b.log)
+	b.serverConn.settleResourcePackQuestion()
+}
+
+// settleResourcePackQuestion lets the connection timeout run again once the player has no
+// resource pack left to accept, load or decline.
+func (s *serverConnection) settleResourcePackQuestion() {
+	if budget := s.joinBudget.Load(); budget != nil && !s.player.resourcePackHandler.HasOutstandingPacks() {
+		budget.answered(resourcePackQuestion)
+	}
 }
 
 func (b *backendConfigSessionHandler) handleRemoveResourcePackRequest(p *packet.RemoveResourcePack) {
@@ -169,6 +183,7 @@ func (b *backendConfigSessionHandler) handleRemoveResourcePackRequest(p *packet.
 	if handleRemoveResourcePack(p, b.serverConn, b.proxy().Event()) {
 		_ = player.WritePacket(p)
 	}
+	b.serverConn.settleResourcePackQuestion()
 }
 
 func (b *backendConfigSessionHandler) handleFinishedUpdate(p *config.FinishedUpdate) {
