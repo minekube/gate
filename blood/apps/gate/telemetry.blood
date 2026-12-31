@@ -1,0 +1,101 @@
+/// OpenTelemetry, set up by the same environment variables as in Gate.
+namespace gate.telemetry
+
+/// Where metrics or traces go.
+pub struct Target {
+    /// `host:port`
+    pub endpoint: str,
+    pub secure: bool,
+    /// OTLP over gRPC, not over HTTP.
+    pub grpc: bool,
+    pub headers: Vec<(str, str)>,
+}
+
+pub struct Settings {
+    pub metrics: Option<Target> = .None,
+    pub traces: Option<Target> = .None,
+    pub period_ms: i64 = 30_000,
+    /// Who sends all this.
+    pub resource: otel.Resource = otel.Resource.empty(),
+}
+
+pub struct BadSettings { pub why: str }
+
+pub fn Settings.on(s: Settings) -> bool { s.metrics.is_some() || s.traces.is_some() }
+
+/// Reads the settings. Without `OTEL_METRICS_ENABLED=true` or `OTEL_TRACES_ENABLED=true` it is all off.
+pub fn Settings.read(version: str) -> Settings needs { std.sys.Env, std.sys.Fs } fails { BadSettings } {
+    let s = Settings {}
+    if variable("METRICS_ENABLED") == "true" { s.metrics = .Some(target("METRICS")?) }
+    if variable("TRACES_ENABLED") == "true" { s.traces = .Some(target("TRACES")?) }
+    if !s.on() { return s }
+    let period = variable("EXPORTER_OTLP_METRICS_PERIOD")
+    if !period.is_empty() { s.period_ms = gate.config.duration_ms(period) ?? 0 }
+    if s.period_ms <= 0 { fail BadSettings { why: "invalid metric reporting period: $period" } }
+    let known = ["tracecontext", "baggage", "b3", "ottrace"]
+    let propagators = variable("PROPAGATORS")
+    if s.traces.is_some() && !propagators.is_empty() && !propagators.split(",").any({ p => known.any { k => k == p.trim() } }) {
+        fail BadSettings { why: "invalid configuration: unsupported propagators. Supported options: b3,baggage,tracecontext,ottrace" }
+    }
+    let host: str = std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? ""
+    let own = otel.Resource.new([otel.Attribute.str("service.name", "gate"), otel.Attribute.str("service.version", version), otel.Attribute.str("host.name", host.trim())])
+    let asked = otel.resource_from_env()
+    // What the package says when nobody named the service.
+    asked.attributes.retain { a => !(a.key == "service.name" && a.value == otel.AttrValue.Str("unknown_service")) }
+    s.resource = (move own).merge(move asked)
+    let named = variable("SERVICE_VERSION")
+    if !named.is_empty() { s.resource = (move s.resource).merge(otel.Resource.new([otel.Attribute.str("service.version", named)])) }
+    s
+}
+
+priv fn variable(name: str) -> str needs { std.sys.Env } { (std.sys.Env.var_non_empty("OTEL_$name") ?? "").trim().clone() }
+
+/// The target of one signal. Its own variables go before the general ones.
+priv fn target(signal: str) -> Target needs { std.sys.Env } fails { BadSettings } {
+    let protocol = variable("EXPORTER_OTLP_${signal}_PROTOCOL")
+    if protocol.is_empty() { protocol = variable("EXPORTER_OTLP_PROTOCOL") }
+    let grpc = protocol.is_empty() || protocol == "grpc"
+    if protocol == "http/json" { fail BadSettings { why: "http/json is currently unsupported" } }
+    if !grpc && protocol != "http/protobuf" { fail BadSettings { why: "'$protocol' is not a supported protocol" } }
+    let prefix = "EXPORTER_OTLP_${signal}_"
+    let endpoint = variable("${prefix}ENDPOINT")
+    // Whoever names an endpoint also has to say again that it takes plain connections.
+    if endpoint.is_empty() {
+        prefix = "EXPORTER_OTLP_"
+        endpoint = variable("EXPORTER_OTLP_ENDPOINT")
+    }
+    if endpoint.is_empty() { endpoint = "localhost" }
+    let insecure = variable("${prefix}INSECURE")
+    let plain = match insecure {
+        "" | "0" | "f" | "F" | "false" | "False" | "FALSE" => false,
+        "1" | "t" | "T" | "true" | "True" | "TRUE" => true,
+        _ => fail BadSettings { why: "OTEL_${prefix}INSECURE is neither true nor false: $insecure" },
+    }
+    let port = if grpc { "4317" } else { "4318" }
+    if endpoint.starts_with("https://") {
+        endpoint = endpoint[8..endpoint.len()].clone()
+        port = "443"
+    } else if endpoint.starts_with("http://") {
+        endpoint = endpoint[7..endpoint.len()].clone()
+    }
+    while endpoint.ends_with("/") { endpoint = endpoint[0..endpoint.len() - 1].clone() }
+    if endpoint.ends_with(":") { endpoint = endpoint[0..endpoint.len() - 1].clone() }
+    if !endpoint[(endpoint.rfind("]") ?? 0)..endpoint.len()].contains(":") { endpoint.push(":$port") }
+    let headers = pairs(variable("EXPORTER_OTLP_HEADERS"))?
+    for (name, value) in pairs(variable("EXPORTER_OTLP_${signal}_HEADERS"))? {
+        headers.retain { h => h.0 != name }
+        headers.push((name.clone(), value.clone()))
+    }
+    Target { endpoint: move endpoint, secure: !plain, grpc, headers: move headers }
+}
+
+/// `name=value,name=value`
+priv fn pairs(text: str) -> Vec<(str, str)> fails { BadSettings } {
+    let out: Vec<(str, str)> = []
+    for part in text.split(",") {
+        if part.trim().is_empty() { continue }
+        let at = part.find("=") catch { _ => fail BadSettings { why: "a header needs a name and a value, as in name=value" } }
+        out.push((part[0..at].trim().clone(), part[at + 1..part.len()].trim().clone()))
+    }
+    out
+}

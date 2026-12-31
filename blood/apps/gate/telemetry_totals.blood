@@ -1,0 +1,122 @@
+/// Adds up what `gate.proxy` notes until it is sent.
+namespace gate.telemetry
+
+/// What is known about a metric besides its name.
+priv struct Facts { scope: str, unit: str, about: str, falls: bool = false }
+
+priv fn facts(metric: str) -> Facts {
+    let scope = "java/proxy"
+    match metric {
+        "gate_connection_events_total" => Facts { scope, unit: "1", about: "Sanitized Gate connection lifecycle events" },
+        "gate_network_bytes_total" => Facts { scope, unit: "By", about: "Raw bytes at bounded Gate connection boundaries" },
+        "gate_active_connections" => Facts { scope, unit: "1", about: "Currently active Gate connections", falls: true },
+        "gate_connection_duration_seconds" => Facts { scope, unit: "s", about: "Lifetime of terminated Gate connections" },
+        "rpc.server.call.duration" => Facts { scope: "connectrpc.com/otelconnect", unit: "s", about: "Measures the duration of an incoming Remote Procedure Call (RPC)." },
+        "gate.player_count" => Facts { scope, unit: "1", about: "The current total player count on the proxy" },
+        "gate.registered_servers" => Facts { scope, unit: "1", about: "The current total registered servers on the proxy" },
+        "gate.vialite_dynamic_backends" => Facts { scope, unit: "1", about: "Current dynamic ViaLite backends (one native translation process each in subprocess mode)" },
+        "gate.vialite_dynamic_backend_limit" => Facts { scope, unit: "1", about: "Configured cap on concurrent dynamic ViaLite backends (0 = unlimited)" },
+        _ => Facts { scope: "gate", unit: "", about: "" },
+    }
+}
+
+/// The upper ends of a histogram's buckets: Go's usual ones, or those meant for calls.
+priv fn bounds(metric: str) -> Vec<f64> {
+    if metric == "rpc.server.call.duration" {
+        [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0]
+    } else {
+        [0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 250.0, 500.0, 750.0, 1000.0, 2500.0, 5000.0, 7500.0, 10000.0]
+    }
+}
+
+/// One metric with one set of labels.
+priv struct Total {
+    metric: str,
+    labels: Vec<(str, str)>,
+    sum: i64 = 0,
+    /// Only for what takes time.
+    times: Option<Times> = .None,
+}
+
+priv struct Times { count: u64 = 0, seconds: f64 = 0.0, least: f64 = 0.0, most: f64 = 0.0, buckets: Vec<u64> }
+
+struct Totals { all: Vec<Total> = [], places: Map<str, u64> = Map.new() }
+
+priv fn Totals.place(mut t: Totals, metric: str, move labels: Vec<(str, str)>) -> u64 {
+    let key = metric.clone()
+    for (k, v) in labels { key.push("|$k=$v") }
+    if t.places.get_cloned(key) is .Some(i) { return i }
+    let i = t.all.len()
+    t.places.insert(move key, i)
+    t.all.push(Total { metric: metric.clone(), labels: move labels })
+    i
+}
+
+fn Totals.add(mut t: Totals, metric: str, move labels: Vec<(str, str)>, by: i64) {
+    let i = t.place(metric, move labels)
+    t.all[i].sum += by
+}
+
+fn Totals.took(mut t: Totals, metric: str, move labels: Vec<(str, str)>, seconds: f64) {
+    let i = t.place(metric, move labels)
+    let ends = bounds(metric)
+    let h: Times = std.mem.replace<Option<Times>>(mut t.all[i].times, .None) ?? Times { least: seconds, most: seconds, buckets: Vec.filled<u64>(ends.len() + 1, 0) }
+    let at = 0u64
+    while at < ends.len() && seconds > ends[at] { at += 1 }
+    h.buckets[at] += 1
+    h.count += 1
+    h.seconds += seconds
+    h.least = std.num.min(h.least, seconds)
+    h.most = std.num.max(h.most, seconds)
+    t.all[i].times = .Some(move h)
+}
+
+/// All totals since `began`, with the `gauges` as they are now, in the form OTLP wants.
+fn Totals.request(t: Totals, gauges: Vec<(str, i64)>, resource: otel.Resource, began: u64, now: u64) -> otel.ExportMetricsRequest {
+    let out: Vec<otel.ScopeMetrics> = []
+    let names: Vec<str> = []
+    for total in t.all { if !names.contains(total.metric) { names.push(total.metric.clone()) } }
+    for name in names {
+        let numbers: Vec<otel.NumberDataPoint> = []
+        let times: Vec<otel.HistogramDataPoint> = []
+        for total in t.all {
+            if total.metric != name { continue }
+            let labels: Vec<otel.Attribute> = []
+            for (k, v) in total.labels { labels.push(otel.Attribute.str(k, v)) }
+            if total.times is .Some(x) {
+                times.push(otel.HistogramDataPoint {
+                    start_time_unix_nano: began,
+                    time_unix_nano: now,
+                    count: x.count,
+                    sum: .Some(x.seconds),
+                    bucket_counts: x.buckets.clone(),
+                    explicit_bounds: bounds(name),
+                    attributes: move labels,
+                    min: .Some(x.least),
+                    max: .Some(x.most),
+                })
+            } else {
+                numbers.push(otel.NumberDataPoint { start_time_unix_nano: began, time_unix_nano: now, value: .Some(.Int(total.sum)), attributes: move labels })
+            }
+        }
+        put(mut out, name, if times.is_empty() {
+            .Sum(otel.Sum { data_points: move numbers, aggregation_temporality: .Cumulative, is_monotonic: !facts(name).falls })
+        } else {
+            .Histogram(otel.Histogram { data_points: move times, aggregation_temporality: .Cumulative })
+        })
+    }
+    for (name, value) in gauges {
+        put(mut out, name, .Gauge(otel.Gauge { data_points: [otel.NumberDataPoint { time_unix_nano: now, value: .Some(.Int(value)) }] }))
+    }
+    otel.ExportMetricsRequest { resource_metrics: [otel.ResourceMetrics { resource: resource.clone(), scope_metrics: move out }] }
+}
+
+/// Adds a metric to those of its scope.
+priv fn put(mut out: Vec<otel.ScopeMetrics>, name: str, move data: otel.MetricData) {
+    let f = facts(name)
+    let metric = otel.Metric { name: name.clone(), description: f.about.clone(), unit: f.unit.clone(), data: move data }
+    for i in 0..out.len() {
+        if out[i].scope.name == f.scope { out[i].metrics.push(move metric); return }
+    }
+    out.push(otel.ScopeMetrics { scope: otel.Scope.new(f.scope), metrics: [move metric] })
+}

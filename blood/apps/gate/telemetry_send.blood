@@ -1,0 +1,172 @@
+/// Sends metrics and traces to a collector, over gRPC or HTTP.
+namespace gate.telemetry
+
+priv const SECOND: u64 = 1_000_000_000
+/// Spans leave after this time, or when there are enough for a batch.
+priv const SPANS_EVERY: u64 = 5 * SECOND
+priv const BATCH: u64 = 512
+
+/// One run of the program, which most spans belong to.
+priv struct Run {
+    trace: std.log.TraceId,
+    start: std.log.SpanId,
+    proxy: std.log.SpanId,
+    /// Nanoseconds since 1970.
+    began: u64,
+    ids: otel.IdGenerator,
+}
+
+/// Sends what `gate.proxy.Players.notes` tells, until `done` is set. What is left then goes out first.
+pub fn run(s: Settings, config: gate.config.Settings, done: std.sync.Atomic<bool>) needs { gate.proxy.Players, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+    let ids = otel.IdGenerator.from_random() catch { _ => { std.Log.error("no random numbers for telemetry"); return } }
+    let r = Run { trace: ids.next_trace_id(), start: ids.next_span_id(), proxy: ids.next_span_id(), began: std.sys.Clock.wall().ns.to_u64(), ids: move ids }
+    let totals = Totals {}
+    let spans: Vec<otel.SpanData> = []
+    let metrics_at = std.sys.Clock.now() + s.period_ms.to_u64() * 1_000_000
+    let spans_at = std.sys.Clock.now() + SPANS_EVERY
+    // A collector may well be on this machine.
+    provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+        loop {
+            let over = done.load(std.sync.Ordering.Acquire)
+            let notes = gate.proxy.Players.notes()
+            for note in move notes {
+                match move note {
+                    .Add { metric, labels, by } => totals.add(metric, move labels, by),
+                    .Took { metric, labels, seconds } => totals.took(metric, move labels, seconds),
+                    .Span(span) => spans.push(r.convert(span)),
+                }
+            }
+            let now = std.sys.Clock.now()
+            let wall = std.sys.Clock.wall().ns.to_u64()
+            if s.metrics is .Some(t) && (over || now >= metrics_at) {
+                metrics_at = now + s.period_ms.to_u64() * 1_000_000
+                t.send(s.resource, .Metrics { request: totals.request(gauges(config), s.resource, r.began, wall) })
+            }
+            if s.traces is .Some(t) {
+                if over { spans.append_move(r.own(wall)) }
+                if over || now >= spans_at || spans.len() >= BATCH {
+                    spans_at = now + SPANS_EVERY
+                    let from = 0u64
+                    while from < spans.len() {
+                        let to = std.num.min(from + BATCH, spans.len())
+                        t.send(s.resource, .Spans { spans: spans[from..to].to_vec() })
+                        from = to
+                    }
+                    spans = []
+                }
+            }
+            if over { return }
+            let _ = try std.tasks.sleep(std.time.millis(250))
+        }
+    }
+}
+
+priv fn gauges(config: gate.config.Settings) -> Vec<(str, i64)> needs { gate.proxy.Players } {
+    let limit = if config.via is .Some(v) { v.max_dynamic } else { 0 }
+    let servers = gate.proxy.Players.config().servers.clone()
+    // Servers of the config share one program. Those that came later have one each, up to the limit.
+    let added = servers.filter({ s => s.way != .Direct && s.way != .Called && !config.proxy.servers.any({ c => c.name == s.name && c.address == s.address }) }).len()
+    [
+        ("gate.player_count", gate.proxy.Players.count().to_i64()),
+        ("gate.registered_servers", servers.len().to_i64()),
+        ("gate.vialite_dynamic_backends", (if limit > 0 { std.num.min(added, limit) } else { added }).to_i64()),
+        ("gate.vialite_dynamic_backend_limit", limit.to_i64()),
+    ].to_vec()
+}
+
+priv fn Run.context(r: Run, trace: std.log.TraceId, id: std.log.SpanId) -> otel.TraceContext { otel.TraceContext { span: std.log.SpanContext { trace_id: trace, span_id: id, flags: 1 } } }
+
+priv fn Run.convert(mut r: Run, s: gate.proxy.Span) -> otel.SpanData {
+    let id = std.log.SpanId.from_u64(s.id) ?? r.ids.next_span_id()
+    let trace = r.trace
+    let parent: Option<std.log.SpanId> = .None
+    let links: Vec<otel.Link> = []
+    let kind: otel.SpanKind = .Internal
+    match s.parent {
+        .Start => parent = .Some(r.proxy),
+        .Connection { id } => parent = std.log.SpanId.from_u64(id),
+        .None => trace = r.ids.next_trace_id(),
+        .Caller { traceparent } => {
+            trace = r.ids.next_trace_id()
+            kind = .Server
+            // A stranger's trace is linked, not continued.
+            if otel.extract_trace_context_from_str(traceparent, "") is .Some(c) { links.push(otel.Link { context: move c }) }
+        },
+    }
+    let attributes: Vec<otel.Attribute> = []
+    for (k, v) in s.attributes { attributes.push(otel.Attribute.str(k, v)) }
+    for (k, v) in s.numbers { attributes.push(otel.Attribute.int(k, v)) }
+    otel.SpanData {
+        context: r.context(trace, id),
+        parent_span_id: parent,
+        name: s.name.clone(),
+        kind,
+        start_time_unix_nano: s.began,
+        end_time_unix_nano: s.ended,
+        attributes: move attributes,
+        links: move links,
+        status: if s.failed is .Some(why) { .Error(why.clone()) } else { .Unset },
+        scope: otel.Scope.new(s.scope),
+    }
+}
+
+/// The spans of the run itself.
+priv fn Run.own(r: Run, now: u64) -> Vec<otel.SpanData> {
+    [
+        otel.SpanData { context: r.context(r.trace, r.proxy), parent_span_id: .Some(r.start), name: "Proxy.Start", start_time_unix_nano: r.began, end_time_unix_nano: now, scope: otel.Scope.new("java/proxy") },
+        otel.SpanData { context: r.context(r.trace, r.start), name: "gate.Start", start_time_unix_nano: r.began, end_time_unix_nano: now, scope: otel.Scope.new("gate") },
+    ]
+}
+
+priv enum Load { Metrics { request: otel.ExportMetricsRequest }, Spans { spans: Vec<otel.SpanData> } }
+
+/// Tries to send once more or less. What cannot be sent is lost, as in Gate, but totals come again.
+priv fn Target.send(t: Target, resource: otel.Resource, load: Load) needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log } {
+    let why = if t.grpc { t.send_grpc(resource, load) } else { t.send_http(resource, load) }
+    if why is .Some(e) { std.Log.warn("cannot send telemetry to ${t.endpoint}: $e") }
+}
+
+priv fn Target.headers(t: Target) -> Vec<otel.Header> {
+    let out: Vec<otel.Header> = []
+    for (name, value) in t.headers { out.push(otel.Header { name: name.clone(), value: std.Redacted.new<str>(value.clone()) }) }
+    out
+}
+
+/// Answers what went wrong.
+priv fn Target.send_http(t: Target, resource: otel.Resource, load: Load) -> Option<str> needs { http.Client, std.sys.Clock } {
+    let e = otel.http.Exporter.new(otel.http.Config { endpoint: .Base("${if t.secure { "https" } else { "http" }}://${t.endpoint}"), compression: .Gzip, headers: t.headers() })
+    try {
+        match load {
+            .Metrics(request) => { let _ = e.export_metrics(request)? },
+            .Spans(spans) => { let _ = e.export_spans(resource, spans.view_of())? },
+        }
+        .None
+    } catch {
+        otel.http.Error.Transport { message, .. } => .Some(message),
+        otel.http.Error.InvalidHeader { name } => .Some("invalid header $name"),
+        _ => .Some("the endpoint or its answer is invalid"),
+    }
+}
+
+priv fn Target.send_grpc(t: Target, resource: otel.Resource, load: Load) -> Option<str> needs { http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let e = otel.grpc.Exporter.new(otel.grpc.Config { compression: .Gzip, headers: t.headers() })
+    let at = t.endpoint.rfind(":") ?? 0
+    let host = t.endpoint[0..at]
+    let port = std.num.parse_u16(t.endpoint[at + 1..t.endpoint.len()]) catch { _ => return .Some("invalid port") }
+    let channel: grpc.Channel = try {
+        let config = if t.secure { grpc.ChannelConfig.tls(host, port, tls.TrustStore.system() ?? tls.TrustStore.new())? } else { grpc.ChannelConfig.cleartext(host, port)? }
+        grpc.Channel.open((move config).with_private_ips())?
+    } catch { e => return .Some(e.message.clone()) }
+    let why: Option<str> = try {
+        match load {
+            .Metrics(request) => { let _ = e.export_metrics(mut channel, request)? },
+            .Spans(spans) => { let _ = e.export_spans(mut channel, resource, spans.view_of())? },
+        }
+        .None
+    } catch {
+        grpc.Status { message, .. } => .Some(message),
+        _ => .Some("a header or the answer is invalid"),
+    }
+    channel.close()
+    why
+}

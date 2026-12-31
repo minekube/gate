@@ -1,0 +1,71 @@
+namespace gate.telemetry
+
+priv fn text_of(r: otel.Resource, key: str) -> str {
+    for a in r.attributes { if a.key == key && a.value is .Str(v) { return v.clone() } }
+    ""
+}
+
+test "telemetry is off until a variable switches it on" {
+    provide { std.sys.Env.Test, std.sys.Fs.Empty } {
+        assert !Settings.read("1")?.on()
+        std.sys.Env.Test.set("OTEL_METRICS_ENABLED", "TRUE")
+        assert !Settings.read("1")?.on()
+        std.sys.Env.Test.set("OTEL_METRICS_ENABLED", "true")
+        let s = Settings.read("1")?
+        let .Some(t) = s.metrics else { assert false; return }
+        assert s.traces is .None && t.grpc && t.secure && t.endpoint == "localhost:4317" && s.period_ms == 30_000
+        assert text_of(s.resource, "service.name") == "gate" && text_of(s.resource, "service.version") == "1"
+    }
+}
+
+test "the variables of one signal go before the general ones" {
+    provide { std.sys.Env.Test, std.sys.Fs.Empty } {
+        for (name, value) in [
+            ("TRACES_ENABLED", "true"), ("METRICS_ENABLED", "true"),
+            ("EXPORTER_OTLP_ENDPOINT", "http://a"), ("EXPORTER_OTLP_INSECURE", "true"), ("EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
+            ("EXPORTER_OTLP_TRACES_ENDPOINT", "https://b"), ("EXPORTER_OTLP_TRACES_PROTOCOL", "grpc"),
+            ("EXPORTER_OTLP_HEADERS", "k=1, x=2"), ("EXPORTER_OTLP_TRACES_HEADERS", "k=a=b"),
+            ("EXPORTER_OTLP_METRICS_PERIOD", "1m30s"),
+            ("SERVICE_NAME", "mine"), ("RESOURCE_ATTRIBUTES", "service.name=no,service.version=2,zone=eu"),
+        ] { std.sys.Env.Test.set("OTEL_$name", value) }
+        let s = Settings.read("1")?
+        let .Some(m) = s.metrics else { assert false; return }
+        let .Some(t) = s.traces else { assert false; return }
+        assert m.endpoint == "a:4318" && !m.secure && !m.grpc && m.headers == [("k", "1"), ("x", "2")]
+        assert t.endpoint == "b:443" && t.secure && t.grpc && t.headers == [("x", "2"), ("k", "a=b")]
+        assert s.period_ms == 90_000
+        assert text_of(s.resource, "service.name") == "mine" && text_of(s.resource, "service.version") == "2" && text_of(s.resource, "zone") == "eu"
+        std.sys.Env.Test.set("OTEL_SERVICE_VERSION", "3")
+        assert text_of(Settings.read("1")?.resource, "service.version") == "3"
+    }
+}
+
+test "wrong variables are refused" {
+    for (name, value) in [("EXPORTER_OTLP_PROTOCOL", "http/json"), ("EXPORTER_OTLP_PROTOCOL", "udp"), ("EXPORTER_OTLP_METRICS_PERIOD", "soon"), ("EXPORTER_OTLP_METRICS_PERIOD", "-1s"), ("EXPORTER_OTLP_INSECURE", "maybe"), ("EXPORTER_OTLP_HEADERS", "k")] {
+        provide { std.sys.Env.Test, std.sys.Fs.Empty } {
+            std.sys.Env.Test.set("OTEL_METRICS_ENABLED", "true")
+            std.sys.Env.Test.set("OTEL_$name", value)
+            assert (try Settings.read("1")).is_err()
+        }
+    }
+}
+
+test "equal labels are added up, and times fall into buckets" {
+    let t = Totals {}
+    let on: Vec<(str, str)> = [("stage", "play")]
+    let off: Vec<(str, str)> = [("stage", "auth")]
+    t.add("gate_active_connections", on.clone(), 2)
+    t.add("gate_active_connections", on.clone(), -1)
+    t.add("gate_active_connections", off.clone(), 1)
+    t.took("gate_connection_duration_seconds", on.clone(), 0.5)
+    t.took("gate_connection_duration_seconds", on.clone(), 7.0)
+    let gauges: Vec<(str, i64)> = [("gate.player_count", 4)]
+    let r = t.request(gauges, otel.Resource.empty(), 1, 2)
+    let metrics = r.resource_metrics[0].scope_metrics[0].metrics
+    assert metrics.len() == 3
+    let .Sum(sum) = metrics[0].data else { assert false; return }
+    assert !sum.is_monotonic && sum.data_points.len() == 2 && sum.data_points[0].value == .Some(otel.NumberValue.Int(1))
+    let .Histogram(h) = metrics[1].data else { assert false; return }
+    let p = h.data_points[0]
+    assert p.count == 2 && p.sum == .Some(7.5) && p.bucket_counts[1] == 1 && p.bucket_counts[2] == 1
+}

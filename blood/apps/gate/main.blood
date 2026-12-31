@@ -52,7 +52,8 @@ priv fn start(options: gate.cli.Options, signals: Option<std.sys.SignalWatcher>)
                 else { std.Log.info("using config file", [.Str("config", path)]) }
                 for w in settings.warnings { std.Log.warn("config validation warn", [.Str("warn", w)]) }
                 if options.no_reload || path.is_empty() { settings.reload = false }
-                run(path, text, settings, secrets, gate.via.Place.look(), gate.bedrock.Here.look(settings.bedrock ?? gate.bedrock.Config {}), signals)
+                let telemetry = gate.telemetry.Settings.read(gate.cli.VERSION) catch { e => { std.Log.error("cannot set up OpenTelemetry: ${e.why}"); return 1 } }
+                run(path, text, settings, secrets, telemetry, gate.via.Place.look(), gate.bedrock.Here.look(settings.bedrock ?? gate.bedrock.Config {}), signals)
             },
             .Err(e) => {
                 if e.errors.is_empty() {
@@ -85,7 +86,7 @@ priv fn load(path: str, secrets: gate.config.Secrets) -> (str, gate.config.Setti
     (text, settings)
 }
 
-priv fn run(path: str, text: str, settings: gate.config.Settings, secrets: gate.config.Secrets, place: gate.via.Place, bedrock: gate.bedrock.Here, signals: Option<std.sys.SignalWatcher>) -> u8 needs { gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+priv fn run(path: str, text: str, settings: gate.config.Settings, secrets: gate.config.Secrets, telemetry: gate.telemetry.Settings, place: gate.via.Place, bedrock: gate.bedrock.Here, signals: Option<std.sys.SignalWatcher>) -> u8 needs { gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
     // A session server of your own may well be on this machine and without TLS.
     let own = settings.session_server != gate.mojang.SESSION_SERVER
     let client = http.ClientReactorConfig { allow_http: own, allow_private_ips: own }
@@ -99,6 +100,9 @@ priv fn run(path: str, text: str, settings: gate.config.Settings, secrets: gate.
                 }
             }
             scope {
+                gate.proxy.Players.record(gate.proxy.Recording { metrics: telemetry.metrics.is_some(), traces: telemetry.traces.is_some() })
+                let last = std.sync.Atomic.new<bool>(false)
+                let sender = fork { if telemetry.on() { gate.telemetry.run(telemetry, settings, last) } }
                 let extras = fork { serve_extras(path, text, settings, secrets) }
                 let translator = fork { if via is .Some(v) { v.run() } }
                 let proxy = fork { gate.proxy.run(if via is .Some(v) { v.proxy.clone() } else { settings.proxy.clone() })? }
@@ -112,6 +116,10 @@ priv fn run(path: str, text: str, settings: gate.config.Settings, secrets: gate.
                     }
                 }
                 let ended = std.tasks.Task.join(move proxy)
+                if telemetry.on() { std.Log.info("shutting down OpenTelemetry, trying to push remaining telemetry data...") }
+                last.store(true, std.sync.Ordering.Release)
+                std.tasks.Task.join_ok(move sender)
+                if telemetry.on() { std.Log.info("OpenTelemetry shutdown complete") }
                 let over = std.tasks.Task.is_finished(geyser)
                 // Geyser stops after the proxy, with a moment to tell its players why.
                 if settings.bedrock is .Some(c) { if c.managed.is_some() && !over { let _ = try std.tasks.sleep(std.time.millis(500)) } }
