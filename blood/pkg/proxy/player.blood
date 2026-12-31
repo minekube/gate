@@ -259,14 +259,17 @@ priv fn Session.expect_cookie(mut s: Session, key: str, from: Option<Asker>) -> 
 }
 
 /// Answers whether somebody waited for the cookie.
-priv fn Session.cookie(mut s: Session, body: [u8]) -> bool needs { Events, gate.crypto.Sys } fails { gate.proto.wire.Error } {
+priv fn Session.cookie(mut s: Session, body: [u8]) -> bool needs { Events, Hub, gate.crypto.Sys } fails { gate.proto.wire.Error } {
     let r = gate.proto.wire.Reader.new(body)
     let c = gate.proto.play.Cookie.decode(mut r)?
     for i in 0..s.features.cookies.len() {
         if s.features.cookies[i].key != c.key { continue }
         let from = s.features.cookies[i].from
         let _ = try s.features.cookies.remove(i)
-        if from is .Some(to) { s.tell(to, .CookieResponse, std.bytes.Bytes.from_vec(body.to_vec())) } else { Events.cookie(s.player, c.key, c.data) }
+        if from is .Some(to) { s.tell(to, .CookieResponse, std.bytes.Bytes.from_vec(body.to_vec())) } else {
+            Hub.answer(s.player.profile.id, .Some(Topic.Cookie { key: c.key.clone() }), Reply { data: c.data.clone() })
+            Events.cookie(s.player, c.key, c.data)
+        }
         return true
     }
     false
@@ -316,7 +319,7 @@ fn Session.from_server(mut s: Session, fixed: Fixed, i: u64, kind: gate.proto.id
 }
 
 /// The same for a packet of the client.
-fn Session.from_client(mut s: Session, kind: gate.proto.ids.Kind, body: [u8]) -> bool needs { Events, gate.crypto.Sys } fails { gate.proto.wire.Error } {
+fn Session.from_client(mut s: Session, kind: gate.proto.ids.Kind, body: [u8]) -> bool needs { Events, Hub, gate.crypto.Sys } fails { gate.proto.wire.Error } {
     match kind {
         .ClientSettings | .ResourcePackResponse | .CookieResponse | .KnownPacks => {},
         _ => return false,

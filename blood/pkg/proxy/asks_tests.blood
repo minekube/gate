@@ -1,0 +1,42 @@
+namespace gate.proxy
+
+priv const ID: gate.proto.wire.Uuid = gate.proto.wire.Uuid { hi: 1, lo: 2 }
+
+/// Answers like a session once somebody asks.
+priv fn play_session(topic: Topic, reply: Reply) needs { Hub, std.tasks.Tasks } {
+    while Hub.collect(0).is_empty() { let _ = try std.tasks.sleep(std.time.millis(1)) }
+    Hub.answer(ID, .Some(topic.clone()), reply)
+}
+
+test "whoever asks waits for the answer" {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, std.tasks.PoolTasks } {
+        let at = Address { worker: 0, slot: 0, turn: 1 }
+        let limit = std.time.seconds(5)
+        assert (try Players.cookie(ID, "a:b", limit)) is .Err(e) && e.why == "the player left"
+        Hub.post(at, Mail.Say { message: gate.proto.text.Text.plain("") })
+        let _ = Hub.collect(0)
+        assert Hub.enter(ID, "A", at) is .None
+        let answers: [(Topic, Reply); 3] = [
+            (.Cookie { key: "a:b" }, Reply { data: b"hi".to_vec() }),
+            (.Move, Reply {}),
+            (.Move, Reply { failed: "no" }),
+        ]
+        for (topic, reply) in answers {
+            let (got, _) = all { try ask(topic, limit), play_session(topic, reply) }
+            match got {
+                .Ok(data) => assert reply.failed == "" && data == reply.data,
+                .Err(e) => assert e.why == reply.failed,
+            }
+        }
+        assert (try Players.move_to(ID, "x", std.time.millis(5))) is .Err(e) && e.why == "there was no answer in time"
+        let (got, _) = all { try Players.move_to(ID, "x", limit), Hub.leave(ID, at) }
+        assert got is .Err(e) && e.why == "the player left"
+    }
+}
+
+priv fn ask(topic: Topic, limit: std.time.Duration) -> Vec<u8> needs { Players } fails { Unanswered } {
+    match topic {
+        .Cookie { key } => Players.cookie(ID, key, limit)?,
+        .Move => { Players.move_to(ID, "x", limit)?; [] },
+    }
+}

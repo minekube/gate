@@ -8,6 +8,7 @@ pub struct Online {
     pub server: str,
     /// Who they are is proven. See `Player.authenticated`.
     pub authenticated: bool = false,
+    pub protocol: i32 = 0,
     pub bedrock: Option<Bedrock> = .None,
     priv at: Address,
 }
@@ -26,6 +27,11 @@ pub shareable service Players {
     /// Shows a player something or asks their client for something. While the player is between two
     /// servers, it waits.
     fn act(id: gate.proto.wire.Uuid, move action: Action)
+    /// Moves the player and waits until they are there. A server or an event that turns them away is
+    /// no failure.
+    fn move_to(id: gate.proto.wire.Uuid, server: str, limit: std.time.Duration) fails { Unanswered }
+    /// Asks the player's client for a cookie and waits for it. Empty when the client has none.
+    fn cookie(id: gate.proto.wire.Uuid, key: str, limit: std.time.Duration) -> Vec<u8> fails { Unanswered }
     /// The connections a Lite proxy passes on right now.
     fn piped() -> u64
     /// The settings in use.
@@ -104,6 +110,8 @@ priv shareable service Hub {
     fn named(name: str) -> Option<Online>
     fn moved(id: gate.proto.wire.Uuid, server: str)
     fn leave(id: gate.proto.wire.Uuid, at: Address)
+    /// Answers those who wait in `Players.move_to` or `Players.cookie`.
+    fn answer(id: gate.proto.wire.Uuid, topic: Option<Topic>, reply: Reply)
     /// Frees a name and id for the session that replaces their holder.
     fn evict(id: gate.proto.wire.Uuid, name: str)
     fn online() -> u64
@@ -125,7 +133,7 @@ priv shareable service Hub {
     fn arrivals() -> Vec<Arrival>
 }
 
-priv struct Shared {
+struct Shared {
     /// One mailbox per loop.
     boxes: Vec<Vec<Letter>> = [],
     /// Holds linear values, so it needs the `_linear` calls.
@@ -133,6 +141,7 @@ priv struct Shared {
     /// Wait for the loop that is woken next, which is another one each time.
     arrivals: Vec<Arrival> = Vec.new_linear<Arrival>(),
     next_loop: u64 = 0,
+    asks: Vec<Ask> = Vec.new_linear<Ask>(),
     online: Vec<Online> = [],
     /// Positions in `online`.
     by_name: Map<str, u64> = Map.new(),
@@ -149,7 +158,7 @@ priv fn Shared.wake_all(s: Shared) {
     for i in 0..s.boxes.len() { if s.wakers[i] is .Some(w) { w.wake() } }
 }
 
-priv fn Shared.post(mut s: Shared, to: Address, move mail: Mail) {
+fn Shared.post(mut s: Shared, to: Address, move mail: Mail) {
     s.grow(to.worker)
     s.boxes[to.worker].push(Letter { to, mail: move mail })
     if s.wakers[to.worker] is .Some(w) { w.wake() }
@@ -179,7 +188,8 @@ priv fn Shared.remove(mut s: Shared, i: u64) {
 priv fn open_shared() -> std.sync.Shared<std.sync.Mutex<Shared>> { std.sync.Shared.new_mutex<Shared>(Shared {}) }
 priv fn close_shared(move s: std.sync.Shared<std.sync.Mutex<Shared>>) needs { std.sys.Net } {
     std.sync.Shared.release_mutex_with<Shared>(move s) { move v =>
-        let Shared { wakers, arrivals, .. } = move v
+        let Shared { wakers, arrivals, asks, .. } = move v
+        Vec.drain_with<Ask>(move asks) { move a => Ask.end(move a, Reply { failed: "the proxy stopped" }) }
         Vec.drain_with<Option<std.sys.Waker>>(move wakers) { move w => drop_waker(move w) }
         Vec.drain_with<Arrival>(move arrivals) { move a => Arrival.close(move a) }
     }
@@ -241,6 +251,18 @@ pub layer gate.proxy.Players.Live: Players, Hub needs { std.sys.Net } {
             }
         }
     }
+    fn move_to(id: gate.proto.wire.Uuid, server: str, limit: std.time.Duration) fails { Unanswered } {
+        let c = std.sync.Channel.new<Reply>(1)
+        shared.with_mutex { mut s => s.ask(id, .Move, Mail.Move { server: server.clone() }, c.sink()) }
+        let _ = await_reply(move c, limit)?
+    }
+    fn cookie(id: gate.proto.wire.Uuid, key: str, limit: std.time.Duration) -> Vec<u8> fails { Unanswered } {
+        let .Some(full) = gate.proto.play.cookie_key(key) else { fail Unanswered { why: "invalid key" } }
+        let c = std.sync.Channel.new<Reply>(1)
+        shared.with_mutex { mut s => s.ask(id, .Cookie { key: full.clone() }, Mail.Act { action: Action.RequestCookie { key: full.clone() } }, c.sink()) }
+        await_reply(move c, limit)?
+    }
+    fn answer(id: gate.proto.wire.Uuid, topic: Option<Topic>, reply: Reply) { shared.with_mutex { mut s => s.answer(id, topic, reply) } }
     fn adopt(move conn: std.os.Fd, move read: Vec<u8>, move origin: Origin) {
         shared.with_mutex { mut s =>
             s.arrivals.push_linear(Arrival { fd: move conn, read: move read, origin: move origin })
@@ -306,6 +328,7 @@ pub layer gate.proxy.Players.Live: Players, Hub needs { std.sys.Net } {
     fn describe(player: Player) {
         shared.with_mutex { mut s => if s.by_id.get_cloned(player.profile.id) is .Some(i) {
             s.online[i].authenticated = player.authenticated
+            s.online[i].protocol = player.protocol
             s.online[i].bedrock = player.bedrock.clone()
         } }
     }
@@ -317,7 +340,10 @@ pub layer gate.proxy.Players.Live: Players, Hub needs { std.sys.Net } {
     }
     fn leave(id: gate.proto.wire.Uuid, at: Address) {
         shared.with_mutex { mut s =>
-            if s.by_id.get_cloned(id) is .Some(i) { if s.online[i].at == at { s.remove(i) } }
+            if s.by_id.get_cloned(id) is .Some(i) { if s.online[i].at == at {
+                s.remove(i)
+                s.answer(id, .None, Reply { failed: "the player left" })
+            } }
         }
     }
     fn evict(id: gate.proto.wire.Uuid, name: str) {

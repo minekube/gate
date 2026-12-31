@@ -1,0 +1,68 @@
+/// Questions about a player that somebody outside waits for, such as an API client.
+namespace gate.proxy
+
+@derive(Eq, Show)
+enum Topic { Cookie { key: str }, Move }
+
+/// Why there is no answer.
+pub struct Unanswered { pub why: str }
+
+/// What the session found out: a cookie, nothing, or why it failed.
+struct Reply { data: Vec<u8> = [], failed: str = "" }
+
+/// Somebody waits for the answer to `topic`.
+linear struct Ask { id: gate.proto.wire.Uuid, topic: Topic, to: std.sync.Sink<Reply> }
+
+fn Ask.end(move a: Ask, reply: Reply) {
+    let Ask { to, .. } = move a
+    let _ = to.try_send(reply.clone())
+    std.sync.Sink.release(move to)
+}
+
+/// Sends `mail` to a player and keeps `to` until their session answers.
+fn Shared.ask(mut s: Shared, id: gate.proto.wire.Uuid, topic: Topic, move mail: Mail, move to: std.sync.Sink<Reply>) {
+    let a = Ask { id, topic: topic.clone(), to: move to }
+    if s.by_id.get_cloned(id) is .Some(i) {
+        s.asks.push_linear(move a)
+        let at = s.online[i].at
+        s.post(at, move mail)
+    } else {
+        Ask.end(move a, Reply { failed: "the player left" })
+    }
+}
+
+/// Answers everyone who asked this about the player, or anything if there is no `topic`.
+fn Shared.answer(mut s: Shared, id: gate.proto.wire.Uuid, topic: Option<Topic>, reply: Reply) {
+    let i = 0u64
+    while i < s.asks.len() {
+        if s.asks[i].id == id && (topic is .None || topic is .Some(t) && t == s.asks[i].topic) {
+            Ask.end(s.asks.swap_remove(i) catch { _ => return }, reply)
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// Waits for the session's answer.
+fn await_reply(move c: std.sync.Channel<Reply>, limit: std.time.Duration) -> Vec<u8> fails { Unanswered } {
+    let got = c.recv_timeout(limit.ns.to_u64())
+    std.sync.Channel.release(move c)
+    match move got {
+        .Ok(reply) => {
+            if !reply.failed.is_empty() { fail Unanswered { why: reply.failed.clone() } }
+            reply.data.clone()
+        },
+        .Err(_) => fail Unanswered { why: "there was no answer in time" },
+    }
+}
+
+/// Tells whoever waits for this player to be moved how it went.
+fn Session.moved(s: Session, failed: str) needs { Hub } {
+    Hub.answer(s.player.profile.id, .Some(Topic.Move), Reply { failed: failed.clone() })
+}
+
+/// Whether the player is on the way to another server.
+fn Session.moving(s: Session) -> bool {
+    for i in 0..s.links.len() { if s.links[i].stage != .Idle && !(s.current is .Some(c) && c == i) { return true } }
+    false
+}

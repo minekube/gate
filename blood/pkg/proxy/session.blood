@@ -688,6 +688,7 @@ fn Session.link_lost(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.te
     s.drop_link(i)
     if s.client.closing { return }
     std.Log.info("${s.player.profile.name} lost $name: ${reason.json}")
+    s.moved("could not connect to $name")
     if stuck {
         s.client.disconnect(reason)
         return
@@ -1012,6 +1013,7 @@ priv fn Session.arrived(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hu
     let previous = std.mem.replace<str>(mut s.player.server, s.links[i].server.clone())
     s.freshen(false, previous.is_empty())
     Hub.moved(s.player.profile.id, s.player.server)
+    s.moved("")
     std.Log.info("${s.player.profile.name} is now on ${s.player.server}")
     Events.connected(s.player, previous)
     let _ = fixed
@@ -1056,7 +1058,7 @@ fn Session.target(s: Session) -> Option<u64> {
     .None
 }
 
-priv fn Session.client_config(mut s: Session, fixed: Fixed, kind: Option<gate.proto.ids.Kind>, packet: [u8], body: [u8]) needs { Events, gate.crypto.Sys, std.sys.Clock, std.Log } fails { gate.proto.wire.Error } {
+priv fn Session.client_config(mut s: Session, fixed: Fixed, kind: Option<gate.proto.ids.Kind>, packet: [u8], body: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.Log } fails { gate.proto.wire.Error } {
     let to = s.target()
     if kind is .Some(k) {
         if s.from_client(k, body)? { return }
@@ -1268,7 +1270,10 @@ fn Session.receive(mut s: Session, fixed: Fixed, move mail: Mail) needs { Events
         },
         .Resolved { link, attempt, addresses } => s.resolved(fixed, link, attempt, addresses),
         .Say(message) => s.act(.Message { text: move message }),
-        .Move(server) => if s.stage == .Online { s.move_to(fixed, server) },
+        .Move(server) => if s.stage == .Online {
+            s.move_to(fixed, server)
+            if !s.moving() { s.moved("") }
+        },
         .Kick(reason) => s.client.disconnect(reason),
         .Act(action) => s.act(move action),
         .ToPlugins { server, data } => s.to_plugins(server, data.view_of()),
