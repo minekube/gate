@@ -33,3 +33,32 @@ test "bad ciphertext and bad secrets are refused" {
         assert (try Cfb8.new([1u8, 2], [1u8, 2], true)).is_err()
     }
 }
+
+// Made with OpenSSL for this test only: a throwaway key, "hello" encrypted to it, and "hello" signed by it.
+priv const TEST_KEY: str = "3082025c02010002818100d8895a39cffe15928cd1e51bb6dda2fcbad2eb42779a788af1d77de4a0d197f3605b173fbb3c3f0d12e00d8efaea8d9738741b5ea4c82742ec582d5ea5660e2c82fac42e763f3f7bb96c615e2fcfb1a15e15956dc3d2ccb98c2a8378f74f78e13f6d70db10d734176ec40d8df8ed8ac5d4388bbf81ec775446afa5c0010639290203010001028180389d58e0cab7e50e07118df47c1060dff13cda53eb8f90bacb568b4cee9b3e3e5cd014390e8c46f3f51e6d8d179fa1db8ae01893db4395b852b10f53b2ad074132e9d688ad225f1ca7788e0e53d9a40dc49d4ff518993b75c4a2ad431d808e81fde3053d295a64cf12776fbc735c128bd92db8e6999ab602731d76b040d4d001024100f164bee570e9049db50f15363f0bb6ddb42765ce872c3a51298d6b58d4860a7f7e0bb3c92a443e63714edec182eeeb63ca9dc4f03aea3675e689d7c7ee8dee01024100e5a390909aad9c8411860be296ee42fe7556fb9bf117e09acabd74c9a2c11fd1750d5e95e369d3b8df13a678a150365acbaf1814569a095566f25e5346311b29024100a95090d53e2d331fab2fb921237783fc5db084a82807cd9fc0158185fd0b47b1c5275023799204709bb9466555015ff9ced47a9e45b4a21e70659f048d3ee0010240124c342ab1887fde2e1f463729db964efc3e9011dee60e29875a0d423bcbb3a356f657c10dbbd2f8fa1d70b84ff23a4285d44fd0df0dab0cb9053aeadbbef1f102406d21a2092c8b3eec3a57b35b013e809bac608b97a643c250abcfb38606a4641d338ad277e03c81a63342a01c1d1bf0954c6b00e20e1ad6f2d5cc2e30c6a25f8b"
+priv const TEST_PUBLIC: str = "30819f300d06092a864886f70d010101050003818d0030818902818100d8895a39cffe15928cd1e51bb6dda2fcbad2eb42779a788af1d77de4a0d197f3605b173fbb3c3f0d12e00d8efaea8d9738741b5ea4c82742ec582d5ea5660e2c82fac42e763f3f7bb96c615e2fcfb1a15e15956dc3d2ccb98c2a8378f74f78e13f6d70db10d734176ec40d8df8ed8ac5d4388bbf81ec775446afa5c0010639290203010001"
+priv const TEST_CIPHERTEXT: str = "c0ebb59ca69cd37aae4880bf78e398db9651180d835140fb78f85e1cb5ea09a8cce66fd5f3d4440e6d715d17914369bb09635d2a2ff2dd73fb00f4057ead4e3f07f1b8cc3239444c7d7f5653a2cc606c39e51dedf26b1e69fca24032acbed02fffa2f711a1ef00d66a5d330fe16cebd7b1ee35c4c2eaeafb56c7b295cde73db6"
+priv const TEST_SHA256: str = "8653a45e3c28fad46cd8ead9f513b57e952757846d1b68ba7aa8d2fd3d6cf9ba919dd31518b35cbb40a2ffaf04ef50d3366c6981baf8cca6828d454b0a6c10dc4f4920e3b235fa224fe6e763b3d92f0ad8166cdf0420e2b42a43bbacfe01172b237770e72fe0c4ddbbc5046c2f65fd179249d796d7092c2cee28d855545575cd"
+priv const TEST_SHA1: str = "9225095a005026157808774d1b702d790b2308aa6cd551f1fbcf9fc1ed237fe516215a74abdc9eab7818cf887bad15fe838f1014ae3c6b6b45832b55cba9d972cfe2c59bf44768356c23f9bc15535998f4c3e678fbc201861d1e932edabed9d291fe436d12aee0be19496b6a56d1c2d87f540de492eb95b36377e54237cf7169"
+
+test "RSA decrypts and verifies what OpenSSL made" {
+    provide { Sys } {
+        let public: Vec<u8> = std.enc.hex_decode_vec(TEST_PUBLIC)?
+        let k = KeyPair { private_der: std.enc.hex_decode_vec(TEST_KEY)?, public_der: public.clone() }
+        let ct: Vec<u8> = std.enc.hex_decode_vec(TEST_CIPHERTEXT)?
+        assert k.decrypt(ct.view_of())? == std.bytes.of_str("hello")
+        let hello: Vec<u8> = std.bytes.of_str("hello")
+        let s256: Vec<u8> = std.enc.hex_decode_vec(TEST_SHA256)?
+        let s1: Vec<u8> = std.enc.hex_decode_vec(TEST_SHA1)?
+        assert verify_rsa(public.view_of(), hello.view_of(), s256.view_of(), Digest.Sha256)
+        assert verify_rsa(public.view_of(), hello.view_of(), s1.view_of(), Digest.Sha1)
+        assert !verify_rsa(public.view_of(), hello.view_of(), s1.view_of(), Digest.Sha256)
+        assert !verify_rsa(public.view_of(), ct.view_of(), s256.view_of(), Digest.Sha256)
+        assert !verify_rsa([1u8, 2], hello.view_of(), s256.view_of(), Digest.Sha256)
+    }
+}
+
+test "Mojang's key is a usable RSA key" {
+    let key: Vec<u8> = std.enc.hex_decode_vec(MOJANG_KEY)?
+    assert key.len() == 550
+}

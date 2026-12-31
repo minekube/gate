@@ -49,6 +49,19 @@ int32_t gate_rsa_decrypt(const uint8_t *key, size_t key_len, const uint8_t *in, 
     return r;
 }
 
+/* PKCS#1 v1.5 signature over SHA-1 or SHA-256, checked with an X.509 public key. 1 when valid. */
+int32_t gate_rsa_verify(const uint8_t *key, size_t key_len, const uint8_t *msg, size_t msg_len,
+                        const uint8_t *sig, size_t sig_len, uint32_t sha256) {
+    const uint8_t *p = key; int32_t ok = 0;
+    EVP_PKEY *pk = d2i_PUBKEY(NULL, &p, (long)key_len);
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    if (pk && ctx && EVP_PKEY_id(pk) == EVP_PKEY_RSA
+        && EVP_DigestVerifyInit(ctx, NULL, sha256 ? EVP_sha256() : EVP_sha1(), NULL, pk) == 1)
+        ok = EVP_DigestVerify(ctx, sig, sig_len, msg, msg_len) == 1;
+    EVP_MD_CTX_free(ctx); EVP_PKEY_free(pk); ERR_clear_error();
+    return ok;
+}
+
 /* In-place CFB8 with a 16-byte key; iv is updated so calls chain. */
 int32_t gate_cfb8(const uint8_t *key, size_t key_len, uint8_t *iv, size_t iv_len,
                   uint8_t *data, size_t len, uint32_t encrypt) {

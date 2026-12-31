@@ -11,6 +11,7 @@ pub shareable extern service Sys {
     priv fn rsa_generate(bits: u32, mut out: [u8]) -> i32 = "gate_rsa_generate"
     priv fn rsa_public(key: [u8], mut out: [u8]) -> i32 = "gate_rsa_public"
     priv fn rsa_decrypt(key: [u8], input: [u8], mut out: [u8]) -> i32 = "gate_rsa_decrypt"
+    priv fn rsa_verify(key: [u8], message: [u8], signature: [u8], sha256: u32) -> i32 = "gate_rsa_verify"
     priv fn cfb8(key: [u8], mut iv: [u8], mut data: [u8], encrypt: u32) -> i32 = "gate_cfb8"
 }
 
@@ -39,6 +40,17 @@ pub fn KeyPair.decrypt(k: KeyPair, input: [u8]) -> Vec<u8> needs { Sys } fails {
     out.truncate(n.to_u64())
     out
 }
+
+@derive(Copy, Eq)
+pub enum Digest { Sha1, Sha256 }
+
+/// Whether `signature` over `message` was made by the owner of `public_der`.
+pub fn verify_rsa(public_der: [u8], message: [u8], signature: [u8], digest: Digest) -> bool needs { Sys } {
+    Sys.rsa_verify(public_der, message, signature, if digest == .Sha256 { 1 } else { 0 }) == 1
+}
+
+/// Mojang's public key in hex, which signs the chat keys of 1.19 to 1.19.2 clients.
+pub const MOJANG_KEY: str = "30820222300d06092a864886f70d01010105000382020f003082020a0282020100ca507807a9b9973ee3c2b705cfa15dfdf9df52172f971b134a7e6420aff66861b50b790ccb856387097117a0455129dfc6136cc0f8e1dd98ad901c44005636e6ece42454701f0540f667708dab215c82ed47a3aa74b5d7155c943c85112ce496a86341b5bd3c10de5f3271bc8852e0109201331b3d06f177b37fc586e1f23ca8954d9997634598e19c98aafa0a47e5e369344f3ef06c0dae16236bb5cf15cc787968753de59c2cd5bf239804b5cbe82260072b8ec5c709f219d77c5f7263817469e2f4f34273ff7f8404d1bc44ee01ca1b417f8372f0d43ab2d5ac8df79422f1fb6d4ff8cc261c60eab85ab2275c7a92f2aaee0e6225ecfe575c671a6eecd0b2d3dffe1d824405293ff3e51d770c96f7b08e6194e8c7c32be9627d270d6308cfc51a389ca4c61597ffd1aa870a1fc402c4322caace218444d250c6ddbcc187ca2020c2c0ba0b007c16fa3379aa0aa29a4cc01ffd50238791452678d2fbb6c4f9b644574ab06b1d421283cf24bd5f2108ce4bcce3d3cea08e91910ad4b2f7e6d33d37d347f489f95501e46d8878222d90d1e9257db28288c567d9f91678fb47d66738cf8bf27c888cfbb769e3efb5cad79722e11ff86f39f20e8cfc4e96a5be3b94304853f83847322c05200dd520c96dfa679981dbce6e296fe2821cd9b0e4debd5506d90c0322d39b215ea2f110b115b376a031f23da3b98f5b5368137256df0203010001"
 
 /// One direction of an encrypted connection. Calls chain: the shift register carries over.
 pub struct Cfb8 {
