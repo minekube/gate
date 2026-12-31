@@ -1,0 +1,202 @@
+/// Bedrock players: whom the network says they are, signed by it. It has two formats. The first is a
+/// property of the profile, signed with keys that the network publishes. The second is a principal
+/// of its own, checked with the keys in `Trust`.
+namespace gate.connect
+
+const IDENTITY: str = "bedrock-identity-v1"
+const PRINCIPAL: str = "bedrock-verified-principal-v2"
+priv const KEYS_URL: str = "https://watch-connect.minekube.net/.well-known/minekube-connect/bedrock-identity-keys.json"
+const ENVELOPE: str = "minekube:bedrock_identity"
+const SCOPE: str = "minekube:bedrock_identity_scope"
+const MAX_ENVELOPE: u64 = 16384
+priv const MAX_KEYS: u64 = 65536
+/// Go's text for everything that is wrong with the first format.
+const UNPROVEN: Refusal = Refusal { code: "Unauthenticated", why: "invalid signed bedrock identity" }
+
+/// Something in a signed text is missing or wrong.
+struct Flaw {}
+
+/// Remembers what was used until it is no longer valid.
+struct Seen { used: Map<str, i64> = Map.new() }
+
+enum Use { First, Again, Full }
+
+fn Seen.use(mut s: Seen, key: str, now: i64, until: i64, max: u64) -> Use {
+    s.used.retain { _, end => end > now }
+    if s.used.contains(key) { return .Again }
+    if s.used.len() >= max { return .Full }
+    s.used.insert(key.clone(), until)
+    .First
+}
+
+/// Reads JSON in which every object has all of its members and no member twice.
+fn strict(text: [u8]) -> std.json.Value fails { Flaw } {
+    let _ = std.json.Doc.parse_bytes_with(text, std.json.ParseOptions { max_depth: 4, surrogates: .Reject }) catch { _ => fail Flaw {} }
+    std.json.Value.parse_bytes(text) catch { _ => fail Flaw {} }
+}
+
+/// The object `v` has the members `needed`, perhaps some of `more`, and no others.
+fn members(v: std.json.Value, needed: [str], more: [str]) fails { Flaw } {
+    let left: Vec<str> = needed.to_vec()
+    for name in more { left.push(name.clone()) }
+    if v is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let before = left.len()
+            left.retain { name => name != keys[i] }
+            if left.len() == before { fail Flaw {} }
+        }
+    } else { fail Flaw {} }
+    for name in needed { if left.contains(name) { fail Flaw {} } }
+}
+
+fn part(v: std.json.Value, key: str) -> std.json.Value fails { Flaw } { (v.get_view(key) ?? fail Flaw {}).to_owned() }
+
+fn text(v: std.json.Value, key: str) -> str fails { Flaw } {
+    let s = part(v, key)?.as_str() ?? fail Flaw {}
+    if s.contains("\0") { fail Flaw {} }
+    s
+}
+
+fn number(v: std.json.Value, key: str) -> i64 fails { Flaw } { part(v, key)?.as_i64() ?? fail Flaw {} }
+
+/// The text under `key`, or an empty one.
+priv fn maybe(v: std.json.Value, key: str) -> str fails { Flaw } { if v.get_view(key).is_some() { text(v, key)? } else { "" } }
+
+fn unbase64(s: str) -> Vec<u8> fails { Flaw } { std.enc.base64_decode_vec(s, .UrlNoPad) catch { _ => fail Flaw {} } }
+
+fn signed_by(key: [u8; 32], data: [u8], signature: [u8]) -> bool { std.crypto.ed25519_verify_bytes(key, data, signature) == .Valid }
+
+/// The number in `s`, when it is written the one way an XUID is.
+fn xuid(s: str) -> i64 fails { Flaw } {
+    let n = std.num.parse_i64(s) catch { _ => fail Flaw {} }
+    if n <= 0 || "$n" != s { fail Flaw {} }
+    n
+}
+
+/// What the profile of a Bedrock player carries in the first format, or `.None` for a Java player.
+fn signed_identity(s: Session) -> Option<(str, str)> fails { Refusal } {
+    let envelopes: Vec<str> = []
+    let scopes: Vec<str> = []
+    if s.profile is .Some(p) {
+        for x in p.properties {
+            if x.name == ENVELOPE { envelopes.push(x.value.clone()) }
+            if x.name == SCOPE { scopes.push(x.value.clone()) }
+        }
+    }
+    if envelopes.is_empty() && scopes.is_empty() && !s.bedrock { return .None }
+    if envelopes.len() != 1 || scopes.len() != 1 || !s.bedrock || !s.principal.is_empty() || s.passthrough { fail UNPROVEN }
+    .Some((envelopes[0].clone(), scopes[0].clone()))
+}
+
+/// Checks the first format for the player of `s`, who joins `endpoint`, at `now` in milliseconds.
+fn identify(s: Session, envelope: str, scope: str, endpoint: str, keys: Vec<[u8; 32]>, mut seen: Seen, now: i64) -> gate.proxy.Profile fails { Flaw } {
+    if envelope.len() > MAX_ENVELOPE || scope.len() > 4096 { fail Flaw {} }
+    let bound = strict(scope)?
+    members(bound, ["endpoint_id", "endpoint_org_id"], [])?
+    let e = strict(envelope)?
+    members(e, ["version", "issuer", "endpoint", "session", "policy", "principal", "signature"], [])?
+    let at = part(e, "endpoint")?
+    members(at, ["id", "name", "org_id"], [])?
+    let session = part(e, "session")?
+    members(session, ["id", "protocol", "issued_at_unix_ms", "expires_at_unix_ms", "nonce"], [])?
+    let policy = part(e, "policy")?
+    members(policy, ["bedrock_auth_mode"], [])?
+    let who = part(e, "principal")?
+    members(who, ["type"], ["bedrock_xuid", "bedrock_username", "bedrock_derived_uuid", "linked_java_uuid", "linked_java_name"])?
+
+    // What is signed is the same text without the signature, which comes last.
+    let signature = text(e, "signature")?
+    let tail = ",\"signature\":\"$signature\"}"
+    if !envelope.ends_with(tail) { fail Flaw {} }
+    let signed = "${envelope[0..envelope.len() - tail.len()]}}"
+    let proof = unbase64(signature)?
+    if !keys.any({ k => signed_by(k, signed, proof) }) { fail Flaw {} }
+
+    let id = text(at, "id")?
+    let nonce = text(session, "nonce")?
+    if number(e, "version")? != 1 || text(e, "issuer")? != "minekube-connect" { fail Flaw {} }
+    if id.is_empty() || id != text(bound, "endpoint_id")? || text(at, "org_id")? != text(bound, "endpoint_org_id")? { fail Flaw {} }
+    if endpoint.is_empty() || text(at, "name")? != endpoint { fail Flaw {} }
+    if text(session, "id")? != s.id || text(session, "protocol")? != "bedrock" || unbase64(nonce)?.len() != 16 { fail Flaw {} }
+    let issued = number(session, "issued_at_unix_ms")?
+    let expires = number(session, "expires_at_unix_ms")?
+    if issued <= 0 || expires <= issued || expires - issued > 300_000 || issued > now + 60_000 || now >= expires { fail Flaw {} }
+
+    let trusted = text(policy, "bedrock_auth_mode")? == "trusted_bedrock_xuid"
+    if !trusted && text(policy, "bedrock_auth_mode")? != "linked_java_only" { fail Flaw {} }
+    let derived = gate.proxy.Bedrock { xuid: xuid(maybe(who, "bedrock_xuid")?)?, name: "" }.gate_id()
+    if maybe(who, "bedrock_username")?.trim().is_empty() || maybe(who, "bedrock_derived_uuid")? != derived.dashed() { fail Flaw {} }
+
+    // The profile next to it has to say the same.
+    let p = s.profile ?? fail Flaw {}
+    let out = gate.proxy.Profile { id: gate.proto.wire.Uuid.parse(p.id) catch { _ => fail Flaw {} }, name: p.name.clone() }
+    let java_id = maybe(who, "linked_java_uuid")?
+    let java_name = maybe(who, "linked_java_name")?
+    let proven = derived
+    match text(who, "type")? {
+        "bedrock_xuid" => if !trusted || !java_id.is_empty() || !java_name.is_empty() { fail Flaw {} },
+        "bedrock_linked_java" => {
+            if java_name.trim().is_empty() || !out.name.eq_ignore_ascii_case(java_name) { fail Flaw {} }
+            proven = gate.proto.wire.Uuid.parse(java_id) catch { _ => fail Flaw {} }
+            out.name = java_name.clone()
+        },
+        _ => fail Flaw {},
+    }
+    if out.name.is_empty() || proven.is_nil() || out.id != proven { fail Flaw {} }
+    if !(seen.use("$id\0${s.id}\0$nonce", now, expires, 4096) is .First) { fail Flaw {} }
+    // The envelope is for the proxy only. Servers do not get it.
+    for x in p.properties { if x.name != ENVELOPE && x.name != SCOPE { out.properties.push(x.clone()) } }
+    out
+}
+
+/// The keys the network publishes. All times are in nanoseconds.
+struct Published { keys: Vec<[u8; 32]> = [], fresh_until: u64 = 0, usable_until: u64 = 0, next_try: u64 = 0 }
+
+/// The keys, or none when they cannot be had. `anew` asks for them even when they are fresh.
+fn Published.get(mut p: Published, anew: bool) -> Vec<[u8; 32]> needs { http.Client, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if (anew || now >= p.fresh_until) && now >= p.next_try {
+        let r = http.ClientRequest.get(KEYS_URL).with_timeout(http.ClientTimeout { total_ms: 5000 }).with_max_response_bytes(MAX_KEYS)
+        let got: Option<(Vec<[u8; 32]>, u64)> = try {
+            let answer = http.Client.execute(r) catch { _ => fail Flaw {} }
+            if answer.status != 200 { fail Flaw {} }
+            read_keys(answer.body.view_of())?
+        }
+        now = std.sys.Clock.now()
+        p.next_try = now + 5 * SECOND
+        if got is .Some((keys, seconds)) {
+            p.keys = keys.clone()
+            p.fresh_until = now + seconds * SECOND
+            p.usable_until = p.fresh_until + 600 * SECOND
+        }
+    }
+    if now < p.usable_until { p.keys.clone() } else { [] }
+}
+
+/// The published keys and for how many seconds they are fresh.
+fn read_keys(body: [u8]) -> (Vec<[u8; 32]>, u64) fails { Flaw } {
+    let v = std.json.Value.parse_bytes(body) catch { _ => fail Flaw {} }
+    if text(v, "issuer")? != "minekube-connect" || text(v, "algorithm")? != "Ed25519" { fail Flaw {} }
+    let texts: Vec<str> = [text(v, "current_public_key")?]
+    if v.get_view("previous_public_keys") is .Some(old) {
+        if old.len() > 16 { fail Flaw {} }
+        for i in 0..old.len() { if old.at_view(i) is .Some(k) { texts.push(k.as_str() ?? fail Flaw {}) } }
+    }
+    let keys: Vec<[u8; 32]> = []
+    for t in texts { keys.push(raw_key(std.enc.base64_decode_vec(t, .Standard) catch { _ => fail Flaw {} })?) }
+    let age: i64 = if v.get_view("cache_max_age_seconds") is .Some(n) { n.as_i64() ?? fail Flaw {} } else { 0 }
+    (keys, if age > 0 && age < 300 { age.to_u64() } else { 300 })
+}
+
+priv fn raw_key(data: Vec<u8>) -> [u8; 32] fails { Flaw } {
+    if data.len() != 32 { fail Flaw {} }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32u64 { out[i] = data[i] }
+    out
+}
+
+/// Reads a key as `Trust` wants it, from base64 for URLs without padding. `.None` when it is none or has no id.
+pub fn Key.parse(id: str, encoded: str) -> Option<Key> {
+    let raw: Option<[u8; 32]> = try { raw_key(unbase64(encoded)?)? }
+    if id.is_empty() { .None } else { .Some(Key { id: id.clone(), key: raw? }) }
+}

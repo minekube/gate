@@ -1,0 +1,109 @@
+/// The second format: a signed principal, bound to one session of one endpoint.
+namespace gate.connect
+
+priv const MAX_TIME: i64 = 253402300799
+
+/// Go's names for what can be wrong are all that the network and the log get to know.
+priv fn no(category: str) -> Refusal { Refusal { code: "Unauthenticated", why: category.clone() } }
+
+/// Checks the principal of `s` at `now` in seconds and answers the player's profile.
+fn verify_principal(t: Trust, s: Session, mut seen: Seen, now: i64) -> gate.proxy.Profile fails { Refusal } {
+    let jws = std.text.from_utf8(s.principal) catch { _ => fail no("MALFORMED") }
+    let parts: Vec<str> = [p.clone() for p in jws.split(".")]
+    if parts.len() != 3 { fail no("MALFORMED") }
+    let (key_id, c, signature) = open_jws(parts) catch { _ => fail no("MALFORMED") }
+    let e = Claims.read(c) catch { _ => fail no("MALFORMED") }
+
+    if e.issuer != t.issuer || e.domain != t.domain || e.audience != t.audience { fail no("TRUST") }
+    let key: Option<[u8; 32]> = .None
+    for k in t.keys { if k.id == key_id { key = .Some(k.key) } }
+    let .Some(k) = key else { fail no("TRUST") }
+    if !signed_by(k, "${parts[0]}.${parts[1]}", signature) { fail no("SIGNATURE") }
+
+    let nonce = sixteen(e.nonce) catch { _ => fail no("MALFORMED") }
+    if (try sixteen(e.jti)).is_err() { fail no("MALFORMED") }
+    let named = [e.endpoint.len(), e.organization.len(), e.session.len()].all { n => n >= 1 && n <= 128 }
+    if !named || nonce != s.nonce || e.endpoint != s.endpoint || e.organization != s.organization || e.session != s.id { fail no("BINDING_MISMATCH") }
+    if e.protocol != "bedrock" || e.protocol_version < 1 || e.protocol_version != s.source_protocol { fail no("BINDING_MISMATCH") }
+    if e.policy <= 0 || e.policy != s.policy { fail no("BINDING_MISMATCH") }
+
+    for at in [e.iat, e.nbf, e.exp] { if at < 0 || at > MAX_TIME { fail no("TIME") } }
+    if e.nbf > e.iat || e.iat > e.exp || e.exp - e.iat > 30 || e.nbf > now + 5 || e.iat > now + 5 || e.exp < now - 5 { fail no("TIME") }
+
+    let xuid = xuid(e.xuid) catch { _ => fail no("IDENTITY") }
+    let out = gate.proxy.Profile { id: gate.proto.wire.Uuid { hi: 0, lo: xuid.to_u64() }, name: e.name.clone() }
+    if e.version != 2 || e.unlinked != out.id.dashed() || e.name.is_empty() || e.name.len() > 64 { fail no("IDENTITY") }
+    if e.method != "minecraft_legacy_chain+client_jwt+ecdh_v1" && e.method != "minecraft_full_jwks+client_jwt+ecdh_v1" { fail no("IDENTITY") }
+    match e.kind {
+        "bedrock_xuid" => if e.linked.is_some() { fail no("LINK") },
+        "bedrock_linked_java" => {
+            let .Some(l) = e.linked else { fail no("LINK") }
+            out.id = gate.proto.wire.Uuid.parse(l.id) catch { _ => fail no("LINK") }
+            out.name = l.name.clone()
+            if out.id.dashed() != l.id || !java_name(l.name) || l.provider != "moxy_account_link_v1" { fail no("LINK") }
+            if l.record.is_empty() || l.record.len() > 128 || l.revision <= 0 || l.at < 0 || l.at > MAX_TIME { fail no("LINK") }
+            if l.at < e.iat - 5 || l.at > e.iat + 5 { fail no("LINK") }
+        },
+        _ => fail no("IDENTITY"),
+    }
+    match seen.use(e.jti, now, e.exp + 6, 65536) {
+        .First => out,
+        .Again => fail no("REPLAY"),
+        .Full => fail no("CAPACITY"),
+    }
+}
+
+/// The key id, claims and signature of a compact JWS.
+priv fn open_jws(parts: Vec<str>) -> (str, std.json.Value, Vec<u8>) fails { Flaw } {
+    let raw = unbase64(parts[0])?
+    let body = unbase64(parts[1])?
+    let signature = unbase64(parts[2])?
+    if raw.len() > 2048 || body.len() > 12288 || signature.len() != 64 { fail Flaw {} }
+    let head = strict(raw)?
+    members(head, ["alg", "typ", "kid"], [])?
+    let key_id = text(head, "kid")?
+    if text(head, "alg")? != "EdDSA" || text(head, "typ")? != "connect-bedrock-principal+jws;v=2" || key_id.is_empty() || key_id.len() > 128 { fail Flaw {} }
+    (key_id, strict(body)?, signature)
+}
+
+priv fn sixteen(s: str) -> Vec<u8> fails { Flaw } {
+    let out = unbase64(s)?
+    if out.len() != 16 { fail Flaw {} }
+    out
+}
+
+priv fn java_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 16 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return false }
+    }
+    true
+}
+
+priv struct Linked { id: str, name: str, provider: str, record: str, revision: i64, at: i64 }
+
+priv struct Claims {
+    version: i64, issuer: str, domain: str, audience: str,
+    kind: str, xuid: str, unlinked: str, name: str, linked: Option<Linked>,
+    endpoint: str, organization: str, session: str, nonce: str, policy: i64, protocol: str, protocol_version: i64,
+    iat: i64, nbf: i64, exp: i64, jti: str, method: str,
+}
+
+priv fn Claims.read(v: std.json.Value) -> Claims fails { Flaw } {
+    members(v, ["version", "issuer", "trust_domain", "audience", "subject_kind", "canonical_xuid", "canonical_unlinked_uuid", "bedrock_display_name", "endpoint_id", "organization_id", "connect_session_id", "connect_session_nonce", "policy_revision", "source_protocol", "source_protocol_version", "iat", "nbf", "exp", "jti", "verification_method"], ["linked_java"])?
+    let linked: Option<Linked> = .None
+    if v.get_view("linked_java") is .Some(l) {
+        members(l, ["uuid", "name", "provenance"], [])?
+        let p = part(l, "provenance")?
+        members(p, ["provider", "record_id", "revision", "verified_at"], [])?
+        linked = .Some(Linked { id: text(l, "uuid")?, name: text(l, "name")?, provider: text(p, "provider")?, record: text(p, "record_id")?, revision: number(p, "revision")?, at: number(p, "verified_at")? })
+    }
+    Claims {
+        version: number(v, "version")?, issuer: text(v, "issuer")?, domain: text(v, "trust_domain")?, audience: text(v, "audience")?,
+        kind: text(v, "subject_kind")?, xuid: text(v, "canonical_xuid")?, unlinked: text(v, "canonical_unlinked_uuid")?, name: text(v, "bedrock_display_name")?, linked,
+        endpoint: text(v, "endpoint_id")?, organization: text(v, "organization_id")?, session: text(v, "connect_session_id")?, nonce: text(v, "connect_session_nonce")?,
+        policy: number(v, "policy_revision")?, protocol: text(v, "source_protocol")?, protocol_version: number(v, "source_protocol_version")?,
+        iat: number(v, "iat")?, nbf: number(v, "nbf")?, exp: number(v, "exp")?, jti: text(v, "jti")?, method: text(v, "verification_method")?,
+    }
+}
