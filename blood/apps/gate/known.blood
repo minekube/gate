@@ -2,8 +2,8 @@
 /// a typo rather than drop what was meant.
 namespace gate.config
 
-/// The keys of each section. What `via`, `bedrock` and `connect` hold is not looked at.
-priv const KNOWN: [(str, str); 21] = [
+/// The keys of each section. What `bedrock` and `connect` hold is not looked at.
+priv const KNOWN: [(str, str); 22] = [
     ("", "config healthService noAutoReload connect api"),
     ("healthService", "enabled bind"),
     ("api", "enabled bind"),
@@ -18,6 +18,7 @@ priv const KNOWN: [(str, str); 21] = [
     ("config packetLimiter", "interval packetsPerSecond bytesPerSecond"),
     ("config compression", "threshold level"),
     ("config permissions", "default players deny"),
+    ("config via", "enabled mode bind libraryPath binaryPath version mirror offline maxDynamicBackends dynamicBackendMemoryMB"),
     ("config lite", "enabled routes noRouteMessage noBackendMessage"),
     ("config lite routes", "host backend cachePingTTL fallback noBackendMessage proxyProtocol realIP tcpShieldRealIP modifyVirtualHost strategy"),
     ("config lite routes fallback", "motd version players favicon modInfo"),

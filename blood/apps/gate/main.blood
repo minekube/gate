@@ -28,7 +28,7 @@ pub fn main() -> u8 {
 }
 
 /// Reads the config and runs the proxy. Returns the exit code.
-priv fn start(options: gate.cli.Options, signals: Option<std.sys.SignalWatcher>) -> u8 needs { gate.cli.Templates, gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+priv fn start(options: gate.cli.Options, signals: Option<std.sys.SignalWatcher>) -> u8 needs { gate.cli.Templates, gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
     let made: gate.cli.Init = if options.init { gate.cli.init_config(options.config) } else { .Nothing }
     let found: Option<str> = if options.config.is_some() { options.config.clone() } else { gate.cli.find_config() }
     let path = found ?? ""
@@ -52,7 +52,7 @@ priv fn start(options: gate.cli.Options, signals: Option<std.sys.SignalWatcher>)
                 else { std.Log.info("using config file", [.Str("config", path)]) }
                 for w in settings.warnings { std.Log.warn("config validation warn", [.Str("warn", w)]) }
                 if options.no_reload || path.is_empty() { settings.reload = false }
-                run(path, text, settings, secrets, signals)
+                run(path, text, settings, secrets, gate.via.Place.look(), signals)
             },
             .Err(e) => {
                 if e.errors.is_empty() {
@@ -85,15 +85,23 @@ priv fn load(path: str, secrets: gate.config.Secrets) -> (str, gate.config.Setti
     (text, settings)
 }
 
-priv fn run(path: str, text: str, settings: gate.config.Settings, secrets: gate.config.Secrets, signals: Option<std.sys.SignalWatcher>) -> u8 needs { gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+priv fn run(path: str, text: str, settings: gate.config.Settings, secrets: gate.config.Secrets, place: gate.via.Place, signals: Option<std.sys.SignalWatcher>) -> u8 needs { gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
     // A session server of your own may well be on this machine and without TLS.
     let own = settings.session_server != gate.mojang.SESSION_SERVER
     let client = http.ClientReactorConfig { allow_http: own, allow_private_ips: own }
     provide { tls.awslc.Live, http.DnsLookup, http.Client.Reactor(client) } {
         provide { gate.proxy.Players.Live, gate.proxy.Events.Default, gate.mojang.Sessions(settings.session_server) } {
+            let via: Option<gate.via.Via> = .None
+            if settings.via is .Some(c) {
+                match (try translate(c, place, settings.proxy, signals)) {
+                    .Ok(v) => { if v is .None { return 0 }; via = v },
+                    .Err(e) => { std.Log.error("error starting vialite: ${e.why}"); return 1 },
+                }
+            }
             scope {
                 let extras = fork { serve_extras(path, text, settings, secrets) }
-                let proxy = fork { gate.proxy.run(settings.proxy)? }
+                let translator = fork { if via is .Some(v) { v.run() } }
+                let proxy = fork { gate.proxy.run(if via is .Some(v) { v.proxy.clone() } else { settings.proxy.clone() })? }
                 while !std.tasks.Task.is_finished(proxy) {
                     if asked_to_stop(signals) {
                         std.Log.info("shutting down")
@@ -103,6 +111,7 @@ priv fn run(path: str, text: str, settings: gate.config.Settings, secrets: gate.
                 }
                 let ended = std.tasks.Task.join(move proxy)
                 std.tasks.Task.cancel(extras)
+                std.tasks.Task.cancel(translator)
                 match ended {
                     .Ok(_) => 0,
                     .Err(e) => {
@@ -115,6 +124,24 @@ priv fn run(path: str, text: str, settings: gate.config.Settings, secrets: gate.
                     },
                 }
             }
+        }
+    }
+}
+
+/// Gets the version translation ready, or answers `.None` when a signal ends the proxy before that.
+priv fn translate(c: gate.via.Config, place: gate.via.Place, proxy: gate.proxy.Config, signals: Option<std.sys.SignalWatcher>) -> Option<gate.via.Via> needs { tls.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.TlsRoots, std.Log, std.tasks.Tasks } fails { gate.native.Missing } {
+    // A mirror may well be on this machine and without TLS.
+    let own = !c.mirror.is_empty()
+    provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: own, allow_private_ips: own }) } {
+        scope {
+            let task = fork { gate.via.Via.prepare(c, place, proxy)? }
+            while !std.tasks.Task.is_finished(task) {
+                if asked_to_stop(signals) {
+                    std.tasks.Task.cancel(move task)
+                    return .None
+                }
+            }
+            .Some(std.tasks.Task.join(move task)?)
         }
     }
 }

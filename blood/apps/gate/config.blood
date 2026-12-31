@@ -16,6 +16,8 @@ pub struct Settings {
     /// Watch the file and use what can change while the proxy runs.
     pub reload: bool = true,
     pub query: Option<Query> = .None,
+    /// Translates versions between the proxy and its servers.
+    pub via: Option<gate.via.Config> = .None,
     /// Lets players in through the tunnels of a Connect network.
     pub connect: Option<gate.connect.Config> = .None,
     /// Addresses to listen on, when enabled.
@@ -26,7 +28,7 @@ pub struct Settings {
 }
 
 /// Settings that older configs may have but nothing here reads. They matter only when switched on.
-priv const MISSING: [str; 2] = ["via", "bedrock"]
+priv const MISSING: [str; 1] = ["bedrock"]
 
 /// Turns the text of a config file into settings. Missing keys keep their defaults.
 pub fn parse(text: str) -> Settings fails { BadConfig } {
@@ -123,6 +125,7 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
     check(c, given, mut notes)
     // Routes are what turns Lite on.
     if !given.lite { c.routes = [] }
+    if r.section("via")? is .Some(s) { if s.bool_or("enabled", false)? { out.via = s.via(c, mut notes)? } }
     for key in MISSING { if r.wanted(key) { out.warnings.push("config.$key is not supported yet and has no effect") } }
     out.connect = top.connect(mut notes)?
     out.reload = !top.bool_or("noAutoReload", false)?

@@ -1,0 +1,29 @@
+/// Reads `config.via`.
+namespace gate.config
+
+/// How to translate versions, or `.None` in Lite mode, which translates nothing.
+fn Node.via(n: Node, c: gate.proxy.Config, mut notes: Notes) -> Option<gate.via.Config> fails { BadConfig } {
+    let mode = n.str_or("mode", "")?
+    if mode != "" && mode != "embedded" && mode != "subprocess" { notes.err("Unknown via mode \"$mode\", must be one of embedded,subprocess") }
+    let v = gate.via.Config {
+        bind: n.str_or("bind", "")?,
+        binary: n.str_or("binaryPath", "")?,
+        version: n.str_or("version", "")?,
+        mirror: n.str_or("mirror", "")?,
+        offline: n.bool_or("offline", false)?,
+    }
+    if !v.bind.is_empty() {
+        if bad_address(v.bind) is .Some(why) { notes.err("Invalid via bind \"${v.bind}\": $why") }
+        else if !v.bind.ends_with(":0") && c.servers.len() > 1 { notes.err("Invalid via bind \"${v.bind}\": with more than one server the port must be 0") }
+    }
+    let max = n.int_or("maxDynamicBackends", 0)?
+    if max < 0 { notes.err("Invalid via maxDynamicBackends $max: must be >= 0 (0 = unlimited)") }
+    let mb = n.int_or("dynamicBackendMemoryMB", 0)?
+    if mb < 0 || (mb > 0 && mb < 16) { notes.err("Invalid via dynamicBackendMemoryMB $mb: must be 0 (runtime default) or at least 16") }
+    v.max_dynamic = std.num.max(max, 0).to_u64()
+    v.dynamic_memory_mb = std.num.max(mb, 0).to_u64()
+    if !c.routes.is_empty() { notes.warn("via has no effect in Lite mode"); return .None }
+    if mode == "embedded" { notes.warn("via mode embedded is not available, so vialite runs as a subprocess") }
+    if c.proxy_protocol_backend { notes.warn("servers behind via get no proxyProtocolBackend header") }
+    .Some(v)
+}
