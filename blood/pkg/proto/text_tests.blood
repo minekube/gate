@@ -25,3 +25,13 @@ test "mixed lists and characters outside the BMP" {
     Text { json: "\"😀\"" }.encode(mut e, 765)?
     assert std.enc.hex_str(e.view_of()) == "080006eda0bdedb880"
 }
+
+test "components survive a trip through NBT" {
+    for json in [r#"{"text":"a","bold":true,"extra":[{"text":"😀 é"},{"translate":"x","with":[{"text":"1"}]}]}"#, "\"plain\"", r#"{"score":3,"big":1.5}"#] {
+        let b = std.bytes.Bytes.new()
+        Text { json: json.clone() }.encode(mut b, 774)?
+        let r = gate.proto.wire.Reader.new(b.view_of())
+        assert Text.decode(mut r, 774)?.json == json
+        assert r.left() == 0
+    }
+}
