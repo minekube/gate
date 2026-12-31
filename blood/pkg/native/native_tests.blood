@@ -1,0 +1,62 @@
+namespace gate.native
+
+test "a checksum list with names and paths" {
+    let a = "a".repeat(64)
+    let b = "B".repeat(64)
+    let sums = "$a  via-linux-amd64\nshort  via-linux-arm64\n$b *./dist/lib.so\n"
+    assert checksum(sums, "via-linux-amd64") == .Some(a)
+    assert checksum(sums, "lib.so") == .Some("b".repeat(64))
+    assert checksum(sums, "via-linux-arm64") is .None
+    assert checksum(sums, "linux-amd64") is .None
+}
+
+test "output is cut into lines" {
+    let l = Lines { name: "x" }
+    l.rest.push_str("one\ntwo\nthr")
+    provide { std.Log.Null } { l.log() }
+    assert std.text.from_utf8_lossy(l.rest.view_of()) == "thr"
+}
+
+/// Runs `script` for `ms` and answers what `Program.run` told.
+priv fn told(script: str, ready: bool, ready_ms: u64, ms: i64) -> Vec<State> needs { std.sys.Process, std.sys.Clock, std.Log, std.tasks.Tasks } {
+    let seen = std.sync.Mutex.new<Vec<State>>([])
+    let p = Program { name: "x", path: "/bin/sh", args: ["-c", script.clone()], ready_ms }
+    scope {
+        let t = fork { p.run({ => ready }, { s => seen.with { mut v => v.push(s.clone()) } }) }
+        let _ = try std.tasks.sleep(std.time.millis(ms))
+        std.tasks.Task.cancel(move t)
+    }
+    std.sync.Mutex.into_inner(move seen)
+}
+
+test "a program is ready, runs, and ends with the task" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.Log.Null, std.tasks.PoolTasks } {
+        assert told("sleep 60", true, 1000, 400) == [.Ready]
+    }
+}
+
+test "a program that ends starts again after a pause" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.Log.Null, std.tasks.PoolTasks } {
+        let v = told("sleep 0.2; exit 3", true, 1000, 1600)
+        assert v[0..3] == [State.Ready, State.Down { why: "it ended with code 3" }, State.Ready]
+    }
+}
+
+test "a program that never gets ready is stopped" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.Log.Null, std.tasks.PoolTasks } {
+        assert told("sleep 60", false, 200, 600) == [.Down { why: "not ready after 0 s" }]
+    }
+}
+
+test "a program that cannot be run says so" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.Log.Null, std.tasks.PoolTasks } {
+        let seen = std.sync.Mutex.new<Vec<State>>([])
+        let p = Program { name: "x", path: "/nowhere/x" }
+        scope {
+            let t = fork { p.run({ => false }, { s => seen.with { mut v => v.push(s.clone()) } }) }
+            let _ = try std.tasks.sleep(std.time.millis(400))
+            std.tasks.Task.cancel(move t)
+        }
+        assert std.sync.Mutex.into_inner(move seen) == [.Down { why: "it ended with code 127" }]
+    }
+}

@@ -1,0 +1,129 @@
+/// Keeps a native program running next to the proxy.
+namespace gate.native
+
+pub struct Program {
+    /// Comes first in every line it logs.
+    pub name: str,
+    pub path: str,
+    pub args: Vec<str> = [],
+    /// The folder it runs in. Empty is the proxy's own.
+    pub folder: str = "",
+    /// How long it may take to get ready.
+    pub ready_ms: u64 = 30_000,
+}
+
+/// How a program is doing.
+@derive(Eq, Show)
+pub enum State {
+    Ready,
+    /// It ended or never got ready, and starts again after a pause.
+    Down { why: str },
+}
+
+/// Becomes the program, but leaves a shell behind that ends it once the pipe on its input closes.
+/// The proxy holds the other end, so the program stops with it, even when the proxy is killed. A
+/// line on the pipe says that the program has ended by itself.
+priv const WATCH: str = "exec 3<&0
+( read -r x && exit
+  kill $$$$
+  for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; kill -0 $$$$ || exit; done
+  kill -9 $$$$ ) <&3 3<&- >/dev/null 2>&1 &
+exec \"$$@\" </dev/null 3<&-"
+
+priv const SECOND: u64 = 1_000_000_000
+priv const MIN_PAUSE: u64 = 1
+priv const MAX_PAUSE: u64 = 60
+/// The checks for being ready are this far apart.
+priv const STEP: u64 = 50_000_000
+priv const MAX_LINE: u64 = 8192
+
+/// Runs the program until the task is cancelled, and starts it again whenever it ends. `check` says
+/// whether it is ready and is asked every 50 ms until then. `tell` hears of every change.
+/// Returns once the program has ended, which it gets 10 seconds for.
+pub fn Program.run(p: Program, check: () -> bool, tell: (State) -> ()) needs { std.sys.Process, std.sys.Clock, std.Log, std.tasks.Tasks } {
+    let pause = MIN_PAUSE
+    while !std.tasks.scope_cancelled() {
+        let since = std.sys.Clock.now()
+        let ended: Result<str, std.sys.IoError> = try p.once(check, tell)
+        if std.tasks.scope_cancelled() { return }
+        let why = match ended { .Ok(why) => why, .Err(e) => "cannot start: $e" }
+        // A program that ran for a while starts with short pauses again.
+        if std.sys.Clock.now() - since > MAX_PAUSE * SECOND { pause = MIN_PAUSE }
+        std.Log.error("${p.name}: $why. Next start in $pause s")
+        tell(.Down { why })
+        let _ = try std.tasks.sleep(std.time.millis((pause * 1000).to_i64()))
+        pause = std.num.min(pause * 2, MAX_PAUSE)
+    }
+}
+
+/// Runs the program once. Answers how it ended.
+priv fn Program.once(p: Program, check: () -> bool, tell: (State) -> ()) -> str needs { std.sys.Process, std.sys.Clock, std.Log, std.tasks.Tasks } fails { std.sys.IoError } {
+    let c = std.sys.command("/bin/sh")
+    c.args = ["-c", WATCH, p.name.clone(), p.path.clone()]
+    c.args.append_cloned(p.args)
+    c.cwd = p.folder.clone()
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .MergeStdout
+    let child = std.sys.spawn_io(c, options)?
+    let out = Lines { name: p.name.clone() }
+    let started = std.sys.Clock.now()
+    let ready = false
+    let why: Option<str> = .None
+    while !std.tasks.scope_cancelled() {
+        match (try child.read_stdout_within(mut out.rest, if ready { SECOND } else { STEP })) {
+            .Ok(0) => break,
+            .Ok(_) => out.log(),
+            .Err(e) => if !(e.kind is .TimedOut) { break },
+        }
+        if ready { continue }
+        if check() {
+            ready = true
+            tell(.Ready)
+        } else if std.sys.Clock.now() - started > p.ready_ms * 1_000_000 {
+            why = .Some("not ready after ${p.ready_ms / 1000} s")
+            break
+        }
+    }
+    if why is .None && !std.tasks.scope_cancelled() {
+        // Its output ended, so it is gone or about to be.
+        if (try child.wait_within(SECOND)) is .Ok(.Some(_)) { let _ = try child.write_all(std.bytes.of_str("\n").view_of()) }
+    }
+    let end = std.sys.IoChild.close(move child)?
+    out.rest.push_str(end.stdout)
+    out.rest.push_str("\n")
+    out.log()
+    why ?? match end.status {
+        .Code(code) => "it ended with code $code",
+        .Signal(number) => "it was ended by signal $number",
+        .Unknown => "it ended",
+    }
+}
+
+/// Output of a program, cut into lines.
+struct Lines { name: str, rest: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+/// Logs the lines that are complete, and one that is far too long as if it were.
+fn Lines.log(mut l: Lines) needs { std.Log } {
+    while std.bytes.find_byte_opt(l.rest.view_of(), '\n') is .Some(end) {
+        l.put(end)
+        l.rest.consume(end + 1)
+    }
+    if l.rest.view_of().len() > MAX_LINE {
+        l.put(MAX_LINE)
+        l.rest.clear()
+    }
+}
+
+/// Logs the first `end` bytes at the level they name.
+priv fn Lines.put(l: Lines, end: u64) needs { std.Log } {
+    let line = std.text.from_utf8_lossy(l.rest.view_of()[0..end]).trim().clone()
+    if line.is_empty() { return }
+    let text = "${l.name}: $line"
+    if line.contains("ERROR]") || line.starts_with("SEVERE:") {
+        std.Log.error(text)
+    } else if line.contains("WARN]") || line.starts_with("WARNING:") {
+        std.Log.warn(text)
+    } else {
+        std.Log.info(text)
+    }
+}

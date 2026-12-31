@@ -1,0 +1,168 @@
+/// Finds a program on this machine or downloads its release.
+namespace gate.native
+
+/// Why there is no program to run, in words for the log.
+@derive(Eq)
+pub struct Missing { pub why: str }
+
+/// What the environment says about a program. Read it in `main`, because tasks cannot.
+pub struct Here {
+    /// `$NAME_BINARY`, or else the program on `$PATH`. Empty without either.
+    pub path: str = "",
+    /// The user's cache folder, or empty.
+    pub cache: str = "",
+}
+
+pub fn Here.look(name: str) -> Here needs { std.sys.Env, std.sys.Fs } {
+    Here {
+        path: std.sys.Env.var_non_empty("${name.upper()}_BINARY") ?? std.sys.which(name, .BinaryOnly) ?? "",
+        cache: std.sys.cache_dir() ?? "",
+    }
+}
+
+/// A program that GitHub releases carry as `NAME-linux-amd64` and `NAME-linux-arm64`, with a
+/// `checksums.txt` next to it.
+pub struct Release {
+    pub name: str,
+    /// `owner/name` on GitHub.
+    pub repo: str,
+    /// A tag. Empty, `auto` and `latest` all mean the newest one.
+    pub version: str = "",
+    /// Has the files instead of GitHub, as `MIRROR/TAG/FILE`. It may name its newest tag in
+    /// `MIRROR/latest`, as GitHub's API does.
+    pub mirror: str = "",
+    /// Taken with an empty `version` from a mirror that does not name its newest tag.
+    pub fallback: str = "",
+}
+
+@derive(std.Json)
+priv struct Newest { tag_name: str = "" }
+
+priv const TOTAL_MS: u64 = 300_000
+priv const CHUNK: u64 = 262_144
+
+/// The path of a program that may be run: `configured`, or what `here` found, or a download.
+pub fn find(configured: str, here: Here, release: Release, offline: bool) -> str needs { http.Client, std.sys.Fs, std.Log } fails { Missing } {
+    let own = if configured.is_empty() { here.path } else { configured }
+    if !own.is_empty() {
+        let s = std.sys.Fs.stat(own) catch { e => fail Missing { why: "cannot run $own: $e" } }
+        if s.kind is .Dir || (s.mode != 0 && (s.mode & 0o111) == 0) { fail Missing { why: "$own is not a program that may be run" } }
+        std.Log.info("${release.name}: using $own")
+        return own.clone()
+    }
+    if offline { fail Missing { why: "there is no ${release.name} here, and downloads are off" } }
+    provide { http.Client.Redirects(http.RedirectConfig {}) } { download(release, here.cache)? }
+}
+
+priv fn download(r: Release, cache: str) -> str needs { http.Client, std.sys.Fs, std.Log } fails { Missing } {
+    if cache.is_empty() { fail Missing { why: "there is no cache folder for ${r.name}: neither $$XDG_CACHE_HOME nor $$HOME is set" } }
+    let arch = match std.os.host_arch_raw() {
+        .Some(.X86_64) => "amd64",
+        .Some(.Aarch64) => "arm64",
+        .None => "",
+    }
+    if !std.os.linux() || arch.is_empty() { fail Missing { why: "there is no download of ${r.name} for this system, so its path must be in the config" } }
+    let file = "${r.name}-linux-$arch"
+    let version = r.tag()?
+    let base = "${if r.mirror.is_empty() { "https://github.com/${r.repo}/releases/download" } else { trimmed(r.mirror) }}/$version"
+    let sums = text(fetch("$base/checksums.txt")?)
+    let .Some(sum) = checksum(sums, file) else { fail Missing { why: "$base/checksums.txt has no checksum for $file" } }
+    let folder = "$cache/${r.name}/$version/$sum"
+    let path = "$folder/$file"
+    if (try file_sum(path)) == .Ok(sum.clone()) {
+        std.Log.info("${r.name}: using $version from $path")
+        return path
+    }
+    std.Log.info("${r.name}: downloading $version")
+    std.sys.Fs.make_dir_all(folder) catch { e => fail Missing { why: "cannot make the folder $folder: $e" } }
+    save("$base/$file", path, sum)?
+    std.Log.info("${r.name}: saved $version as $path")
+    path
+}
+
+priv fn trimmed(url: str) -> str { if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() } }
+priv fn text(v: Vec<u8>) -> str { std.text.from_utf8_lossy(v.view_of()) }
+
+/// The tag to download.
+priv fn Release.tag(r: Release) -> str needs { http.Client, std.Log } fails { Missing } {
+    let v = r.version.trim().lower()
+    if !(v.is_empty() || v == "auto" || v == "latest") { return r.version.trim().clone() }
+    let url = if r.mirror.is_empty() { "https://api.github.com/repos/${r.repo}/releases/latest" } else { "${trimmed(r.mirror)}/latest" }
+    match (try newest(url)) {
+        .Ok(tag) => tag,
+        .Err(e) => {
+            if r.mirror.is_empty() || r.fallback.is_empty() || !v.is_empty() { fail e }
+            std.Log.warn("${r.name}: ${e.why}. Taking ${r.fallback}, so set the version you want")
+            r.fallback.clone()
+        },
+    }
+}
+
+priv fn newest(url: str) -> str needs { http.Client } fails { Missing } {
+    let answer: Option<Newest> = try std.json.decode<Newest>(text(fetch(url)?))
+    let tag = if answer is .Some(a) { a.tag_name.trim().clone() } else { "" }
+    if tag.is_empty() { fail Missing { why: "$url does not name the newest version" } }
+    tag
+}
+
+/// The checksum of `file` in the output of `sha256sum`.
+priv fn checksum(sums: str, file: str) -> Option<str> {
+    for line in sums.split("\n") {
+        let words = line.split_whitespace()
+        if words.len() != 2 || words[0].len() != 64 { continue }
+        let name = if words[1].starts_with("*") { words[1][1..words[1].len()].clone() } else { words[1].clone() }
+        if name == file || name.ends_with("/$file") { return .Some(words[0].lower()) }
+    }
+    .None
+}
+
+priv fn request(url: str) -> http.ClientRequest fails { Missing } {
+    let r = http.ClientRequest.get(url).with_header("User-Agent", "gate") catch { _ => fail Missing { why: "$url is no address" } }
+    (move r).with_timeout(http.ClientTimeout { total_ms: TOTAL_MS })
+}
+
+/// A small file.
+priv fn fetch(url: str) -> Vec<u8> needs { http.Client } fails { Missing } {
+    let q = request(url)?
+    let r = http.Client.execute((move q).with_max_response_bytes(1_048_576)) catch { e => fail Missing { why: "cannot get $url: $e" } }
+    if r.status != 200 { fail Missing { why: "cannot get $url: status ${r.status}" } }
+    r.bytes().to_vec()
+}
+
+/// Downloads `url` to `path`, which appears only once all of it is there and has the checksum `sum`.
+priv fn save(url: str, path: str, sum: str) needs { http.Client, std.sys.Fs } fails { Missing } {
+    let q = request(url)?
+    let (status, _, body) = http.OpenedResponse.into_parts(move http.Client.open(q) catch { e => fail Missing { why: "cannot get $url: $e" } })
+    defer http.Client.close_body_quiet(move body)
+    if status != 200 { fail Missing { why: "cannot get $url: status $status" } }
+    let out = std.sys.AtomicFile.create(path, 0o755) catch { e => fail Missing { why: "cannot write $path: $e" } }
+    if (try fill(mut body, out, url, sum)) is .Err(e) {
+        std.sys.AtomicFile.abort(move out)
+        fail e
+    }
+    std.sys.AtomicFile.commit(move out) catch { e => fail Missing { why: "cannot write $path: $e" } }
+}
+
+priv fn fill(mut body: http.BodyHandle, out: std.sys.AtomicFile, url: str, sum: str) needs { http.Client, std.sys.Fs } fails { Missing } {
+    let hash = std.crypto.Sha256.new()
+    loop {
+        let c = http.Client.read_body(mut body, CHUNK) catch { e => fail Missing { why: "cannot get $url: $e" } }
+        hash.update(c.data.view_of())
+        out.write_all(c.data.view_of()) catch { e => fail Missing { why: "cannot save $url: $e" } }
+        if c.done { break }
+    }
+    let got = std.enc.hex_str(hash.finish())
+    if got != sum { fail Missing { why: "$url is damaged: its checksum is $got, not $sum" } }
+}
+
+priv fn file_sum(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let hash = std.crypto.Sha256.new()
+    let b = std.bytes.Bytes.new()
+    while std.sys.Fs.read_some(fd, mut b)? > 0 {
+        hash.update(b.view_of())
+        b.clear()
+    }
+    std.enc.hex_str(hash.finish())
+}
