@@ -2,6 +2,7 @@
 namespace gate.proxy
 
 /// How often addresses of one block may do something: `/24` for IPv4, `/64` for IPv6.
+@derive(Eq)
 pub struct QuotaConfig {
     pub enabled: bool = true,
     pub per_second: f64,
@@ -11,6 +12,7 @@ pub struct QuotaConfig {
 }
 
 /// What a client may send, measured over `interval_ms`. A rate of `0` or less is no limit.
+@derive(Eq)
 pub struct PacketLimit {
     pub interval_ms: u64 = 7000,
     pub packets_per_second: i64 = 500,

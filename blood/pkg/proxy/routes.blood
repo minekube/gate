@@ -5,6 +5,7 @@ namespace gate.proxy
 @derive(Copy, Eq, Show)
 pub enum Strategy { Sequential, Random, RoundRobin, LeastConnections, LowestLatency }
 
+@derive(Eq)
 pub struct Route {
     /// Host names. `*` stands for anything, `?` for one character.
     pub hosts: Vec<str>,

@@ -10,11 +10,13 @@
 /// Hooks run on the event loop that serves the player, so they must not block.
 namespace gate.proxy
 
+@derive(Eq)
 pub struct Server { pub name: str, pub address: str }
 
 @derive(Copy, Eq, Show)
 pub enum Forwarding { Off, Legacy, BungeeGuard, Velocity }
 
+@derive(Eq)
 pub struct Config {
     pub bind: str = "0.0.0.0:25565",
     pub online_mode: bool = true,
@@ -74,6 +76,7 @@ pub struct Config {
     pub workers: u64 = 0,
 }
 
+@derive(Eq)
 pub struct ForcedHost { pub host: str, pub servers: Vec<str> }
 
 pub fn Config.server(c: Config, name: str) -> Option<view Server> from { c } {
@@ -101,6 +104,7 @@ pub struct Player {
     pub server: str = "",
 }
 
+@derive(Eq)
 pub struct Status {
     pub protocol: i32,
     pub version_name: str,

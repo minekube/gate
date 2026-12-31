@@ -14,6 +14,7 @@ pub struct Command {
 }
 
 /// Who may do what. A node is a name such as `gate.command.send`, `gate.command.*` or `*`.
+@derive(Eq)
 pub struct Permissions {
     /// What everybody may do who is not among `players`.
     pub default: Vec<str> = [],
@@ -23,6 +24,7 @@ pub struct Permissions {
 }
 
 /// Nodes of one player, named by their dashed id or by their name.
+@derive(Eq)
 pub struct Grant { pub player: str, pub nodes: Vec<str> }
 
 pub fn Permissions.allow(p: Permissions, who: Profile, node: str) -> bool {
