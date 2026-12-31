@@ -1,0 +1,36 @@
+/// The messages of Gate's `gate_service.proto`, except Bedrock and `RequestCookie`.
+namespace gate.api
+
+priv const SERVICE: str = "/minekube.gate.v1.GateService/"
+
+priv fn field(number: i32, name: str, kind: gate.rpc.Kind = gate.rpc.Kind.Text, many: bool = false) -> gate.rpc.Field { gate.rpc.Field { number, name: name.clone(), kind: kind.clone(), many } }
+
+priv fn method(name: str, move request: Vec<gate.rpc.Field>, move reply: Vec<gate.rpc.Field>) -> gate.rpc.Method {
+    gate.rpc.Method { path: "$SERVICE$name", request: move request, reply: move reply }
+}
+
+priv fn methods() -> Vec<gate.rpc.Method> {
+    let player: gate.rpc.Kind = .Message { fields: [field(1, "id"), field(2, "username")] }
+    let server: gate.rpc.Kind = .Message { fields: [field(1, "name"), field(2, "address"), field(3, "players", .Number)] }
+    let classic: gate.rpc.Kind = .Message { fields: [field(1, "players", .Number), field(2, "servers", .Number)] }
+    let lite: gate.rpc.Kind = .Message { fields: [field(1, "connections", .Number), field(2, "routes", .Number)] }
+    [
+        method("GetPlayer", [field(1, "id"), field(2, "username")], [field(1, "player", player)]),
+        method("ListPlayers", [field(1, "servers", .Text, true)], [field(1, "players", player, true)]),
+        method("ListServers", [], [field(1, "servers", server, true)]),
+        method("RegisterServer", [field(1, "name"), field(2, "address")], []),
+        method("UnregisterServer", [field(1, "name"), field(2, "address")], []),
+        method("ConnectPlayer", [field(1, "player"), field(2, "server")], []),
+        method("DisconnectPlayer", [field(1, "player"), field(2, "reason")], []),
+        method("StoreCookie", [field(1, "player"), field(2, "key"), field(3, "payload", .Bytes)], []),
+        method("GetStatus", [], [
+            field(1, "version"),
+            field(2, "mode", .Name { of: ["PROXY_MODE_UNSPECIFIED", "PROXY_MODE_CLASSIC", "PROXY_MODE_LITE"] }),
+            field(3, "classic", classic),
+            field(4, "lite", lite),
+        ]),
+        method("GetConfig", [], [field(1, "payload"), field(2, "version")]),
+        method("ValidateConfig", [field(1, "config")], [field(1, "warnings", .Text, true), field(2, "errors", .Text, true)]),
+        method("ApplyConfig", [field(1, "config"), field(2, "persist", .Bool), field(3, "mergePatch"), field(4, "ifMatch")], [field(1, "warnings", .Text, true), field(2, "version")]),
+    ]
+}

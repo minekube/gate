@@ -1,0 +1,12 @@
+/// Gate's API (`minekube.gate.v1.GateService`): lists and moves players, adds and removes servers,
+/// and reads and changes the config. Connect, gRPC and plain JSON clients can call it.
+Package {
+    name: "gate.api"
+    version: "0.1.0"
+    src: "."
+    deps: [
+        Dep { name: "gate.proto" }
+        Dep { name: "gate.proxy", allow_ffi: true }
+        Dep { name: "gate.rpc", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

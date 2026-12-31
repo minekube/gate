@@ -1,0 +1,195 @@
+namespace gate.api
+
+/// What the config calls work on. Without a layer of your own they are refused as unimplemented.
+pub shareable service Settings default gate.api.Settings.None {
+    /// The config in use, as YAML.
+    fn current() -> Edition fails { gate.rpc.Refused } { fail no_config() }
+    /// Answers the warnings about a config, or refuses it.
+    fn check(_config: str) -> Vec<str> fails { gate.rpc.Refused } { fail no_config() }
+    /// Puts a config to use, if `if_match` still is the current version, and answers its warnings.
+    fn apply(_change: Change, _if_match: str, _persist: bool) -> Vec<str> fails { gate.rpc.Refused } { fail no_config() }
+}
+
+pub layer gate.api.Settings.None: Settings {}
+
+/// A config and the name of this very version of it.
+pub struct Edition { pub text: str, pub version: str }
+
+/// A whole new config, or a JSON Merge Patch for the current one.
+pub enum Change { Whole { config: str }, Patch { json: str } }
+
+priv fn refuse(code: gate.rpc.Code, message: str) -> gate.rpc.Refused { gate.rpc.Refused { code, message: message.clone() } }
+priv fn no_config() -> gate.rpc.Refused { refuse(.Unimplemented, "config handler not configured") }
+
+/// Answers API calls on `bind` until the task is cancelled. Whoever reaches that address controls
+/// the proxy, so keep it to this machine. `version` is the version `GetStatus` reports.
+pub fn serve(bind: str = "localhost:8080", version: str = "") needs { gate.proxy.Players, Settings, std.sys.Net, std.sys.Clock, std.Log, std.tasks.Tasks } fails { std.sys.IoError } {
+    provide { Service(version.clone()) } { gate.rpc.serve(bind)? }
+}
+
+priv layer Service(version: str): gate.rpc.Methods needs { gate.proxy.Players, Settings, std.sys.Clock, std.tasks.Tasks } {
+    fn list() -> Vec<gate.rpc.Method> { methods() }
+    fn call(path: str, request: std.json.Value) -> str fails { gate.rpc.Refused } {
+        let w = std.json.Writer.new()
+        w.begin_object()
+        run(path[SERVICE.len()..path.len()], request, version, mut w)?
+        w.end_object()
+        (move w).finish()
+    }
+}
+
+priv fn run(name: str, q: std.json.Value, version: str, mut w: std.json.Writer) needs { gate.proxy.Players, Settings, std.sys.Clock, std.tasks.Tasks } fails { gate.rpc.Refused } {
+    match name {
+        "GetPlayer" => {
+            let id = gate.rpc.text(q, "id")?
+            let who = if id.is_empty() { gate.rpc.text(q, "username")? } else { id.clone() }
+            if who.is_empty() { fail refuse(.InvalidArgument, "id or username must be set") }
+            if !id.is_empty() && uuid(id) is .None { fail refuse(.InvalidArgument, "invalid player id: $id") }
+            let p = player(who)?
+            w.field_object("player") { mut o => put_player(mut o, p) }
+        },
+        "ListPlayers" => {
+            let servers: Vec<str> = []
+            if q.get_view("servers") is .Some(v) { for i in 0..v.len() { if v.at_view(i) is .Some(s) { servers.push(s.as_str() ?? "") } } }
+            w.field_array("players") { mut a =>
+                for p in gate.proxy.Players.list() {
+                    if servers.is_empty() || servers.any({ s => s.eq_ignore_ascii_case(p.server) }) { a.object { mut o => put_player(mut o, p) } }
+                }
+            }
+        },
+        "ListServers" => {
+            let players = gate.proxy.Players.list()
+            w.field_array("servers") { mut a =>
+                for s in gate.proxy.Players.config().servers {
+                    a.object { mut o =>
+                        o.field_str("name", s.name)
+                        o.field_str("address", s.address)
+                        let n = players.count { p => p.server == s.name }
+                        if n > 0 { o.field_u64("players", n) }
+                    }
+                }
+            }
+        },
+        "RegisterServer" => {
+            let s = gate.proxy.Server { name: gate.rpc.text(q, "name")?, address: gate.rpc.text(q, "address")? }
+            if !valid_name(s.name) { fail refuse(.InvalidArgument, "invalid server info: invalid server name") }
+            if !valid_address(s.address) { fail refuse(.InvalidArgument, "invalid server info: invalid address: ${s.address}") }
+            if !gate.proxy.Players.add_server(s) { fail refuse(.AlreadyExists, "server \"${s.name}\" already exists") }
+        },
+        "UnregisterServer" => {
+            let name = gate.rpc.text(q, "name")?
+            let address = gate.rpc.text(q, "address")?
+            if name.is_empty() && address.is_empty() { fail refuse(.InvalidArgument, "invalid request: must specify either name and/or address") }
+            let found = false
+            gate.proxy.Players.change { mut c =>
+                let i = c.servers.find_index { s => (name.is_empty() || s.name.eq_ignore_ascii_case(name)) && (address.is_empty() || s.address == address) }
+                if i is .Some(at) {
+                    let _ = try c.servers.remove(at)
+                    found = true
+                }
+            }
+            if !found { fail refuse(.NotFound, "server not found with name \"$name\" and address \"$address\"") }
+        },
+        "ConnectPlayer" => {
+            let p = player(gate.rpc.text(q, "player")?)?
+            let .Some(server) = gate.proxy.Players.config().server(gate.rpc.text(q, "server")?) else { fail refuse(.NotFound, "server not found") }
+            if p.server != server.name { move_player(p, server.name)? }
+        },
+        "DisconnectPlayer" => {
+            let p = player(gate.rpc.text(q, "player")?)?
+            gate.proxy.Players.kick(p.id, gate.proto.text.Text.parse(gate.rpc.text(q, "reason")?))
+        },
+        // Clients before 1.20.5 have no cookies and nothing happens.
+        "StoreCookie" => {
+            let p = player(gate.rpc.text(q, "player")?)?
+            let key = gate.rpc.text(q, "key")?
+            if gate.proto.play.cookie_key(key) is .None { fail refuse(.InvalidArgument, "invalid key: $key") }
+            let data: Vec<u8> = std.enc.base64_decode_vec(gate.rpc.text(q, "payload")?, .Standard) ?? fail refuse(.InvalidArgument, "payload must be base64")
+            if data.len() > 5120 { fail refuse(.FailedPrecondition, "a cookie holds at most 5120 bytes") }
+            gate.proxy.Players.act(p.id, .StoreCookie { key, data })
+        },
+        "GetStatus" => {
+            let c = gate.proxy.Players.config()
+            w.field_str("version", version)
+            if c.routes.is_empty() {
+                w.field_str("mode", "PROXY_MODE_CLASSIC")
+                w.field_object("classic") { mut o =>
+                    o.field_u64("players", gate.proxy.Players.count())
+                    o.field_u64("servers", c.servers.len())
+                }
+            } else {
+                w.field_str("mode", "PROXY_MODE_LITE")
+                w.field_object("lite") { mut o =>
+                    o.field_u64("connections", gate.proxy.Players.piped())
+                    o.field_u64("routes", c.routes.len())
+                }
+            }
+        },
+        "GetConfig" => {
+            let c = Settings.current()?
+            w.field_str("payload", c.text)
+            w.field_str("version", c.version)
+        },
+        "ValidateConfig" => put_warnings(mut w, Settings.check(gate.rpc.text(q, "config")?)?),
+        "ApplyConfig" => {
+            let if_match = gate.rpc.text(q, "ifMatch")?
+            if if_match.is_empty() { fail refuse(.InvalidArgument, "if_match is required") }
+            let config = gate.rpc.text(q, "config")?
+            let patch = gate.rpc.text(q, "mergePatch")?
+            if config.is_empty() == patch.is_empty() { fail refuse(.InvalidArgument, "config or merge_patch is required") }
+            let persist = if q.get_view("persist") is .Some(v) { v.as_bool() ?? false } else { false }
+            put_warnings(mut w, Settings.apply(if patch.is_empty() { .Whole { config } } else { .Patch { json: patch } }, if_match, persist)?)
+            w.field_str("version", Settings.current()?.version)
+        },
+        _ => fail refuse(.Unimplemented, "there is no method $name"),
+    }
+}
+
+priv fn put_player(mut o: std.json.Writer, p: gate.proxy.Online) {
+    o.field_str("id", p.id.dashed())
+    o.field_str("username", p.name)
+}
+
+priv fn put_warnings(mut w: std.json.Writer, warnings: Vec<str>) {
+    w.field_array("warnings") { mut a => for x in warnings { a.str(x) } }
+}
+
+priv fn uuid(s: str) -> Option<gate.proto.wire.Uuid> { try gate.proto.wire.Uuid.parse(s) }
+
+/// The online player with this id or name.
+priv fn player(who: str) -> gate.proxy.Online needs { gate.proxy.Players } fails { gate.rpc.Refused } {
+    let found = if uuid(who) is .Some(id) { gate.proxy.Players.list().find { p => p.id == id } } else { gate.proxy.Players.find(who) }
+    found ?? fail refuse(.NotFound, "player not found")
+}
+
+/// Moves a player and waits until they are there.
+priv fn move_player(p: gate.proxy.Online, server: str) needs { gate.proxy.Players, std.sys.Clock, std.tasks.Tasks } fails { gate.rpc.Refused } {
+    gate.proxy.Players.connect(p.id, server)
+    let until = std.sys.Clock.now() + gate.proxy.Players.config().connect_timeout_ms * 1_000_000
+    while std.sys.Clock.now() < until {
+        std.tasks.sleep(std.time.millis(50)) catch { _ => break }
+        let .Some(now) = gate.proxy.Players.find(p.name) else { fail refuse(.FailedPrecondition, "the player left") }
+        if now.server == server { return }
+    }
+    fail refuse(.FailedPrecondition, "the player did not reach $server")
+}
+
+/// Letters, digits and inside also `-`, `_` and `.`, at most 63 of them.
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 63 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let l = b | 0x20
+        let inner = i > 0 && i + 1 < name.len() && (b == '-' || b == '_' || b == '.')
+        if !((b >= '0' && b <= '9') || (l >= 'a' && l <= 'z') || inner) { return false }
+    }
+    true
+}
+
+/// `host:port`
+priv fn valid_address(address: str) -> bool {
+    let at = address.rfind(":") catch { _ => return false }
+    let host = address[0..at]
+    let port: Option<u16> = try std.num.parse_u16(address[at + 1..address.len()])
+    port is .Some(_) && at > 0 && (host.starts_with("[") || !host.contains(":"))
+}

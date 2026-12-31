@@ -1,0 +1,35 @@
+namespace gate.api
+
+/// The answer to one call, or the code it was refused with.
+priv fn call(name: str, request: str) -> str needs { gate.rpc.Methods } {
+    let v = std.json.Value.parse(request) catch { _ => return "no JSON" }
+    gate.rpc.Methods.call("$SERVICE$name", v) catch { e => "${e.code}".replace("Code.", "") }
+}
+
+test "servers come and go while the proxy runs" {
+    provide { gate.proxy.Players.Live, Settings.None, std.sys.Host, std.tasks.PoolTasks, Service("1.0") } {
+        assert call("GetStatus", "{}") == r#"{"version":"1.0","mode":"PROXY_MODE_CLASSIC","classic":{"players":0,"servers":0}}"#
+        assert call("RegisterServer", r#"{"name":"lobby","address":"localhost:25566"}"#) == "{}"
+        assert call("RegisterServer", r#"{"name":"Lobby","address":"localhost:25567"}"#) == "AlreadyExists"
+        for bad in [r#"{"name":"","address":"a:1"}"#, r#"{"name":"-a","address":"a:1"}"#, r#"{"name":"a b","address":"a:1"}"#, r#"{"name":"a","address":"a"}"#, r#"{"name":"a","address":":1"}"#, r#"{"name":"a","address":"::1:1x"}"#, r#"{"name":"a","address":"a:70000"}"#] {
+            assert call("RegisterServer", bad) == "InvalidArgument"
+        }
+        assert call("ListServers", "{}") == r#"{"servers":[{"name":"lobby","address":"localhost:25566"}]}"#
+        assert call("UnregisterServer", "{}") == "InvalidArgument"
+        assert call("UnregisterServer", r#"{"name":"lobby","address":"other:1"}"#) == "NotFound"
+        assert call("UnregisterServer", r#"{"address":"localhost:25566"}"#) == "{}"
+        assert gate.proxy.Players.config().servers.is_empty()
+    }
+}
+
+test "calls about nobody and without a config are refused" {
+    provide { gate.proxy.Players.Live, Settings.None, std.sys.Host, std.tasks.PoolTasks, Service("") } {
+        assert call("ListPlayers", "{}") == r#"{"players":[]}"#
+        assert call("GetPlayer", "{}") == "InvalidArgument" && call("GetPlayer", r#"{"id":"x"}"#) == "InvalidArgument"
+        assert call("GetPlayer", r#"{"username":"Notch"}"#) == "NotFound"
+        assert call("ConnectPlayer", r#"{"player":"Notch","server":"a"}"#) == "NotFound" && call("DisconnectPlayer", r#"{"player":"Notch"}"#) == "NotFound"
+        assert call("GetConfig", "{}") == "Unimplemented" && call("ValidateConfig", r#"{"config":"a: 1"}"#) == "Unimplemented"
+        assert call("ApplyConfig", r#"{"config":"a: 1"}"#) == "InvalidArgument" && call("ApplyConfig", r#"{"ifMatch":"1"}"#) == "InvalidArgument"
+        assert call("ApplyConfig", r#"{"ifMatch":"1","config":"a: 1"}"#) == "Unimplemented"
+    }
+}
