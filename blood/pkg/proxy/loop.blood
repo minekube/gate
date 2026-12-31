@@ -257,8 +257,6 @@ priv fn Loop.client_ready(mut l: Loop, slot: u64, e: std.sys.PollEvent, fixed: F
         if l.linger[slot] != 0 { return }
         if io is Io.Done && l.sessions[slot].client.raw {
             l.sessions[slot].links[0].conn.tx.push_bytes(l.scratch.view_of())
-        } else if io is Io.Done {
-            l.sessions[slot].seen = std.sys.Clock.now()
         }
     }
     l.settle(slot, fixed, mut net)
@@ -270,7 +268,9 @@ priv fn Session.hear(mut s: Session, fixed: Fixed) needs { Events, Hub, gate.cry
     while !s.client.closing && !s.client.held && !s.client.raw {
         match (try s.client.next()) {
             .Ok(.Some(packet)) => {
-                if s.meter.exceeded(fixed.config.packet_limit, packet.len(), std.sys.Clock.now()) {
+                // Only a whole packet counts, or a client could stay by sending a byte now and then.
+                s.seen = std.sys.Clock.now()
+                if s.meter.exceeded(fixed.config.packet_limit, packet.len(), s.seen) {
                     std.Log.info("${s.player.address} sends too many packets")
                     s.client.closing = true
                     return
@@ -321,7 +321,7 @@ priv fn Session.take_header(mut s: Session, fixed: Fixed) -> bool needs { Hub, s
         },
     }
     s.header = false
-    if !s.client.closing && Hub.too_many(false, fixed.config.connection_quota, s.player.address, s.seen) {
+    if !s.client.closing && Hub.too_many(false, fixed.config.connection_quota, s.player.address, std.sys.Clock.now()) {
         std.Log.info("${s.player.address} connects too often")
         s.watch.reach(s.client, "closed", "rate_limited")
         s.client.closing = true
