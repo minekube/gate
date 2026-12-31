@@ -6,6 +6,10 @@ A Minecraft proxy written in [Blood](https://github.com/anomalyco/blood). It is 
 Players connect to the proxy, and the proxy puts them on your servers and moves them between those
 without a new login. You can run it as it is, or use it as a library and build your own proxy.
 
+**[Documentation](docs/index.md)** ·
+**[Downloads](https://github.com/simplecloudapp/gate-blood/releases)** ·
+`docker run -p 25565:25565 -v ./config.yml:/config.yml ghcr.io/simplecloudapp/gate-blood`
+
 ## State
 
 This is an early port. Blood itself is pre-alpha.
@@ -15,11 +19,13 @@ This is an early port. Blood itself is pre-alpha.
   real Paper servers from 1.8.8 to 26.1.2.
 - On 26.4.1 the official client joined two Paper servers through it, moved between them and wrote in
   chat. A player with a real account joined, too. On 26.2 and 26.3 only the packet ids were compared.
+- Real clients with Forge 1.12.2, 1.20.1 and 26.4.1, and with NeoForge on 1.21.1, joined two servers
+  through it, moved between them and wrote in chat. No mods with content were tried.
 - Bedrock Edition was tried with a scripted client through Geyserite, Geyserlite and Geyser, without real
   Xbox accounts.
 - Connect was tried with scripted networks and with the server and client of Connect's Go module, never
   with the real network.
-- It was built and run on x86-64 Linux only.
+- The tests run on Linux with x86-64 and ARM processors and on macOS. There is no program for Windows.
 
 **Security:** login encryption and TLS use AWS-LC through thin wrappers that nobody audited. Some
 other parts, such as the 26.4 key exchange, hashes and Velocity signatures, use Blood's `std.crypto`,
@@ -27,7 +33,8 @@ which Blood's own docs call early pre-alpha and unaudited, not for production.
 
 ## Build and run
 
-You need Blood 0.0.28 and Clang 19 or newer.
+There are [ready programs and images](docs/install.md). To build it
+yourself you need Blood 0.0.28 and Clang 19 or newer.
 
 ```sh
 blood build gate.main -o gate
