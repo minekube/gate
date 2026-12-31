@@ -66,6 +66,12 @@ type PacketContext struct {
 	// This can be used to skip encoding Packet.
 	Payload []byte // Empty when encoding.
 
+	// Compressed is the zlib stream Payload was inflated from, as received. It
+	// is only set when the stream was intact and held exactly Payload, so a
+	// connection that uses compression too can forward it instead of deflating
+	// an unchanged Payload again. Nil for packets that came uncompressed.
+	Compressed []byte
+
 	// The number of bytes read from the decoder after decryption and before decompression.
 	BytesRead int
 }

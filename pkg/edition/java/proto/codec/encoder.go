@@ -3,6 +3,7 @@ package codec
 import (
 	"bytes"
 	"compress/zlib"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -187,6 +188,30 @@ func (e *Encoder) writeCompressed(payload *bytes.Buffer, pk any) (n int, err err
 	}
 	m, err := compressed.WriteTo(e.wr) // body
 	return n + int(m), err
+}
+
+// WriteCompressed writes payload like Write. compressed is the zlib stream that
+// payload was inflated from (see proto.PacketContext.Compressed). It is written
+// as is when this encoder would deflate payload, and ignored otherwise.
+func (e *Encoder) WriteCompressed(payload, compressed []byte) (n int, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.compression.enabled || len(compressed) == 0 || len(payload) < e.compression.threshold {
+		return e.writeBuf(bytes.NewBuffer(payload), compressedKey)
+	}
+	var head [2 * binary.MaxVarintLen32]byte
+	size := binary.PutUvarint(head[binary.MaxVarintLen32:], uint64(len(payload)))
+	frame := size + len(compressed)
+	if frame > MaximumFrameLength {
+		return e.writeBuf(bytes.NewBuffer(payload), compressedKey)
+	}
+	length := binary.PutUvarint(head[:], uint64(frame))
+	copy(head[length:], head[binary.MaxVarintLen32:binary.MaxVarintLen32+size])
+	if n, err = e.wr.Write(head[:length+size]); err != nil {
+		return n, err
+	}
+	m, err := e.wr.Write(compressed)
+	return n + m, err
 }
 
 // Write encodes payload and writes it to the underlying writer.

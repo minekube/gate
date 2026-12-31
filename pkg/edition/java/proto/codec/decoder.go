@@ -146,7 +146,7 @@ func (d *Decoder) readPacket() (ctx *proto.PacketContext, err error) {
 
 	var retries int
 retry:
-	payload, n, err := d.readPayload()
+	payload, compressed, n, err := d.readPayload()
 	if err != nil {
 		return nil, &errs.SilentError{Err: err}
 	}
@@ -169,14 +169,15 @@ retry:
 		return nil, err
 	}
 	ctx.BytesRead = n
+	ctx.Compressed = compressed
 	return ctx, nil
 }
 
 // can eventually receive an empty payload which packet should be skipped
-func (d *Decoder) readPayload() (payload []byte, n int, err error) {
+func (d *Decoder) readPayload() (payload, compressed []byte, n int, err error) {
 	payload, n, err = readVarIntFrame(d.rd)
 	if err != nil {
-		return nil, n, fmt.Errorf("error reading packet frame: %w", err)
+		return nil, nil, n, fmt.Errorf("error reading packet frame: %w", err)
 	}
 	if len(payload) == 0 {
 		return
@@ -186,20 +187,24 @@ func (d *Decoder) readPayload() (payload []byte, n int, err error) {
 		buf := bytes.NewBuffer(payload)
 		claimedUncompressedSize, n, err := util.ReadVarIntReturnN(buf)
 		if err != nil {
-			return nil, n, fmt.Errorf("error reading claimed uncompressed size varint: %w", err)
+			return nil, nil, n, fmt.Errorf("error reading claimed uncompressed size varint: %w", err)
 		}
 		if claimedUncompressedSize <= 0 {
 			if actualUncompressedSize := buf.Len(); actualUncompressedSize > d.compressionThreshold {
-				return nil, n, fmt.Errorf("actual uncompressed size %d is greater than threshold %d",
+				return nil, nil, n, fmt.Errorf("actual uncompressed size %d is greater than threshold %d",
 					actualUncompressedSize, d.compressionThreshold)
 			}
 			// This message is not compressed
-			return buf.Bytes(), n, nil
+			return buf.Bytes(), nil, n, nil
 		}
-		decompressed, err := d.decompress(claimedUncompressedSize, buf)
-		return decompressed, n, err
+		stream := buf.Bytes()
+		decompressed, intact, err := d.decompress(claimedUncompressedSize, buf)
+		if err == nil && intact {
+			compressed = stream
+		}
+		return decompressed, compressed, n, err
 	}
-	return payload, n, nil
+	return payload, nil, n, nil
 }
 
 // FrameTooLargeError is returned when a peer announces a packet frame longer
@@ -237,9 +242,11 @@ func readVarIntFrame(rd io.Reader) (payload []byte, n int, err error) {
 	return payload, n + m, nil
 }
 
-func (d *Decoder) decompress(claimedUncompressedSize int, rd io.Reader) (decompressed []byte, err error) {
+// intact reports whether the zlib stream ends right after the claimed size, with
+// a valid checksum and no bytes behind it.
+func (d *Decoder) decompress(claimedUncompressedSize int, rd *bytes.Buffer) (decompressed []byte, intact bool, err error) {
 	if claimedUncompressedSize < d.compressionThreshold {
-		return nil, errs.NewSilentErr("uncompressed size %d is less than set threshold %d",
+		return nil, false, errs.NewSilentErr("uncompressed size %d is less than set threshold %d",
 			claimedUncompressedSize, d.compressionThreshold)
 	}
 	// Serverbound (client->proxy) data is untrusted, so cap it tighter than
@@ -249,19 +256,19 @@ func (d *Decoder) decompress(claimedUncompressedSize int, rd io.Reader) (decompr
 		maxSize = ServerboundUncompressedCap
 	}
 	if claimedUncompressedSize > maxSize {
-		return nil, errs.NewSilentErr("uncompressed size %d exceeds hard threshold of %d",
+		return nil, false, errs.NewSilentErr("uncompressed size %d exceeds hard threshold of %d",
 			claimedUncompressedSize, maxSize)
 	}
 
 	if d.zrd == nil {
 		d.zrd, err = zlib.NewReader(rd)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	} else {
 		// Reuse already allocated zlib reader
 		if err = d.zrd.(zlib.Resetter).Reset(rd, nil); err != nil {
-			return nil, fmt.Errorf("error reseting zlib reader: %w", err)
+			return nil, false, fmt.Errorf("error reseting zlib reader: %w", err)
 		}
 	}
 
@@ -269,9 +276,20 @@ func (d *Decoder) decompress(claimedUncompressedSize int, rd io.Reader) (decompr
 	decompressed = make([]byte, claimedUncompressedSize)
 	_, err = io.ReadFull(d.zrd, decompressed)
 	if err != nil {
-		return nil, fmt.Errorf("error decompressing payload: %w", err)
+		return nil, false, fmt.Errorf("error decompressing payload: %w", err)
 	}
-	return decompressed, d.zrd.Close()
+
+	// Read on to the end of the stream. An error that the read above already
+	// ran into comes back without consuming input and fails the packet, as
+	// Close did before. Anything new only means that the stream is not reused.
+	var extra [1]byte
+	unread := rd.Len()
+	n, endErr := d.zrd.Read(extra[:])
+	intact = n == 0 && endErr == io.EOF && rd.Len() == 0
+	if endErr != nil && endErr != io.EOF && rd.Len() == unread {
+		return decompressed, false, endErr
+	}
+	return decompressed, intact, nil
 }
 
 // DecodePayload takes p as the packet's payload that contains the packet id + data

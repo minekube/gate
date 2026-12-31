@@ -161,6 +161,17 @@ func (w *writer) Write(payload []byte) (n int, err error) {
 	return n, w.checkPendingLocked()
 }
 
+// WriteCompressed is Write for a payload whose received zlib stream is known.
+func (w *writer) WriteCompressed(payload, compressed []byte) (n int, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n, err = w.Encoder.WriteCompressed(payload, compressed)
+	if err != nil {
+		return n, err
+	}
+	return n, w.checkPendingLocked()
+}
+
 func (w *writer) WritePacket(packet proto.Packet) (n int, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

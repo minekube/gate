@@ -649,7 +649,7 @@ func (b *backendPlaySessionHandler) forwardToPlayer(packetContext *proto.PacketC
 		_ = b.serverConn.player.WritePacket(packet)
 		return
 	}
-	_ = b.serverConn.player.WriteCoalesced(packetContext.Payload)
+	_ = netmc.ForwardCoalesced(b.serverConn.player.MinecraftConn, packetContext)
 }
 
 func (b *backendPlaySessionHandler) proxy() *Proxy {
