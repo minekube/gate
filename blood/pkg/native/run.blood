@@ -10,7 +10,7 @@ pub struct Program {
     pub folder: str = "",
     /// How long it may take to get ready.
     pub ready_ms: u64 = 30_000,
-    /// What a line of its output has once it is ready. Without it, `check` tells.
+    /// What a line of its output has once it is ready. `check` may tell before that.
     pub ready_line: str = "",
 }
 
@@ -78,7 +78,7 @@ priv fn Program.once(p: Program, check: () -> bool, tell: (State) -> ()) -> str 
             .Err(e) => if !(e.kind is .TimedOut) { break },
         }
         if ready { continue }
-        if if p.ready_line.is_empty() { check() } else { out.found } {
+        if out.found || check() {
             ready = true
             tell(.Ready)
         } else if std.sys.Clock.now() - started > p.ready_ms * 1_000_000 {

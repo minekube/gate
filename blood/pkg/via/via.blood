@@ -144,14 +144,26 @@ priv fn Via.keep(v: Via, id: u64, board: std.sync.Mutex<Board>) needs { std.sys.
     let file = "${v.temp}/vialite-${std.enc.hex_str(token.view_of())}.json"
     v.write(id, board, file)
     defer { let _ = try std.sys.Fs.remove(file) }
-    let p = gate.native.Program { name: "vialite", path: v.path.clone(), args: v.args(id, file) }
-    p.run({ => listens(binds(board, id)) }, { s => match s {
+    // It listens before it has loaded all it needs to translate, and fails for who joins in between.
+    let p = gate.native.Program { name: "vialite", path: v.path.clone(), args: v.args(id, file), ready_line: "Finished mapping loading" }
+    let opened = std.sync.Atomic.new(0u64)
+    // In case a release says it in other words: it is ready once it has listened for 5 seconds.
+    p.run({ =>
+        if opened.load(.Relaxed) == 0 && listens(binds(board, id)) { opened.store(std.sys.Clock.now(), .Relaxed) }
+        let since = opened.load(.Relaxed)
+        since != 0 && std.sys.Clock.now() - since > 5_000_000_000
+    }, { s => match s {
         .Ready => {
+            for _ in 0..100 {
+                if opened.load(.Relaxed) != 0 || std.tasks.scope_cancelled() || listens(binds(board, id)) { break }
+                let _ = try std.tasks.sleep(std.time.millis(50))
+            }
             // It has read the file. A proxy that is killed leaves none behind then.
             let _ = try std.sys.Fs.remove(file)
             board.with { mut b => for h in mut b.hops { if h.program == id { h.way = .Through { address: h.bind.clone() } } } }
         },
         .Down(why) => {
+            opened.store(0, .Relaxed)
             board.with { mut b => for h in mut b.hops { if h.program == id { h.way = .Closed { why: "version translation is down, $why" } } } }
             v.write(id, board, file)
         },
