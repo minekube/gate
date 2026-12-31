@@ -697,11 +697,11 @@ fn Session.link_lost(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.te
     std.Log.info("${s.player.profile.name} lost $name: ${reason.json}")
     s.moved("could not connect to $name")
     if stuck {
-        s.client.disconnect(reason)
+        s.client.disconnect(words)
         return
     }
     if s.current is .Some(c) && c != i {
-        s.say(reason)
+        s.decide(fixed, name, reason, .Stay { message: words.clone() })
         return
     }
     s.current = .None
