@@ -120,7 +120,9 @@ const parts = {
     const open = []; const seen = {}; for (let i = 0; i < 9; i++) { const [x, k] = await join(p, 'least-connections.test', { keep: 1 }); open.push(k); seen[x] = (seen[x] || 0) + 1 }
     check('least-connections spreads', seen.a === 3 && seen.b === 3 && seen.c === 3, seen)
     open.forEach(k => k.destroy()); await until(() => !b.live.size); await sleep(100); const [x0, k0] = await join(p, 'least-connections.test', { keep: 1 }); const x1 = await join(p, 'least-connections.test'); check('least-connections forgets who left', x0 === 'a' && x1 === 'b', [x0, x1]); k0.destroy()
-    a.delay = 500; b.delay = 5; c.delay = 400; for (let i = 0; i < 8; i++) await status(p, 'lowest-latency.test', { proto: 100 + i }); o = await names('lowest-latency.test', 5); check('lowest-latency', o.b === 5, o); a.delay = b.delay = c.delay = 0
+    // Earlier checks measured them without a delay, so each is measured again
+    a.delay = 500; b.delay = 5; c.delay = 400; for (const h of ['exact.test', 'other.test', 'p3.num.test']) await status(p, h, { proto: 99 })
+    for (let i = 0; i < 8; i++) await status(p, 'lowest-latency.test', { proto: 100 + i }); o = await names('lowest-latency.test', 5); check('lowest-latency', o.b === 5, o); a.delay = b.delay = c.delay = 0
     // Handshake changes
     await join(p, 'modify.test'); check('modifyVirtualHost', own.last.host === 'localhost' && own.last.port === 25565, own.last)
     await join(p, 'Modify.Test\0FML2\0'); check('modifyVirtualHost keeps the Forge marker', own.last.host === 'localhost\0FML2\0', own.last)
