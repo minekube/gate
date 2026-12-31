@@ -9,7 +9,7 @@ priv const SLOW: std.time.Duration = std.time.seconds(10)
 priv const PREFACE: str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
 /// Answers the provided `Methods` on `bind`, such as `localhost:8080`, until the task is cancelled.
-pub fn serve(bind: str) needs { Methods, std.sys.Net, std.sys.Clock, std.Log, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn serve(bind: str) needs { Methods, std.sys.Net, std.Log, std.tasks.Tasks } fails { std.sys.IoError } {
     let local = if bind.starts_with("localhost:") { "127.0.0.1${bind[9..bind.len()]}" } else if bind.starts_with(":") { "[::]$bind" } else { bind.clone() }
     let addr = std.sys.SocketAddr.parse(local) catch { _ => fail std.sys.io(.Invalid, bind) }
     let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { v6_only: if addr.is_v6() { .Some(false) } else { .None } })?
@@ -61,7 +61,7 @@ priv fn write(fd: std.os.Fd, mut tx: std.bytes.Bytes) needs { std.sys.Net, std.t
     tx.clear()
 }
 
-priv fn converse(fd: std.os.Fd, methods: Vec<Method>) needs { Methods, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Gone } {
+priv fn converse(fd: std.os.Fd, methods: Vec<Method>) needs { Methods, std.sys.Net, std.tasks.Tasks } fails { Gone } {
     let rx = std.bytes.Bytes.new()
     read(fd, mut rx)?
     let preface: [u8] = PREFACE
@@ -69,7 +69,7 @@ priv fn converse(fd: std.os.Fd, methods: Vec<Method>) needs { Methods, std.sys.N
     if rx.view_of().starts_with(preface) { http2(fd, mut rx, methods)? } else { http1(fd, mut rx, methods)? }
 }
 
-priv fn http1(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>) needs { Methods, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Gone } {
+priv fn http1(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>) needs { Methods, std.sys.Net, std.tasks.Tasks } fails { Gone } {
     let tx = std.bytes.Bytes.new()
     loop {
         let scan = 0u64
@@ -126,7 +126,7 @@ priv fn field(rx: std.bytes.Bytes, head: http.RequestHead, name: str) -> str {
     std.bytes.to_str(rx.view_span(span)) ?? ""
 }
 
-priv fn put_http1(a: Answer, keep: bool, mut tx: std.bytes.Bytes) needs { std.sys.Clock } {
+priv fn put_http1(a: Answer, keep: bool, mut tx: std.bytes.Bytes) {
     tx.push_str("HTTP/1.1 ${a.status} ${http.reason(a.status)}\r\ncontent-length: ${a.body.len()}\r\n")
     if !a.content_type.is_empty() { tx.push_str("content-type: ${a.content_type}\r\n") }
     if a.extra is .Some((name, value)) { tx.push_str("$name: $value\r\n") }

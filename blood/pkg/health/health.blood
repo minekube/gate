@@ -1,7 +1,7 @@
 namespace gate.health
 
 /// Answers health checks on `bind`, such as `0.0.0.0:9090`, until the task is cancelled.
-pub fn serve(bind: str) needs { std.sys.Net, std.sys.Clock, std.Log, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn serve(bind: str) needs { std.sys.Net, std.Log, std.tasks.Tasks } fails { std.sys.IoError } {
     provide { Health } { gate.rpc.serve(bind)? }
 }
 
