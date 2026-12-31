@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.87.7](https://github.com/minekube/gate/compare/v0.87.6...v0.87.7) (2026-12-31)
+
+
+### Bug Fixes
+
+* advertise backend Forge mod lists ([20eee62](https://github.com/minekube/gate/commit/20eee62fbf0c49e1d3b1aecf2bac6c6a32afb1a3))
+* **ping:** bound and share backend lookups for announceForge ([1f48755](https://github.com/minekube/gate/commit/1f48755590ebee930a8a3297f48711481a9a515b))
+* **ping:** use forced hosts for the announceForge mod list ([928df13](https://github.com/minekube/gate/commit/928df13fc0c62a6d65103644a4e1435f7c3430fe))
+
 ## [0.87.6](https://github.com/minekube/gate/compare/v0.87.5...v0.87.6) (2026-12-31)
 
 
