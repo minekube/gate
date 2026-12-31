@@ -2,11 +2,13 @@
 namespace gate.config
 
 priv const URL: str = "data:image/"
-priv const MAX_ICON: u64 = 1048576
+priv const MAX_ICON: u64 = 16777216
 priv const PNG: [u8; 8] = [0x89, 'P', 'N', 'G', 13, 10, 26, 10]
+priv const ICON_SIZE: u32 = 64
 
-/// Forwarding secrets kept out of the config file. They win over those in it.
-pub struct Secrets { pub velocity: str = "", pub bungee_guard: str = "" }
+/// Secrets kept out of the config file. They win over those in it. `connect` is the token of the
+/// Connect endpoint.
+pub struct Secrets { pub velocity: str = "", pub bungee_guard: str = "", pub connect: Option<str> = .None }
 
 /// The text of the config file at `path`. Gate reads YAML and JSON, and goes by the ending.
 pub fn read(path: str) -> str needs { std.sys.Fs } fails { BadConfig } {
@@ -25,29 +27,41 @@ pub fn load(text: str, secrets: Secrets) -> Settings needs { std.sys.Fs } fails 
     let s = parse(text)?
     let secret = match s.proxy.forwarding { .Velocity => secrets.velocity.clone(), .BungeeGuard => secrets.bungee_guard.clone(), _ => "" }
     if !secret.is_empty() { s.proxy.forwarding_secret = secret }
-    if (s.proxy.forwarding == .Velocity || s.proxy.forwarding == .BungeeGuard) && s.proxy.forwarding_secret.is_empty() {
-        fail BadConfig { why: "config.forwarding.mode needs a secret" }
+    // Lite does not forward, so it needs none.
+    if s.proxy.routes.is_empty() && (s.proxy.forwarding == .Velocity || s.proxy.forwarding == .BungeeGuard) && s.proxy.forwarding_secret.is_empty() {
+        fail invalid(["java: Forwarding mode ${if s.proxy.forwarding == .Velocity { "velocity" } else { "bungeeguard" }} needs a secret"], s.warnings)
     }
-    s.proxy.favicon = icon(s.proxy.favicon, mut s.warnings)?
+    if s.bedrock is .Some(b) { s.warnings.append_cloned(key_file(b, !s.proxy.floodgate_servers.is_empty(), s.warnings)?) }
+    s.proxy.favicon = icon(s.proxy.favicon)?
     for i in 0..s.proxy.routes.len() {
         if s.proxy.routes[i].fallback is .Some(f) {
             let status = f.clone()
-            status.favicon = icon(status.favicon, mut s.warnings)?
+            status.favicon = icon(status.favicon)?
             s.proxy.routes[i].fallback = .Some(status)
         }
     }
     s
 }
 
-priv fn icon(value: str, mut warnings: Vec<str>) -> str needs { std.sys.Fs } fails { BadConfig } {
+/// The icon as the data URL that clients take. Like Gate, it reads PNG and JPEG files and makes
+/// those above 64x64 smaller.
+priv fn icon(value: str) -> str needs { std.sys.Fs } fails { BadConfig } {
     if value.is_empty() || value.starts_with(URL) { return value.clone() }
     let raw: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(value, MAX_ICON)
-    let .Some(b) = raw else { fail BadConfig { why: "cannot read the icon $value" } }
-    let png = b.view_of()
-    if png.len() < 24 || png[0..8] != PNG { fail BadConfig { why: "the icon $value is no PNG file" } }
-    // The size follows the first chunk's name.
-    let r = gate.proto.wire.Reader.new(png[16..24])
-    let (width, height) = (r.i32() ?? 0, r.i32() ?? 0)
-    if width != 64 || height != 64 { warnings.push("the icon $value is ${width}x$height, but clients show only 64x64") }
-    "data:image/png;base64,${std.enc.base64_str(png, std.enc.Base64.Standard)}"
+    let .Some(file) = raw else { fail BadConfig { why: "favicon: cannot read the file $value" } }
+    let bytes = file.view_of()
+    let is_png = bytes.starts_with(PNG)
+    if !is_png && !bytes.starts_with([0xff, 0xd8]) { fail BadConfig { why: "favicon: $value is neither a PNG nor a JPEG file" } }
+    let picture = image.decode(bytes, image.Caps {}) catch { e => fail BadConfig { why: "favicon: cannot decode $value: $e" } }
+    let large = picture.w > ICON_SIZE || picture.h > ICON_SIZE
+    if is_png && !large { return data_url(bytes) }
+    let png = small_png(picture, large) catch { e => fail BadConfig { why: "favicon: cannot convert $value: $e" } }
+    data_url(png)
 }
+
+priv fn small_png(picture: image.Image, large: bool) -> Vec<u8> fails { image.Error } {
+    if !large { return image.png_encode(picture)? }
+    image.png_encode(image.resample(picture, ICON_SIZE, ICON_SIZE, .Nearest)?)?
+}
+
+priv fn data_url(png: [u8]) -> str { "data:image/png;base64,${std.enc.base64_str(png, std.enc.Base64.Standard)}" }

@@ -29,11 +29,16 @@ priv const MISSING_ROOT: [str; 1] = ["connect"]
 
 /// Turns the text of a config file into settings. Missing keys keep their defaults.
 pub fn parse(text: str) -> Settings fails { BadConfig } {
-    let doc = yaml.Doc.parse(text) catch { e => fail BadConfig { why: "line ${e.line}: ${e.msg}" } }
+    let doc = document(text)?
+    let empty = document("{}")?
+    let (.Some(root), .Some(blank)) = (yaml.Doc.root_id(doc), yaml.Doc.root_id(empty)) else { return Settings {} }
+    let top = Node { doc, id: root, path: "" }
+    top.need_map()?
+    let r = top.section("config")? ?? Node { doc: empty, id: blank, path: "" }
     let out = Settings {}
     let c = gate.proxy.Config {}
-    let .Some(root) = yaml.Doc.root_id(doc) else { return out }
-    let r = Node { doc, id: yaml.Doc.get(doc, root, "config") ?? root, path: "config" }
+    let notes = Notes {}
+    let given = Given {}
     c.bind = r.str_or("bind", c.bind)?
     c.online_mode = r.bool_or("onlineMode", c.online_mode)?
     c.kick_existing = r.bool_or("onlineModeKickExistingPlayers", c.kick_existing)?
@@ -43,12 +48,11 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
     c.builtin_commands = r.bool_or("builtinCommands", c.builtin_commands)?
     c.announce_commands = r.bool_or("announceProxyCommands", c.announce_commands)?
     c.require_permissions = r.bool_or("requireBuiltinCommandPermissions", c.require_permissions)?
-    let refused = r.str_or("builtinCommandRefusedMessage", "")?
-    if !refused.trim().is_empty() { c.refused_message = gate.proto.text.Text.parse(refused.trim()) }
-    if r.get("permissions") is .Some(s) {
-        if s.get("default") is .Some(n) { c.permissions.default = n.nodes()? }
-        if s.get("players") is .Some(n) { c.permissions.players = n.grants()? }
-        if s.get("deny") is .Some(n) { c.permissions.deny = n.grants()? }
+    c.refused_message = r.message_or("builtinCommandRefusedMessage", c.refused_message)?
+    if r.section("permissions")? is .Some(s) {
+        if s.get("default") is .Some(n) { c.permissions.default = n.nodes(mut notes)? }
+        if s.get("players") is .Some(n) { c.permissions.players = n.grants(mut notes)? }
+        if s.get("deny") is .Some(n) { c.permissions.deny = n.grants(mut notes)? }
     }
     c.brand_suffix = r.str_or("brandSuffix", c.brand_suffix)?
     c.bungee_channel = r.bool_or("bungeePluginChannelEnabled", c.bungee_channel)?
@@ -56,103 +60,78 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
     c.announce_forge = r.bool_or("announceForge", c.announce_forge)?
     c.connect_timeout_ms = r.duration_or("connectionTimeout", c.connect_timeout_ms)?
     c.read_timeout_ms = r.duration_or("readTimeout", c.read_timeout_ms)?
-    if r.get("writeTimeout") is .Some(n) {
-        // Anything negative means no limit.
-        c.write_timeout_ms = if n.string()?.starts_with("-") { 0 } else { r.duration_or("writeTimeout", 0)? }
-    }
-    if r.get("shutdownReason") is .Some(n) { c.shutdown_reason = gate.proto.text.Text.parse(n.string()?.trim()) }
-    if r.get("offlineModeUsernameBlacklist") is .Some(n) {
-        for name in n.strings()? {
-            if !gate.proxy.valid_name(name) { fail BadConfig { why: "${n.path}: \"$name\" is no player name" } }
-            for other in c.reserved_names { if other.eq_ignore_ascii_case(name) { fail BadConfig { why: "${n.path} lists \"$name\" twice" } } }
-            c.reserved_names.push(name.clone())
-        }
-    }
+    c.write_timeout_ms = r.duration_or("writeTimeout", c.write_timeout_ms)?
+    c.shutdown_reason = r.message_or_blank("shutdownReason", c.shutdown_reason)?
+    if r.get("offlineModeUsernameBlacklist") is .Some(n) { c.reserved_names = n.list()? }
     c.reserve_online_names = r.bool_or("offlineModeUsernameBlacklistOnlinePlayers", c.reserve_online_names)?
-    let reason = r.str_or("offlineModeUsernameBlacklistReason", "")?
-    if !reason.trim().is_empty() { c.reserved_reason = gate.proto.text.Text.parse(reason.trim()) }
-    match r.str_or("offlineModeUsernameBlacklistScope", "all")? {
-        "" | "all" => {},
-        "connect" => {
-            // Only for players who come through Connect, which is not ported.
-            if !c.reserved_names.is_empty() || c.reserve_online_names { out.warnings.push("config.offlineModeUsernameBlacklistScope is connect, so no name is reserved") }
-            c.reserved_names = []
-            c.reserve_online_names = false
-        },
-        scope => fail BadConfig { why: "config.offlineModeUsernameBlacklistScope must be all or connect, not \"$scope\"" },
-    }
+    c.reserved_reason = r.message_or("offlineModeUsernameBlacklistReason", c.reserved_reason)?
+    given.names_scope = r.str_or("offlineModeUsernameBlacklistScope", "")?
     if r.get("servers") is .Some(n) {
         for (name, address) in n.entries()? { c.servers.push(gate.proxy.Server { name: name.clone(), address: address.string()? }) }
     }
-    if r.get("try") is .Some(n) { c.fallback = n.strings()? }
+    if r.get("try") is .Some(n) { c.fallback = n.list()? }
     if r.get("forcedHosts") is .Some(n) {
-        for (host, servers) in n.entries()? { c.forced_hosts.push(gate.proxy.ForcedHost { host: host.lower(), servers: servers.strings()? }) }
+        for (host, servers) in n.entries()? { c.forced_hosts.push(gate.proxy.ForcedHost { host: host.lower(), servers: servers.list()? }) }
     }
-    if r.get("status") is .Some(s) {
-        if s.get("motd") is .Some(n) { c.motd = gate.proto.text.Text.parse(n.string()?.trim()) }
+    if r.section("status")? is .Some(s) {
+        c.motd = s.message_or_blank("motd", c.motd)?
         c.max_players = s.int_or("showMaxPlayers", c.max_players)?
-        c.favicon = s.str_or("favicon", c.favicon)?
+        c.favicon = s.icon_or("favicon", c.favicon)?
         c.version_name = s.str_or("versionName", c.version_name)?
         c.log_pings = s.bool_or("logPingRequests", c.log_pings)?
         c.announce_forge = s.bool_or("announceForge", false)? || c.announce_forge
     }
-    if r.get("compression") is .Some(s) {
-        c.compression_threshold = s.int_or("threshold", c.compression_threshold.to_i64())?.to_i32()
-        let level = s.int_or("level", -1)?
-        if level < -1 || level > 9 { fail BadConfig { why: "config.compression.level must be -1 to 9" } }
-        c.compression_level = level.to_i32()
+    if r.section("compression")? is .Some(s) {
+        c.compression_threshold = s.small_or("threshold", c.compression_threshold)?
+        c.compression_level = s.small_or("level", c.compression_level)?
     }
-    if r.get("forwarding") is .Some(s) {
-        let mode = s.str_or("mode", "legacy")?
-        c.forwarding = match mode.lower() {
-            "none" | "" => .Off,
-            "legacy" => .Legacy,
-            "bungeeguard" => .BungeeGuard,
-            "velocity" => .Velocity,
-            _ => fail BadConfig { why: "config.forwarding.mode has no mode \"$mode\"" },
-        }
-        c.forwarding_secret = s.str_or(if c.forwarding == .BungeeGuard { "bungeeGuardSecret" } else { "velocitySecret" }, "")?
+    if r.section("forwarding")? is .Some(s) {
+        given.forwarding = s.str_or("mode", given.forwarding)?
+        c.forwarding = match given.forwarding { "none" => .Off, "bungeeguard" => .BungeeGuard, "velocity" => .Velocity, _ => .Legacy }
+        let velocity = s.str_or("velocitySecret", "")?
+        let guard = s.str_or("bungeeGuardSecret", "")?
+        given.secrets = !velocity.is_empty() || !guard.is_empty()
+        c.forwarding_secret = if c.forwarding == .BungeeGuard { guard } else { velocity }
     }
-    if r.get("auth") is .Some(s) {
+    if r.section("auth")? is .Some(s) {
         out.session_server = s.str_or("sessionServerUrl", out.session_server)?
-        let bits = s.int_or("privateKeyBits", c.key_bits.to_i64())?
-        if bits < 1024 || bits > 8192 { fail BadConfig { why: "config.auth.privateKeyBits must be 1024 to 8192" } }
-        c.key_bits = bits.to_u32()
+        if out.session_server.is_empty() { fail BadConfig { why: "config.auth.sessionServerUrl is empty" } }
+        given.key_bits = s.int_or("privateKeyBits", 0)?
+        if given.key_bits >= 1024 && given.key_bits <= 8192 { c.key_bits = given.key_bits.to_u32() }
     }
     c.prevent_proxies = r.bool_or("shouldPreventClientProxyConnections", c.prevent_proxies)?
-    if r.get("quota") is .Some(s) {
-        if s.get("connections") is .Some(q) { c.connection_quota = q.quota(c.connection_quota)? }
-        if s.get("logins") is .Some(q) { c.login_quota = q.quota(c.login_quota)? }
+    if r.section("quota")? is .Some(s) {
+        if s.section("connections")? is .Some(q) { c.connection_quota = q.quota(c.connection_quota, mut notes)? }
+        if s.section("logins")? is .Some(q) { c.login_quota = q.quota(c.login_quota, mut notes)? }
     }
-    if r.get("packetLimiter") is .Some(s) {
-        c.packet_limit.interval_ms = s.duration_or("interval", c.packet_limit.interval_ms)?
+    if r.section("packetLimiter")? is .Some(s) {
+        given.limiter_ms = s.signed_duration_or("interval", given.limiter_ms)?
+        c.packet_limit.interval_ms = std.num.max(given.limiter_ms, 0).to_u64()
         c.packet_limit.packets_per_second = s.int_or("packetsPerSecond", c.packet_limit.packets_per_second)?
         c.packet_limit.bytes_per_second = s.int_or("bytesPerSecond", c.packet_limit.bytes_per_second)?
-        if c.packet_limit.interval_ms == 0 { out.warnings.push("config.packetLimiter.interval is 0, which turns the limiter off") }
     }
     c.proxy_protocol = r.bool_or("proxyProtocol", c.proxy_protocol)?
     c.proxy_protocol_backend = r.bool_or("proxyProtocolBackend", c.proxy_protocol_backend)?
-    if r.get("proxyProtocolTrustedProxies") is .Some(n) {
-        c.trusted_proxies = n.strings()?
-        for t in c.trusted_proxies {
-            if !gate.proxy.is_network(t) { fail BadConfig { why: "config.proxyProtocolTrustedProxies: \"$t\" is no address or network" } }
-        }
+    if r.get("proxyProtocolTrustedProxies") is .Some(n) { c.trusted_proxies = n.list()? }
+    if r.section("lite")? is .Some(s) {
+        given.lite = s.bool_or("enabled", false)?
+        c.no_route_message = s.message("noRouteMessage")?
+        c.no_backend_message = s.message("noBackendMessage")?
+        if s.get("routes") is .Some(n) { for route in n.items()? { c.routes.push(route.route(given.lite, mut notes)?) } }
     }
-    if r.get("lite") is .Some(s) {
-        if s.bool_or("enabled", false)? {
-            c.no_route_message = s.message("noRouteMessage")?
-            c.no_backend_message = s.message("noBackendMessage")?
-            if s.get("routes") is .Some(n) { for route in n.items()? { c.routes.push(route.route()?) } }
-            if c.routes.is_empty() { fail BadConfig { why: "config.lite.routes must have at least one route" } }
-            if c.announce_forge { out.warnings.push("Lite passes on the server's own status, so announceForge has no effect") }
-        }
-    }
+    check(c, given, mut notes)
+    // Routes are what turns Lite on.
+    if !given.lite { c.routes = [] }
     for key in MISSING { if r.wanted(key) { out.warnings.push("config.$key is not supported yet and has no effect") } }
-    let top = Node { doc, id: root, path: "" }
     out.reload = !top.bool_or("noAutoReload", false)?
     out.api = top.listener("api", "localhost:8080")?
     out.health = top.listener("healthService", "0.0.0.0:9090")?
-    if r.get("query") is .Some(q) {
+    if out.health is .Some(bind) { if bad_address(bind) is .Some(why) { notes.errors.push("Invalid health probe bind address \"$bind\": $why") } }
+    if out.api is .Some(bind) {
+        if bind.trim().is_empty() { notes.errors.push("api: bind address must not be empty") }
+        else if bad_address(bind) is .Some(why) { notes.errors.push("api: invalid bind \"$bind\": $why") }
+    }
+    if r.section("query")? is .Some(q) {
         if q.bool_or("enabled", false)? {
             let port = q.int_or("port", 25577)?
             if port < 1 || port > 65535 { fail BadConfig { why: "config.query.port must be 1 to 65535" } }
@@ -161,44 +140,107 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
     }
     for key in MISSING_ROOT { if top.wanted(key) { out.warnings.push("$key is not supported yet and has no effect") } }
     out.debug = r.bool_or("debug", false)?
-    for s in c.fallback { need_server(c, s, "try")? }
-    for f in c.forced_hosts { for s in f.servers { need_server(c, s, "forcedHosts")? } }
+    notes.warnings.append_cloned(out.warnings)
+    if !notes.errors.is_empty() { fail invalid(notes.errors, notes.warnings) }
+    if given.names_scope == "connect" {
+        // Only for players who come through Connect, which is not ported.
+        if !c.reserved_names.is_empty() || c.reserve_online_names { notes.warnings.push("config.offlineModeUsernameBlacklistScope is connect, so no name is reserved") }
+        c.reserved_names = []
+        c.reserve_online_names = false
+    }
+    out.warnings = notes.warnings.clone()
     out.proxy = move c
     out
 }
 
-priv fn need_server(c: gate.proxy.Config, name: str, key: str) fails { BadConfig } {
-    if c.server(name) is .None { fail BadConfig { why: "config.$key names the server \"$name\", which config.servers does not have" } }
+/// A config that could be read but not used.
+priv fn invalid(errors: Vec<str>, warnings: Vec<str>) -> BadConfig {
+    BadConfig { why: "config validation failed: ${std.text.join(errors, "; ")}", errors: errors.clone(), warnings: warnings.clone() }
+}
+
+/// The file as YAML. An empty one counts as `{}`.
+priv fn document(text: str) -> yaml.Doc fails { BadConfig } {
+    // JSON is read as JSON first, since YAML reads some of its escapes in another way.
+    let json: Option<std.json.Value> = try std.json.Value.parse(text)
+    let source = if json is .Some(v) { v.encode() } else { text.clone() }
+    let doc = yaml.Doc.parse_all_with(source, yaml.Options { allow_duplicate_keys: false }) catch { e => fail BadConfig { why: "line ${e.line}: ${e.msg}" } }
+    if yaml.Doc.root_id(doc) is .Some(root) { if !yaml.Doc.is_null(doc, root) { return doc } }
+    document("{}")?
 }
 
 /// A value in the file and how to get there, for messages.
-priv struct Node { doc: view yaml.Doc, id: yaml.NodeId, path: str }
+struct Node { doc: view yaml.Doc, id: yaml.NodeId, path: str }
 
-priv fn Node.bad(n: Node, want: str) -> BadConfig { BadConfig { why: "${n.path} must be $want" } }
+fn Node.bad(n: Node, want: str) -> BadConfig { BadConfig { why: "${n.path} must be $want" } }
 
 /// The value under `key`, or `.None` when it is missing or empty.
-priv fn Node.get(n: Node, key: str) -> Option<Node> from { n } {
-    let .Some(found) = yaml.Doc.get(n.doc, n.id, key) else { return .None }
-    let id = yaml.Doc.resolve(n.doc, found) ?? found
+fn Node.get(n: Node, key: str) -> Option<Node> from { n } {
+    let found = yaml.Doc.get(n.doc, n.id, key)
+    if found is .None {
+        for m in n.merged() { if yaml.Doc.get(n.doc, m, key) is .Some(v) { found = .Some(v) } }
+        // Keys of a JSON config may be written in any case.
+        if yaml.Doc.is_flow(n.doc, n.id) { if n.get_any_case(key) is .Some(v) { found = .Some(v) } }
+    }
+    let .Some(alias) = found else { return .None }
+    let id = yaml.Doc.resolve(n.doc, alias) ?? alias
     if yaml.Doc.is_null(n.doc, id) { return .None }
-    .Some(Node { doc: n.doc, id, path: "${n.path}.$key" })
+    .Some(Node { doc: n.doc, id, path: if n.path.is_empty() { key.clone() } else { "${n.path}.$key" } })
 }
 
-priv fn Node.string(n: Node) -> str fails { BadConfig } {
+fn Node.get_any_case(n: Node, key: str) -> Option<yaml.NodeId> {
+    let id = yaml.Doc.first_child(n.doc, n.id)
+    while id is .Some(k) {
+        let value = yaml.Doc.next_child(n.doc, n.id, k)?
+        if (yaml.Doc.as_str(n.doc, k) ?? "").eq_ignore_ascii_case(key) { return .Some(value) }
+        id = yaml.Doc.next_child(n.doc, n.id, value)
+    }
+    .None
+}
+
+/// The maps that `<<` adds to this one, the first one last.
+fn Node.merged(n: Node) -> Vec<yaml.NodeId> {
+    let .Some(alias) = yaml.Doc.get(n.doc, n.id, "<<") else { return [] }
+    let id = yaml.Doc.resolve(n.doc, alias) ?? alias
+    if yaml.Doc.kind(n.doc, id) != .Seq { return [id] }
+    let out: Vec<yaml.NodeId> = []
+    let count = yaml.Doc.child_count(n.doc, id)
+    for i in 0..count {
+        if yaml.Doc.at(n.doc, id, count - 1 - i) is .Some(m) { out.push(yaml.Doc.resolve(n.doc, m) ?? m) }
+    }
+    out
+}
+
+/// Fails when the node is anything else than a map.
+fn Node.need_map(n: Node) fails { BadConfig } {
+    if yaml.Doc.kind(n.doc, n.id) == .Map { return }
+    if n.path.is_empty() { fail BadConfig { why: "the file must hold a map of keys and values" } }
+    fail n.bad("a map of keys and values")
+}
+
+fn Node.section(n: Node, key: str) -> Option<Node> from { n } fails { BadConfig } {
+    let found = n.get(key)
+    if found is .Some(s) { s.need_map()? }
+    found
+}
+
+fn Node.string(n: Node) -> str fails { BadConfig } {
     if yaml.Doc.kind(n.doc, n.id) != .Scalar { fail n.bad("text") }
     let .Some(s) = yaml.Doc.as_str(n.doc, n.id) else { fail n.bad("text") }
     s
 }
 
 /// One string or a list of them.
-priv fn Node.strings(n: Node) -> Vec<str> fails { BadConfig } {
-    if yaml.Doc.kind(n.doc, n.id) != .Seq { return [n.string()?] }
+fn Node.strings(n: Node) -> Vec<str> fails { BadConfig } {
+    if yaml.Doc.kind(n.doc, n.id) != .Seq { [n.string()?] } else { n.list()? }
+}
+
+fn Node.list(n: Node) -> Vec<str> fails { BadConfig } {
     let out: Vec<str> = []
     for item in n.items()? { out.push(item.string()?) }
     out
 }
 
-priv fn Node.items(n: Node) -> Vec<Node> from { n } fails { BadConfig } {
+fn Node.items(n: Node) -> Vec<Node> from { n } fails { BadConfig } {
     if yaml.Doc.kind(n.doc, n.id) != .Seq { fail n.bad("a list") }
     let out: Vec<Node> = []
     for i in 0..yaml.Doc.child_count(n.doc, n.id) {
@@ -209,7 +251,7 @@ priv fn Node.items(n: Node) -> Vec<Node> from { n } fails { BadConfig } {
 }
 
 /// Whether a feature is switched on: `true`, a filled list, or a section with `enabled: true`.
-priv fn Node.wanted(n: Node, key: str) -> bool {
+fn Node.wanted(n: Node, key: str) -> bool {
     let .Some(v) = n.get(key) else { return false }
     match yaml.Doc.kind(v.doc, v.id) {
         .Seq => yaml.Doc.child_count(v.doc, v.id) > 0,
@@ -219,58 +261,100 @@ priv fn Node.wanted(n: Node, key: str) -> bool {
 }
 
 /// A text for players, or `.None` when the key is missing. An empty string stays an empty text.
-priv fn Node.message(n: Node, key: str) -> Option<gate.proto.text.Text> fails { BadConfig } {
+/// It is JSON or has `§` codes. A JSON config may hold the component itself.
+fn Node.message(n: Node, key: str) -> Option<gate.proto.text.Text> fails { BadConfig } {
     let .Some(v) = n.get(key) else { return .None }
-    .Some(gate.proto.text.Text.parse(v.string()?.trim()))
+    if yaml.Doc.kind(v.doc, v.id) == .Map {
+        let w = std.json.Writer.new()
+        put(mut w, v.doc, .Some(v.id), .None)
+        return .Some(gate.proto.text.Text { json: (move w).finish() })
+    }
+    let s = v.string()?.trim().clone()
+    let json: Option<std.json.Value> = try std.json.Value.parse(s)
+    if s.starts_with("{") && json is .None { fail v.bad("valid JSON when it starts with a brace") }
+    if json is .Some(.Object { .. }) { return .Some(gate.proto.text.Text { json: s }) }
+    if json is .Some(.Str(inner)) { return .Some(gate.proto.text.Text.coded(inner)) }
+    .Some(gate.proto.text.Text.coded(s))
+}
+
+/// Like `message`, but an empty text counts as none given.
+fn Node.message_or(n: Node, key: str, or: gate.proto.text.Text) -> gate.proto.text.Text fails { BadConfig } {
+    let given = n.message(key)?
+    if given is .Some(t) { if t != gate.proto.text.Text.coded("") { return t.clone() } }
+    or.clone()
+}
+
+/// Like `message`, but a key without a value means no text at all.
+fn Node.message_or_blank(n: Node, key: str, or: gate.proto.text.Text) -> gate.proto.text.Text fails { BadConfig } {
+    let given = n.message(key)?
+    if given is .Some(t) { t.clone() } else if yaml.Doc.get(n.doc, n.id, key) is .Some(_) { gate.proto.text.Text.coded("") } else { or.clone() }
+}
+
+fn Node.icon_or(n: Node, key: str, or: str) -> str fails { BadConfig } {
+    let icon = n.str_or(key, or)?
+    if icon.is_empty() && n.get(key) is .Some(_) { fail BadConfig { why: "favicon: invalid format: " } }
+    icon
 }
 
 /// Permission nodes, or patterns of them.
-priv fn Node.nodes(n: Node) -> Vec<str> fails { BadConfig } {
-    let out = n.strings()?
-    for s in out { if !gate.proxy.is_node(s) { fail BadConfig { why: "${n.path}: \"$s\" is no permission such as gate.command.server, gate.command.* or *" } } }
+fn Node.nodes(n: Node, mut notes: Notes) -> Vec<str> fails { BadConfig } {
+    let out = n.list()?
+    for i in 0..out.len() {
+        if !gate.proxy.is_node(out[i]) { notes.err("Invalid ${n.path}[$i] pattern \"${out[i]}\": use a node, a trailing wildcard such as gate.command.* or *") }
+    }
     out
 }
 
 /// Permission nodes by player id or name.
-priv fn Node.grants(n: Node) -> Vec<gate.proxy.Grant> fails { BadConfig } {
+fn Node.grants(n: Node, mut notes: Notes) -> Vec<gate.proxy.Grant> fails { BadConfig } {
     let out: Vec<gate.proxy.Grant> = []
+    let keys: Vec<str> = []
     for (key, nodes) in n.entries()? {
-        let .Some(player) = gate.proxy.player_key(key) else { fail BadConfig { why: "${n.path}: \"$key\" is no player id or name" } }
-        for g in out { if g.player == player { fail BadConfig { why: "${n.path} lists \"$key\" twice" } } }
-        out.push(gate.proxy.Grant { player, nodes: nodes.nodes()? })
+        let .Some(player) = gate.proxy.player_key(key) else {
+            notes.err("Invalid ${n.path} key \"$key\": use a player UUID or a 2-16 character Minecraft username")
+            continue
+        }
+        let twin = false
+        for i in 0..out.len() {
+            if out[i].player != player { continue }
+            notes.err("Duplicate ${n.path} entries \"${keys[i]}\" and \"$key\" select the same player")
+            twin = true
+        }
+        if twin { continue }
+        let list = Node { doc: nodes.doc, id: nodes.id, path: "${n.path}[\"$key\"]" }
+        out.push(gate.proxy.Grant { player, nodes: list.nodes(mut notes)? })
+        keys.push(key.clone())
     }
     out
 }
 
 /// The `bind` address of a section that is enabled.
-priv fn Node.listener(n: Node, key: str, or: str) -> Option<str> fails { BadConfig } {
-    let .Some(s) = n.get(key) else { return .None }
+fn Node.listener(n: Node, key: str, or: str) -> Option<str> fails { BadConfig } {
+    let .Some(s) = n.section(key)? else { return .None }
     if !s.bool_or("enabled", false)? { return .None }
     .Some(s.str_or("bind", or)?)
 }
 
-priv fn Node.quota(n: Node, or: gate.proxy.QuotaConfig) -> gate.proxy.QuotaConfig fails { BadConfig } {
+fn Node.quota(n: Node, or: gate.proxy.QuotaConfig, mut notes: Notes) -> gate.proxy.QuotaConfig fails { BadConfig } {
     let q = or.clone()
     q.enabled = n.bool_or("enabled", or.enabled)?
-    if n.get("ops") is .Some(v) {
-        let ops: Option<f64> = try std.num.parse_f64(v.string()?)
-        let .Some(f) = ops else { fail v.bad("a number") }
-        q.per_second = f
-    }
+    if n.get("ops") is .Some(v) { q.per_second = v.number()? }
     let burst = n.int_or("burst", or.burst.to_i64())?
     let max = n.int_or("maxEntries", or.max_entries.to_i64())?
-    if q.enabled && (!(q.per_second > 0.0) || burst < 1 || max < 1) { fail n.bad("made of ops above 0, and burst and maxEntries of at least 1") }
     if q.enabled {
-        q.burst = burst.to_u64()
-        q.max_entries = max.to_u64()
+        if q.per_second <= 0.0 { notes.err("Invalid quota ops ${short(q.per_second)}, use a number > 0") }
+        if burst < 1 { notes.err("Invalid quota burst $burst, use a number >= 1") }
+        if max < 1 { notes.err("Invalid quota max entries $max, use a number >= 1") }
     }
+    q.burst = std.num.max(burst, 0).to_u64()
+    q.max_entries = std.num.max(max, 0).to_u64()
     q
 }
 
-priv fn Node.route(n: Node) -> gate.proxy.Route fails { BadConfig } {
+/// `lite` is whether the route is in use, so that its strategy matters.
+fn Node.route(n: Node, lite: bool, mut notes: Notes) -> gate.proxy.Route fails { BadConfig } {
     let hosts: Vec<str> = if n.get("host") is .Some(v) { v.strings()? } else { [] }
     let backends: Vec<str> = if n.get("backend") is .Some(v) { v.strings()? } else { [] }
-    if hosts.is_empty() || backends.is_empty() { fail n.bad("a route with a host and a backend") }
     let r = gate.proxy.Route { hosts, backends }
     let strategy = n.str_or("strategy", "")?
     r.strategy = match strategy {
@@ -279,91 +363,115 @@ priv fn Node.route(n: Node) -> gate.proxy.Route fails { BadConfig } {
         "round-robin" => .RoundRobin,
         "least-connections" => .LeastConnections,
         "lowest-latency" => .LowestLatency,
-        _ => fail BadConfig { why: "${n.path}.strategy has no strategy \"$strategy\"" },
+        _ => {
+            if lite { notes.err("Route ${n.path[(n.path.rfind("[") ?? 0) + 1..n.path.len() - 1]}: invalid strategy '$strategy', allowed: [sequential random round-robin least-connections lowest-latency]") }
+            .Sequential
+        },
     }
     // `0` means the default here, and anything negative means no cache.
-    if n.get("cachePingTTL") is .Some(v) {
-        let ttl = v.string()?
-        if ttl.starts_with("-") { r.cache_ping_ms = 0 } else {
-            let ms = n.duration_or("cachePingTTL", 0)?
-            if ms > 0 { r.cache_ping_ms = ms }
-        }
-    }
+    let ttl = n.signed_duration_or("cachePingTTL", 0)?
+    if ttl != 0 { r.cache_ping_ms = std.num.max(ttl, 0).to_u64() }
     r.no_backend_message = n.message("noBackendMessage")?
     r.proxy_protocol = n.bool_or("proxyProtocol", false)?
     r.tcp_shield = n.bool_or("tcpShieldRealIP", false)? || n.bool_or("realIP", false)?
     r.rewrite_host = n.bool_or("modifyVirtualHost", false)?
-    if n.get("fallback") is .Some(f) {
+    if n.section("fallback")? is .Some(f) {
         let st = gate.proxy.Status { protocol: 0, version_name: "", motd: f.message("motd")? ?? gate.proto.text.Text.plain("") }
-        if f.get("version") is .Some(v) {
+        if f.section("version")? is .Some(v) {
             st.version_name = v.str_or("name", "")?
-            st.protocol = v.int_or("protocol", 0)?.to_i32()
+            st.protocol = v.small_or("protocol", 0)?
         }
-        if f.get("players") is .Some(p) {
+        if f.section("players")? is .Some(p) {
             st.online = p.int_or("online", 0)?
             st.max = p.int_or("max", 0)?
         }
-        st.favicon = f.str_or("favicon", "")?
+        st.favicon = f.icon_or("favicon", "")?
+        if f.section("modInfo")? is .Some(m) { st.extra = m.mod_info()? }
         r.fallback = .Some(st)
     }
     r
 }
 
-priv fn Node.entries(n: Node) -> Vec<(str, Node)> from { n } fails { BadConfig } {
-    if yaml.Doc.kind(n.doc, n.id) != .Map { fail n.bad("a list of names and values") }
+/// The mods of a fallback answer, as old Forge clients read them.
+fn Node.mod_info(n: Node) -> str fails { BadConfig } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", n.str_or("type", "")?)
+    w.key("modList")
+    w.begin_array()
+    let key = if n.get("mods") is .Some(_) { "mods" } else { "modList" }
+    if n.get(key) is .Some(mods) {
+        for m in mods.items()? {
+            w.begin_object()
+            w.field_str("modid", m.str_or("id", m.str_or("modid", "")?)?)
+            w.field_str("version", m.str_or("version", "")?)
+            w.end_object()
+        }
+    }
+    w.end_array()
+    w.end_object()
+    "\"modinfo\":${(move w).finish()}"
+}
+
+fn Node.entries(n: Node) -> Vec<(str, Node)> from { n } fails { BadConfig } {
+    n.need_map()?
     let out: Vec<(str, Node)> = []
-    let key = yaml.Doc.first_child(n.doc, n.id)
-    while key is .Some(k) {
-        let .Some(value) = yaml.Doc.next_child(n.doc, n.id, k) else { break }
-        let name = yaml.Doc.as_str(n.doc, k) ?? ""
-        out.push((name.clone(), Node { doc: n.doc, id: value, path: "${n.path}.$name" }))
-        key = yaml.Doc.next_child(n.doc, n.id, value)
+    let maps: Vec<yaml.NodeId> = [n.id]
+    maps.append_cloned(n.merged())
+    for id in maps {
+        let key = yaml.Doc.first_child(n.doc, id)
+        while key is .Some(k) {
+            let .Some(value) = yaml.Doc.next_child(n.doc, id, k) else { break }
+            let name = yaml.Doc.as_str(n.doc, k) ?? ""
+            if name != "<<" && !out.any({ e => e.0 == name }) {
+                out.push((name.clone(), Node { doc: n.doc, id: yaml.Doc.resolve(n.doc, value) ?? value, path: "${n.path}.$name" }))
+            }
+            key = yaml.Doc.next_child(n.doc, id, value)
+        }
     }
     out
 }
 
-priv fn Node.str_or(n: Node, key: str, or: str) -> str fails { BadConfig } {
+fn Node.str_or(n: Node, key: str, or: str) -> str fails { BadConfig } {
     if n.get(key) is .Some(v) { v.string()? } else { or.clone() }
 }
 
-priv fn Node.bool_or(n: Node, key: str, or: bool) -> bool fails { BadConfig } {
+fn Node.bool_or(n: Node, key: str, or: bool) -> bool fails { BadConfig } {
     let .Some(v) = n.get(key) else { return or }
-    let .Some(b) = yaml.Doc.as_bool(v.doc, v.id) else { fail v.bad("true or false") }
-    b
+    if yaml.Doc.as_bool(v.doc, v.id) is .Some(b) { return b }
+    // Older YAML knows more words.
+    match v.string()? {
+        "y" | "Y" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" => true,
+        "n" | "N" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => false,
+        _ => fail v.bad("true or false"),
+    }
 }
 
-priv fn Node.int_or(n: Node, key: str, or: i64) -> i64 fails { BadConfig } {
-    let .Some(v) = n.get(key) else { return or }
-    let .Some(i) = yaml.Doc.as_i64(v.doc, v.id) else { fail v.bad("a whole number") }
-    i
+fn Node.number(n: Node) -> f64 fails { BadConfig } {
+    let plain = yaml.Doc.scalar_style(n.doc, n.id) == .Plain
+    let .Some(x) = number(n.string()?) else { fail n.bad("a number") }
+    if !plain { fail n.bad("a number without quotes") }
+    x
+}
+
+fn Node.int_or(n: Node, key: str, or: i64) -> i64 fails { BadConfig } {
+    if n.get(key) is .Some(v) { v.number()?.to_i64() } else { or }
+}
+
+fn Node.small_or(n: Node, key: str, or: i32) -> i32 fails { BadConfig } {
+    std.num.clamp(n.int_or(key, or.to_i64())?, -2147483648, 2147483647).to_i32()
+}
+
+/// Like `signed_duration_or`, with anything negative as `0`.
+fn Node.duration_or(n: Node, key: str, or: u64) -> u64 fails { BadConfig } {
+    std.num.max(n.signed_duration_or(key, or.to_i64())?, 0).to_u64()
 }
 
 /// Milliseconds from Go's notation (`1m30s`, `500ms`) or a plain number of milliseconds.
-priv fn Node.duration_or(n: Node, key: str, or: u64) -> u64 fails { BadConfig } {
+fn Node.signed_duration_or(n: Node, key: str, or: i64) -> i64 fails { BadConfig } {
     let .Some(v) = n.get(key) else { return or }
-    let .Some(ms) = duration_ms(v.string()?) else { fail v.bad("a duration such as 5s") }
+    let text = v.string()?
+    if yaml.Doc.scalar_style(v.doc, v.id) == .Plain { if number(text) is .Some(x) { return x.to_i64() } }
+    let .Some(ms) = duration_ms(text) else { fail v.bad("a duration such as 5s") }
     ms
-}
-
-pub fn duration_ms(s: str) -> Option<u64> {
-    let total = 0u64
-    let i = 0u64
-    if s.is_empty() || s.len() > 32 { return .None }
-    while i < s.len() {
-        let from = i
-        while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1 }
-        if i == from || i - from > 12 { return .None }
-        let parsed: Option<u64> = try std.num.parse_u64(s[from..i])
-        let count = parsed?
-        let unit_from = i
-        while i < s.len() && s.byte(i) >= 'a' { i += 1 }
-        total += count * match s[unit_from..i] {
-            "h" => 3600000,
-            "m" => 60000,
-            "s" => 1000,
-            "ms" | "" => 1,
-            _ => return .None,
-        }
-    }
-    .Some(total)
 }

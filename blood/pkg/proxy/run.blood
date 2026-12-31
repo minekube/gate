@@ -13,7 +13,7 @@ pub fn run(config: Config)
     fails { RunError }
 {
     let (host, port) = split_address(config.bind)
-    let addr = std.sys.SocketAddr.parse_ip(if host.is_empty() { "0.0.0.0" } else { host }, port) catch { _ => fail RunError.BadAddress { bind: config.bind.clone() } }
+    let addr = std.sys.SocketAddr.parse_ip(if host.is_empty() { "0.0.0.0" } else if host == "localhost" { "127.0.0.1" } else { host }, port) catch { _ => fail RunError.BadAddress { bind: config.bind.clone() } }
     let loops = if config.workers == 0 { std.tasks.Tasks.width() } else { config.workers }
     let listeners = Vec.new_linear<std.os.Fd>()
     defer close_listeners(move listeners)

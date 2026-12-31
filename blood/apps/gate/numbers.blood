@@ -1,0 +1,61 @@
+/// Numbers and durations as Go reads them.
+namespace gate.config
+
+priv const LARGEST: f64 = 9.0e18
+
+/// A YAML number: `5`, `-1.5`, `1e3`, `1_000`, `0x10`, or `010`, which is 8.
+priv fn number(text: str) -> Option<f64> {
+    let s = text.replace("_", "").lower()
+    let minus = s.starts_with("-")
+    let digits = if minus || s.starts_with("+") { s[1..s.len()].clone() } else { s.clone() }
+    if digits.is_empty() || !((digits.byte(0) >= '0' && digits.byte(0) <= '9') || digits.byte(0) == '.') { return .None }
+    let (base, from) = if digits.starts_with("0x") { (16u64, 2u64) } else if digits.starts_with("0b") { (2u64, 2u64) } else if digits.starts_with("0o") { (8u64, 2u64) } else { (8u64, 1u64) }
+    let x: Option<f64> = if digits.starts_with("0") && digits.len() > from { whole(digits[from..digits.len()], base) } else { .None }
+    if x is .None { x = try std.num.parse_f64(digits) }
+    let v = x?
+    if v > LARGEST { return .None }
+    .Some(if minus { -v } else { v })
+}
+
+priv fn whole(digits: str, base: u64) -> Option<f64> {
+    let total = 0.0
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        let d = (if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { 99u8 }).to_u64()
+        if d >= base { return .None }
+        total = total * base.to_f64() + d.to_f64()
+    }
+    .Some(total)
+}
+
+/// Milliseconds from Go's notation. A part of a millisecond counts as a whole one.
+pub fn duration_ms(text: str) -> Option<i64> {
+    let minus = text.starts_with("-")
+    let s = if minus || text.starts_with("+") { text[1..text.len()].clone() } else { text.clone() }
+    if s == "0" { return .Some(0) }
+    if s.is_empty() { return .None }
+    let nanos = 0.0
+    let i = 0u64
+    while i < s.len() {
+        let from = i
+        while i < s.len() && ((s.byte(i) >= '0' && s.byte(i) <= '9') || s.byte(i) == '.') { i += 1 }
+        let count: Option<f64> = try std.num.parse_f64(s[from..i])
+        let unit = i
+        while i < s.len() && !((s.byte(i) >= '0' && s.byte(i) <= '9') || s.byte(i) == '.') { i += 1 }
+        nanos += count? * match s[unit..i] {
+            "h" => 3600.0e9,
+            "m" => 60.0e9,
+            "s" => 1.0e9,
+            "ms" => 1.0e6,
+            "us" | "µs" | "μs" => 1.0e3,
+            "ns" => 1.0,
+            _ => return .None,
+        }
+    }
+    if nanos > LARGEST { return .None }
+    let ms = (nanos.to_i64() + 999999) / 1000000
+    .Some(if minus { -ms } else { ms })
+}
+
+/// The number as Go prints it: `5`, not `5.0`.
+priv fn short(x: f64) -> str { if x == x.to_i64().to_f64() { "${x.to_i64()}" } else { "$x" } }

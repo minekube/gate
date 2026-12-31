@@ -1,0 +1,63 @@
+namespace gate.config
+
+/// What is found wrong with `text` under `config:`.
+priv fn errors(text: str) -> Vec<str> {
+    match (try parse("config:\n  $text\n")) {
+        .Ok(_) => [],
+        .Err(e) => if e.errors.is_empty() { [e.why.clone()] } else { e.errors.clone() },
+    }
+}
+
+test "errors have Gate's words" {
+    for (text, want) in [
+        ("bind: localhost", "Invalid bind \"localhost\": address localhost: missing port in address"),
+        ("bind: '::1'", "Invalid bind \"::1\": address ::1: too many colons in address"),
+        ("bind: ''", "Bind is empty"),
+        ("servers: {a: x}", "Invalid address \"x\" for server \"a\": address x: missing port in address"),
+        ("servers: {a: '[::1:5'}", "Invalid address \"[::1:5\" for server \"a\": address [::1:5: missing ']' in address"),
+        ("try: [b]", "Fallback/try server \"b\" must be registered under servers"),
+        ("forcedHosts: {h.com: [b]}", "Forced host \"h.com\" server \"b\" must be registered under servers"),
+        ("compression: {level: 10}", "Unsupported compression level 10: must be -1..9"),
+        ("auth: {privateKeyBits: 512}", "Invalid auth.privateKeyBits 512, must be between 1024 and 8192 (or unset for the default)"),
+        ("forwarding: {mode: Legacy}", "Unknown forwarding mode \"Legacy\", must be one of none,legacy,velocity,bungeeguard"),
+        ("quota: {logins: {ops: 0}}", "Invalid quota ops 0, use a number > 0"),
+        ("permissions: {deny: {Bob: ['*.a']}}", "Invalid config.permissions.deny[\"Bob\"][0] pattern \"*.a\": use a node, a trailing wildcard such as gate.command.* or *"),
+        ("lite: {enabled: true}", "No routes configured"),
+        ("lite: {enabled: true, routes: [{host: a, backend: 'b:x'}]}", "Route 0: backend 0: failed to parse address: invalid port \"x\" in address \"b:x\""),
+    ] {
+        let found = errors(text)
+        assert found.len() == 1
+        assert found[0] == "java: $want"
+    }
+    assert errors("quota: {connections: {ops: 0, burst: 0, maxEntries: 0}}\n  servers: {'-a': 'x:1'}").len() == 4
+}
+
+test "Lite leaves out the checks of what it ignores" {
+    let .Ok(s) = (try parse("config:\n  lite: {enabled: true, routes: [{host: '*.a', backend: '$$2:1'}]}\n  servers: {a: x}\n  forwarding: {mode: zz}\n  onlineMode: no\n")) else { return assert false }
+    // Forwarding, servers, onlineMode and the parameter that no wildcard fills.
+    assert s.warnings.len() == 4
+}
+
+test "values are read as Go reads them" {
+    for (text, ms) in [("5", 5i64), ("1.5h", 5400000), ("1m30s", 90000), (".5s", 500), ("+3s", 3000), ("1e3", 1000), ("-1s", 0), ("'0'", 0), ("100us", 1)] {
+        let .Ok(s) = (try parse("config: {readTimeout: $text}")) else { return assert false }
+        assert s.proxy.read_timeout_ms.to_i64() == ms
+    }
+    for bad in ["'5'", "''", "5 s", "5x", "1h2", "s", "true"] { assert errors("readTimeout: $bad").len() == 1 }
+    for (text, n) in [("5.7", 5i64), ("0x10", 16), ("1_000", 1000), ("010", 8), ("-1", -1)] {
+        let .Ok(s) = (try parse("config: {status: {showMaxPlayers: $text}}")) else { return assert false }
+        assert s.proxy.max_players == n
+    }
+    for bad in ["status: {showMaxPlayers: '5'}", "status: 5", "onlineMode: 0", "try: a", "servers: [a]", "bind: a:1\n  bind: b:1", "shutdownReason: '{'"] { assert errors(bad).len() == 1 }
+    let .Ok(s) = (try parse("a: &q {ops: 7, burst: 2}\nconfig: {quota: {logins: {<<: *q, burst: 3}}, onlineMode: Off, status: {motd: 'R&D', versionName: }}")) else { return assert false }
+    assert s.proxy.login_quota.per_second == 7.0 && s.proxy.login_quota.burst == 3 && !s.proxy.online_mode && s.proxy.motd.json.contains("R&D")
+}
+
+test "a config may be empty or JSON" {
+    for text in ["", "config:", "# nothing", "bind: 'a:1'"] {
+        let .Ok(s) = (try parse(text)) else { return assert false }
+        assert s.proxy.bind == "0.0.0.0:25565"
+    }
+    let .Ok(s) = (try parse("{\"Config\":{\"BIND\":\"a:1\",\"status\":{\"motd\":{\"text\":\"\\ud83d\\ude00\"}}}}")) else { return assert false }
+    assert s.proxy.bind == "a:1" && s.proxy.motd.json.contains("😀")
+}

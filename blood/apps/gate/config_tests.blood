@@ -12,11 +12,11 @@ test "Lite settings are read" {
 }
 
 test "limits are read and bad values refused" {
-    let .Ok(s) = (try parse("config:\n  quota: {connections: {ops: 0.5, burst: 7}, logins: {enabled: false}}\n  packetLimiter: {interval: 2s, packetsPerSecond: 0}\n  proxyProtocolTrustedProxies: [10.0.0.0/8, '::1']\n  bedrock: true\nconnect: {enabled: true}\napi: {enabled: false}\n")) else { assert false; return }
+    let .Ok(s) = (try parse("config:\n  quota: {connections: {ops: 0.5, burst: 7}, logins: {enabled: false}}\n  packetLimiter: {interval: 2s, packetsPerSecond: 0}\n  proxyProtocolTrustedProxies: [10.0.0.0/8, '::1']\napi: {enabled: false}\n")) else { assert false; return }
     assert s.proxy.connection_quota.per_second == 0.5 && s.proxy.connection_quota.burst == 7 && s.proxy.connection_quota.enabled
     assert !s.proxy.login_quota.enabled
     assert s.proxy.packet_limit.interval_ms == 2000 && s.proxy.packet_limit.packets_per_second == 0
-    assert s.warnings.len() == 2
+    assert s.warnings.len() == 1
     for bad in ["quota: {logins: {ops: 0}}", "proxyProtocolTrustedProxies: [10.0.0.0/99]", "lite: {enabled: true}", "lite: {enabled: true, routes: [{host: a}]}", "lite: {enabled: true, routes: [{host: a, backend: b, strategy: best}]}"] {
         assert (try parse("config:\n  $bad\n")).is_err()
     }
@@ -26,7 +26,7 @@ test "command permissions are read and typos refused" {
     let id = "069a79f4-44e9-4726-a5be-fca90e38aaf5"
     let .Ok(s) = (try parse("config:\n  requireBuiltinCommandPermissions: true\n  announceProxyCommands: false\n  builtinCommandRefusedMessage: 'no {node}'\n  permissions:\n    default: [gate.command.server]\n    players: {${id.replace("-", "").upper()}: ['*'], Notch: [gate.command.*]}\n    deny: {$id: [gate.command.send]}\n")) else { assert false; return }
     let c = s.proxy
-    assert s.warnings.is_empty() && c.require_permissions && !c.announce_commands && c.refused_message.json.contains("no {node}")
+    assert s.warnings.len() == 1 && c.require_permissions && !c.announce_commands && c.refused_message.json.contains("no {node}")
     let p = c.permissions
     assert p.default.len() == 1 && p.players.len() == 2 && p.players[0].player == id && p.players[1].player == "notch" && p.deny[0].player == id
     for bad in ["default: ['gate.*.send']", "default: ['gate..send']", "players: {'not a name': ['*']}", "deny: {Notch: ['*'], notch: ['*']}"] {
@@ -45,14 +45,14 @@ test "Forge and BungeeCord settings are read" {
     let .Ok(plain) = (try parse("config: {}\n")) else { assert false; return }
     assert plain.proxy.bungee_channel && !plain.proxy.announce_forge
     let .Ok(old) = (try parse("config: {announceForge: true, bungeePluginChannelEnabled: false}\n")) else { assert false; return }
-    assert old.proxy.announce_forge && !old.proxy.bungee_channel && old.warnings.is_empty()
+    assert old.proxy.announce_forge && !old.proxy.bungee_channel && old.warnings.len() == 1
     let .Ok(new) = (try parse("config: {status: {announceForge: true}}\n")) else { assert false; return }
     assert new.proxy.announce_forge
 }
 
 test "listeners besides the proxy are read" {
     let .Ok(off) = (try parse("config: {query: {port: 1}}\napi: {bind: 'x:1'}\n")) else { return assert false }
-    assert off.query is .None && off.api is .None && off.health is .None && off.reload && off.warnings.is_empty()
+    assert off.query is .None && off.api is .None && off.health is .None && off.reload && off.warnings.len() == 1
     let .Ok(on) = (try parse("config: {query: {enabled: true, showPlugins: true}}\napi: {enabled: true}\nhealthService: {enabled: true, bind: 'localhost:1'}\nnoAutoReload: true\n")) else { return assert false }
     assert on.query == .Some(Query { port: 25577, show_plugins: true }) && on.api is .Some("localhost:8080") && on.health is .Some("localhost:1") && !on.reload
     assert (try parse("config: {query: {enabled: true, port: 0}}\n")).is_err()
