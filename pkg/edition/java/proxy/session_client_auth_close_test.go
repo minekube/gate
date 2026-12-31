@@ -84,7 +84,7 @@ func newAuthCloseTestHandler(
 		false,
 		"",
 		deps,
-	).(*authSessionHandler)
+	)
 }
 
 func TestAuthHandlerActivatedAbortsWhenClosedInProfileEvent(t *testing.T) {
@@ -181,7 +181,7 @@ func TestAuthHandlerRechecksActiveBeforeRegisterConnection(t *testing.T) {
 		false,
 		"",
 		deps,
-	).(*authSessionHandler)
+	)
 
 	player := newConnectedPlayer(
 		client,

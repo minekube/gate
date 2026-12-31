@@ -923,7 +923,39 @@ func (p *Proxy) playerByName(username string) *connectedPlayer {
 	return player
 }
 
+// nameReservedByOnlinePlayer reports whether offlineModeUsernameBlacklistOnlinePlayers
+// refuses the player: it is not authenticated, and an authenticated player with
+// another id is online with the same name.
+//
+// It is part of the registration, not of the check of the login packet against
+// offlineModeUsernameBlacklist, for two reasons: the authenticated player may come
+// online while this login is under way, and the name of a Bedrock player is only
+// final after GameProfileRequestEvent.
+func (p *Proxy) nameReservedByOnlinePlayer(player *connectedPlayer) bool {
+	p.muP.RLock()
+	defer p.muP.RUnlock()
+	return p.nameReservedByOnlinePlayerLocked(player)
+}
+
+func (p *Proxy) nameReservedByOnlinePlayerLocked(player *connectedPlayer) bool {
+	c := p.config()
+	if !c.OfflineModeUsernameBlacklistOnlinePlayers || player.authenticated {
+		return false
+	}
+	if c.OfflineModeUsernameBlacklistScope == config.OfflineModeUsernameBlacklistScopeConnect &&
+		!connectTunnelIngress(player.MinecraftConn) {
+		return false
+	}
+	existing := p.playerNames[strings.ToLower(player.Username())]
+	return existing != nil && existing.authenticated && existing.ID() != player.ID() &&
+		// Closed or being kicked is not online, see supersedableRegistration.
+		existing.Active() && !existing.disconnecting.Load()
+}
+
 func (p *Proxy) canRegisterConnection(player *connectedPlayer) bool {
+	if p.nameReservedByOnlinePlayer(player) {
+		return false
+	}
 	c := p.config()
 	if c.OnlineMode && c.OnlineModeKickExistingPlayers {
 		return true
@@ -1050,6 +1082,13 @@ func (p *Proxy) registerConnection(player *connectedPlayer) bool {
 
 	for attempt := 0; attempt < maxRegisterConnectionAttempts; attempt++ {
 		p.muP.Lock()
+		// Neither branch below protects the authenticated player: they only compare
+		// ids when existing players are kicked, and otherwise supersede a player who
+		// has not reached play yet.
+		if p.nameReservedByOnlinePlayerLocked(player) {
+			p.muP.Unlock()
+			return false
+		}
 		if c.OnlineModeKickExistingPlayers {
 			existing := p.playerIDs[player.ID()]
 			if existing != nil && existing != player {

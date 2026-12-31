@@ -50,7 +50,7 @@ func newAuthRaceTestHandler(registrar playerRegistrar) (*authSessionHandler, *te
 		false,
 		"",
 		deps,
-	).(*authSessionHandler)
+	)
 	return h, client
 }
 

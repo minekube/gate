@@ -144,6 +144,11 @@ type connectedPlayer struct {
 	bundleHandler       *resourcepack.BundleDelimiterHandler
 	chatQueue           *chatQueue
 	handshakeIntent     packet.HandshakeIntent
+	// authenticated is true if the login proved who the player is: with Mojang, which
+	// is onlineMode, or because the connection supplied an identity that was
+	// authenticated elsewhere, as a Connect tunnel does for Java and Bedrock players.
+	// It is false for a player who only claimed a name. Set before registration.
+	authenticated bool
 	// This field is true if this connection is being disconnected
 	// due to another connection logging in with the same GameProfile.
 	disconnectDueToDuplicateConnection atomic.Bool
