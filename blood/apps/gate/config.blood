@@ -23,7 +23,7 @@ pub struct Settings {
 }
 
 /// Settings of the Go version that are not ported. They matter only when switched on.
-priv const MISSING: [str; 4] = ["via", "bedrock", "offlineModeUsernameBlacklistOnlinePlayers", "offlineModeUsernameBlacklist"]
+priv const MISSING: [str; 2] = ["via", "bedrock"]
 priv const MISSING_ROOT: [str; 1] = ["connect"]
 
 /// Turns the text of a config file into settings. Missing keys keep their defaults.
@@ -60,6 +60,26 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
         c.write_timeout_ms = if n.string()?.starts_with("-") { 0 } else { r.duration_or("writeTimeout", 0)? }
     }
     if r.get("shutdownReason") is .Some(n) { c.shutdown_reason = gate.proto.text.Text.parse(n.string()?.trim()) }
+    if r.get("offlineModeUsernameBlacklist") is .Some(n) {
+        for name in n.strings()? {
+            if !gate.proxy.valid_name(name) { fail BadConfig { why: "${n.path}: \"$name\" is no player name" } }
+            for other in c.reserved_names { if other.eq_ignore_ascii_case(name) { fail BadConfig { why: "${n.path} lists \"$name\" twice" } } }
+            c.reserved_names.push(name.clone())
+        }
+    }
+    c.reserve_online_names = r.bool_or("offlineModeUsernameBlacklistOnlinePlayers", c.reserve_online_names)?
+    let reason = r.str_or("offlineModeUsernameBlacklistReason", "")?
+    if !reason.trim().is_empty() { c.reserved_reason = gate.proto.text.Text.parse(reason.trim()) }
+    match r.str_or("offlineModeUsernameBlacklistScope", "all")? {
+        "" | "all" => {},
+        "connect" => {
+            // Only for players who come through Connect, which is not ported.
+            if !c.reserved_names.is_empty() || c.reserve_online_names { out.warnings.push("config.offlineModeUsernameBlacklistScope is connect, so no name is reserved") }
+            c.reserved_names = []
+            c.reserve_online_names = false
+        },
+        scope => fail BadConfig { why: "config.offlineModeUsernameBlacklistScope must be all or connect, not \"$scope\"" },
+    }
     if r.get("servers") is .Some(n) {
         for (name, address) in n.entries()? { c.servers.push(gate.proxy.Server { name: name.clone(), address: address.string()? }) }
     }
@@ -72,6 +92,7 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
         c.max_players = s.int_or("showMaxPlayers", c.max_players)?
         c.favicon = s.str_or("favicon", c.favicon)?
         c.version_name = s.str_or("versionName", c.version_name)?
+        c.log_pings = s.bool_or("logPingRequests", c.log_pings)?
         c.announce_forge = s.bool_or("announceForge", false)? || c.announce_forge
     }
     if r.get("compression") is .Some(s) {

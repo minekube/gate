@@ -262,7 +262,7 @@ pub fn Status.json(st: Status) -> str {
 
 // Login
 
-priv fn valid_name(name: str) -> bool {
+pub fn valid_name(name: str) -> bool {
     if name.len() < 2 || name.len() > 16 { return false }
     for i in 0..name.len() {
         let b = name.byte(i)

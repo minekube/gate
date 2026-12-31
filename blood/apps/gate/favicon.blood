@@ -1,0 +1,33 @@
+/// Server icons given as a file.
+namespace gate.config
+
+priv const URL: str = "data:image/"
+priv const MAX_ICON: u64 = 1048576
+priv const PNG: [u8; 8] = [0x89, 'P', 'N', 'G', 13, 10, 26, 10]
+
+/// `parse`, with the icon files the text names in place of their paths.
+pub fn load(text: str) -> Settings needs { std.sys.Fs } fails { BadConfig } {
+    let s = parse(text)?
+    s.proxy.favicon = icon(s.proxy.favicon, mut s.warnings)?
+    for i in 0..s.proxy.routes.len() {
+        if s.proxy.routes[i].fallback is .Some(f) {
+            let status = f.clone()
+            status.favicon = icon(status.favicon, mut s.warnings)?
+            s.proxy.routes[i].fallback = .Some(status)
+        }
+    }
+    s
+}
+
+priv fn icon(value: str, mut warnings: Vec<str>) -> str needs { std.sys.Fs } fails { BadConfig } {
+    if value.is_empty() || value.starts_with(URL) { return value.clone() }
+    let raw: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(value, MAX_ICON)
+    let .Some(b) = raw else { fail BadConfig { why: "cannot read the icon $value" } }
+    let png = b.view_of()
+    if png.len() < 24 || png[0..8] != PNG { fail BadConfig { why: "the icon $value is no PNG file" } }
+    // The size follows the first chunk's name.
+    let r = gate.proto.wire.Reader.new(png[16..24])
+    let (width, height) = (r.i32() ?? 0, r.i32() ?? 0)
+    if width != 64 || height != 64 { warnings.push("the icon $value is ${width}x$height, but clients show only 64x64") }
+    "data:image/png;base64,${std.enc.base64_str(png, std.enc.Base64.Standard)}"
+}
