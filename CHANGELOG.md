@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.88.0](https://github.com/minekube/gate/compare/v0.87.7...v0.88.0) (2026-12-31)
+
+
+### Features
+
+* **lite:** add configurable disconnect messages ([33ff771](https://github.com/minekube/gate/commit/33ff771a8dfee5712851330648a1231fdee912ca))
+* **lite:** apply the disconnect messages without a restart ([7596a35](https://github.com/minekube/gate/commit/7596a354eeaaae8b58731f9ab1b2f230188741d4))
+
+
+### Bug Fixes
+
+* **lite:** keep the connection close silent unless a message is set ([0852b13](https://github.com/minekube/gate/commit/0852b1378464f50d55bba3f15fa634671d5e83ec))
+* **lite:** read the login packet before sending the disconnect message ([4f1c7cf](https://github.com/minekube/gate/commit/4f1c7cf942381a2de6c5619fba039246c62ae922))
+* send named colors in the login disconnect to clients before 1.16 ([7b828e3](https://github.com/minekube/gate/commit/7b828e32bf8f5b1ff8476a9c7181510e511ac9ca))
+
 ## [0.87.7](https://github.com/minekube/gate/compare/v0.87.6...v0.87.7) (2026-12-31)
 
 
