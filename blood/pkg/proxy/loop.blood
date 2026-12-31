@@ -10,7 +10,7 @@ priv const SOCKETS: u64 = 3
 priv const LINGER: u64 = 2 * SECOND
 priv const STOP_GRACE: u64 = 3 * SECOND
 
-priv struct Loop {
+struct Loop {
     worker: u64,
     sessions: Vec<Session> = [],
     used: Vec<bool> = [],

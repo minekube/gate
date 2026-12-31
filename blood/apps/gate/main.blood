@@ -124,8 +124,8 @@ priv fn run(path: str, text: str, settings: gate.config.Settings, secrets: gate.
                 // Geyser stops after the proxy, with a moment to tell its players why.
                 if settings.bedrock is .Some(c) { if c.managed.is_some() && !over { let _ = try std.tasks.sleep(std.time.millis(500)) } }
                 std.tasks.Task.cancel(extras)
-                if std.tasks.Task.join(move geyser) is .Err(e) { if over { std.Log.error("Bedrock support failed: ${e.why}"); return 1 } }
                 std.tasks.Task.cancel(translator)
+                if std.tasks.Task.join(move geyser) is .Err(e) { if over { std.Log.error("Bedrock support failed: ${e.why}"); return 1 } }
                 match ended {
                     .Ok(_) => 0,
                     .Err(e) => {
