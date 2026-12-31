@@ -61,7 +61,7 @@ pub fn Program.run(p: Program, check: () -> bool, tell: (State) -> ()) needs { s
 
 /// Runs the program once. Answers how it ended.
 priv fn Program.once(p: Program, check: () -> bool, tell: (State) -> ()) -> str needs { std.sys.Process, std.sys.Clock, std.Log, std.tasks.Tasks } fails { std.sys.IoError } {
-    // On Windows a program ends with the one that started it.
+    // On Windows a program ends with the one that started it, and cannot be asked to end.
     let windows = std.os.target() is .Windows
     let c = std.sys.command(if windows { p.path.clone() } else { "/bin/sh" })
     if !windows { c.args = ["-c", WATCH, p.name.clone(), p.path.clone()] }
@@ -92,6 +92,11 @@ priv fn Program.once(p: Program, check: () -> bool, tell: (State) -> ()) -> str 
     if why is .None && !std.tasks.scope_cancelled() {
         // Its output ended, so it is gone or about to be.
         if (try child.wait_within(SECOND)) is .Ok(.Some(_)) { let _ = try child.write_all(std.bytes.of_str("\n").view_of()) }
+    }
+    if windows && (why.is_some() || std.tasks.scope_cancelled()) {
+        std.sys.IoChild.abort(move child)
+        out.log()
+        return why ?? "it was stopped"
     }
     let end = std.sys.IoChild.close(move child)?
     out.rest.push_str(end.stdout)

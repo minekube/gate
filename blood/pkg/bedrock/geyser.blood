@@ -31,7 +31,7 @@ pub fn Here.look(c: Config) -> Here needs { std.sys.Env, std.sys.Fs, std.sys.FsS
 }
 
 /// `path` as seen from any folder.
-priv fn Here.whole(h: Here, path: str) -> str { if std.path.is_abs(path) || h.folder.is_empty() { path.clone() } else { std.path.join(h.folder, path) } }
+priv fn Here.whole(h: Here, path: str) -> str { if std.path.is_abs_in(std.path.host_flavor(), path) || h.folder.is_empty() { path.clone() } else { std.path.join(h.folder, path) } }
 
 /// Lets Bedrock players in until the task is cancelled, and runs Geyser if the config says so.
 pub fn serve(c: Config, here: Here) needs { gate.crypto.Sys, gate.proxy.Players, http.Client, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } fails { Broken } {
@@ -62,7 +62,7 @@ priv fn java_command(j: Java) -> Vec<str> {
 priv fn make_key(path: str) needs { std.sys.Fs, std.sys.Random, std.Log } fails { Broken } {
     if std.sys.Fs.exists(path) ?? false { return }
     let key = std.sys.Random.bytes(16) catch { _ => fail Broken { why: "there are no random bytes for the Floodgate key" } }
-    let folder = std.path.parent(path) ?? ""
+    let folder = std.path.parent_in(std.path.host_flavor(), path) ?? ""
     if !folder.is_empty() { let _ = try std.sys.Fs.make_dir_all(folder) }
     write(path, key.view_of(), 0o600) catch { e => fail Broken { why: "cannot write the Floodgate key $path: ${e.kind}" } }
     std.Log.info("made the Floodgate key $path")
