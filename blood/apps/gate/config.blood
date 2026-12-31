@@ -3,11 +3,19 @@ namespace gate.config
 
 pub struct BadConfig { pub why: str }
 
-/// Turns the text of a config file into the proxy's settings. Missing keys keep their defaults.
-pub fn parse(text: str) -> gate.proxy.Config fails { BadConfig } {
+/// Everything in the file: the library's settings and those only this program has.
+pub struct Settings {
+    pub proxy: gate.proxy.Config = gate.proxy.Config {},
+    pub session_server: str = gate.mojang.SESSION_SERVER,
+    pub debug: bool = false,
+}
+
+/// Turns the text of a config file into settings. Missing keys keep their defaults.
+pub fn parse(text: str) -> Settings fails { BadConfig } {
     let doc = yaml.Doc.parse(text) catch { e => fail BadConfig { why: "line ${e.line}: ${e.msg}" } }
+    let out = Settings {}
     let c = gate.proxy.Config {}
-    let .Some(root) = yaml.Doc.root_id(doc) else { return c }
+    let .Some(root) = yaml.Doc.root_id(doc) else { return out }
     let r = Node { doc, id: yaml.Doc.get(doc, root, "config") ?? root, path: "config" }
     c.bind = r.str_or("bind", c.bind)?
     c.online_mode = r.bool_or("onlineMode", c.online_mode)?
@@ -53,9 +61,17 @@ pub fn parse(text: str) -> gate.proxy.Config fails { BadConfig } {
             fail BadConfig { why: "config.forwarding needs a secret for mode \"$mode\"" }
         }
     }
+    if r.get("auth") is .Some(s) {
+        out.session_server = s.str_or("sessionServerUrl", out.session_server)?
+        let bits = s.int_or("privateKeyBits", c.key_bits.to_i64())?
+        if bits < 1024 || bits > 8192 { fail BadConfig { why: "config.auth.privateKeyBits must be 1024 to 8192" } }
+        c.key_bits = bits.to_u32()
+    }
+    out.debug = r.bool_or("debug", false)?
     for s in c.fallback { need_server(c, s, "try")? }
     for f in c.forced_hosts { for s in f.servers { need_server(c, s, "forcedHosts")? } }
-    c
+    out.proxy = move c
+    out
 }
 
 priv fn need_server(c: gate.proxy.Config, name: str, key: str) fails { BadConfig } {

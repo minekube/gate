@@ -1,0 +1,11 @@
+/// Checks online mode logins with Mojang's session server, or one that speaks its protocol.
+Package {
+    name: "gate.mojang"
+    version: "0.1.0"
+    src: "."
+    deps: [
+        Dep { name: "gate.proto" }
+        Dep { name: "gate.proxy", allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
