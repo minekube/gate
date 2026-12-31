@@ -11,7 +11,7 @@ Package {
         Dep { name: "gate.proto" }
         Dep { name: "gate.crypto", allow_ffi: true }
         Dep { name: "gate.proxy", allow_ffi: true }
-        Dep { name: "gate.query", caps: [.Clock, .Net, .Random], allow_ffi: true }
+        Dep { name: "gate.query", caps: [.Clock, .Net, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "gate.rpc", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "gate.api", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "gate.connect", caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Process], allow_ffi: true }

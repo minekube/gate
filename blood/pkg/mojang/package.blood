@@ -5,7 +5,7 @@ Package {
     src: "."
     deps: [
         Dep { name: "gate.proto" }
-        Dep { name: "gate.proxy", allow_ffi: true }
+        Dep { name: "gate.proxy", caps: [.Clock, .Net, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }
