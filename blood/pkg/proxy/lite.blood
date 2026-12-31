@@ -64,8 +64,8 @@ priv fn Session.lite_next(mut s: Session, fixed: Fixed) needs { Hub, gate.crypto
                 continue
             }
         }
-        // The client's next packets are for the server, not for the proxy.
-        s.client.held = !s.lite.status
+        // A player's next packets are for the server. A ping waits for its answer.
+        s.client.held = true
         s.lite.started = now
         s.dial(fixed, 0, backend, backend)
         return
@@ -87,11 +87,12 @@ priv fn Session.lite_answer(mut s: Session, json: str) needs { gate.crypto.Sys }
     let b = std.bytes.Bytes.new()
     gate.proto.wire.put_str(mut b, json)
     s.client.send(.StatusResponse, b)
+    s.client.held = false
 }
 
 priv fn Session.lite_refuse(mut s: Session, message: Option<gate.proto.text.Text>) {
     s.lite.refusal = message.clone()
-    if message is .Some(m) { if m.json != gate.proto.text.Text.plain("").json { return } }
+    if message is .Some(m) { if m.json != gate.proto.text.Text.plain("").json && m.json != gate.proto.text.Text.parse("").json { return } }
     s.client.closing = true
 }
 

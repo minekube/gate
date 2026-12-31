@@ -179,32 +179,32 @@ priv fn Loop.client_ready(mut l: Loop, slot: u64, e: std.sys.PollEvent, fixed: F
         if io is Io.Done && l.sessions[slot].client.raw {
             l.sessions[slot].links[0].conn.tx.push_bytes(l.scratch.view_of())
         } else if io is Io.Done {
-            let now = std.sys.Clock.now()
-            l.sessions[slot].seen = now
-            if l.sessions[slot].header && !l.sessions[slot].take_header(fixed) {
-                l.settle(slot, fixed, mut net)
-                return
-            }
-            while !l.sessions[slot].client.closing && !l.sessions[slot].client.held {
-                match (try l.sessions[slot].client.next()) {
-                    .Ok(.Some(packet)) => {
-                        if l.sessions[slot].meter.exceeded(fixed.config.packet_limit, packet.len(), now) {
-                            std.Log.info("${l.sessions[slot].player.address} sends too many packets")
-                            l.sessions[slot].client.closing = true
-                            break
-                        }
-                        l.sessions[slot].on_client(fixed, packet.view_of())
-                    },
-                    .Ok(.None) => break,
-                    .Err(err) => {
-                        std.Log.debug("closed after a malformed frame from ${l.sessions[slot].player.address}: $err")
-                        l.sessions[slot].client.closing = true
-                    },
-                }
-            }
+            l.sessions[slot].seen = std.sys.Clock.now()
         }
     }
     l.settle(slot, fixed, mut net)
+}
+
+/// Handles every packet of the client that has arrived, as long as the client may be read.
+priv fn Session.hear(mut s: Session, fixed: Fixed) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+    if s.header && !s.take_header(fixed) { return }
+    while !s.client.closing && !s.client.held && !s.client.raw {
+        match (try s.client.next()) {
+            .Ok(.Some(packet)) => {
+                if s.meter.exceeded(fixed.config.packet_limit, packet.len(), std.sys.Clock.now()) {
+                    std.Log.info("${s.player.address} sends too many packets")
+                    s.client.closing = true
+                    return
+                }
+                s.on_client(fixed, packet.view_of())
+            },
+            .Ok(.None) => return,
+            .Err(e) => {
+                std.Log.debug("closed after a malformed frame from ${s.player.address}: $e")
+                s.client.closing = true
+            },
+        }
+    }
 }
 
 /// Reads the PROXY header in front of the first packet. Answers whether packets may follow now.
@@ -271,7 +271,8 @@ fn Session.drain(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hub, gate
     }
 }
 
-/// Brings a session's sockets in line with its state: closes, dials, sends, and says what to wait for.
+/// Handles the client's packets, then brings the session's sockets in line with its state: closes,
+/// dials, sends, and says what to wait for.
 fn Loop.settle(mut l: Loop, slot: u64, fixed: Fixed, mut net: Sockets) needs { Events, Hub, gate.crypto.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } {
     if (try l.try_settle(slot, fixed, mut net)) is .Err(e) {
         std.Log.error("lost a player to a socket error: $e")
@@ -286,6 +287,8 @@ priv fn Loop.try_settle(mut l: Loop, slot: u64, fixed: Fixed, mut net: Sockets) 
     let again = true
     while again && !l.sessions[slot].client.closing {
         again = false
+        // Packets that came while the client was held back wait here too.
+        l.sessions[slot].hear(fixed)
         for i in 0..2u64 {
             if l.attempts[slot][i] != l.sessions[slot].links[i].attempt {
                 net.drop(base + 1 + i)
