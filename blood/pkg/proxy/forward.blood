@@ -13,11 +13,19 @@ priv fn forge_marker(host: str) -> str {
     ""
 }
 
-/// The host name alone: lower case, no Forge marker, no trailing dot.
+/// The host name alone: lower case, without what Forge, TCPShield or 26.4 clients append.
 priv fn clean_host(host: str) -> str {
     let end = host.len() - forge_marker(host).len()
-    while end > 0 && host.byte(end - 1) == '.' { end -= 1 }
-    host[0..end].lower()
+    for i in 0..end {
+        if host.byte(i) == '?' || (host.byte(i) == '/' && host[i..end].starts_with("///")) {
+            end = i
+            break
+        }
+    }
+    let start = 0u64
+    while end > start && host.byte(end - 1) == '.' { end -= 1 }
+    while start < end && host.byte(start) == '.' { start += 1 }
+    host[start..end].lower()
 }
 
 /// The host to put in the handshake with a server.

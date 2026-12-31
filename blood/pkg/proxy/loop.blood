@@ -72,7 +72,7 @@ fn serve(worker: u64, listener: std.os.Fd, fixed: Fixed) needs { Events, Hub, ga
         l.freed.clear()
         for e in events {
             if e.token.raw == LISTENER {
-                l.accept(listener, mut net)
+                l.accept(listener, fixed, mut net)
             } else if e.token.raw == WAKE {
                 for letter in move Hub.collect(worker) {
                     let Letter { to, mail } = move letter
@@ -90,7 +90,7 @@ fn serve(worker: u64, listener: std.os.Fd, fixed: Fixed) needs { Events, Hub, ga
     }
 }
 
-fn Loop.accept(mut l: Loop, listener: std.os.Fd, mut net: Sockets) needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.Log } {
+fn Loop.accept(mut l: Loop, listener: std.os.Fd, fixed: Fixed, mut net: Sockets) needs { Hub, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.Log } {
     loop {
         let fd: std.os.Fd = match (try std.sys.Net.accept_nonblocking(listener)) {
             .Ok(fd) => move fd,
@@ -104,11 +104,18 @@ fn Loop.accept(mut l: Loop, listener: std.os.Fd, mut net: Sockets) needs { std.o
                 return
             },
         }
-        let address = peer_text(fd)
+        let (address, port) = peer(fd)
+        if !fixed.config.proxy_protocol && Hub.too_many(false, fixed.config.connection_quota, address, std.sys.Clock.now()) {
+            std.Log.info("$address connects too often")
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
         let slot = l.free.pop() ?? l.sessions.len()
         l.turn += 1
         let at = Address { worker: l.worker, slot, turn: l.turn }
         let s = Session.new(at, address, std.sys.Clock.now())
+        s.port = port
+        s.header = fixed.config.proxy_protocol
         if slot == l.sessions.len() {
             l.sessions.push(move s)
             l.used.push(true)
@@ -127,8 +134,8 @@ fn Loop.accept(mut l: Loop, listener: std.os.Fd, mut net: Sockets) needs { std.o
     }
 }
 
-/// The address of who is connected to `fd`, or empty when the system does not say.
-priv fn peer_text(fd: std.os.Fd) -> str needs { std.os.Libc } {
+/// The address and port of who is connected to `fd`, or nothing when the system does not say.
+priv fn peer(fd: std.os.Fd) -> (str, u16) needs { std.os.Libc } {
     let sin = std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0u8; 120] }
     let len = std.os.SockLen { len: 128 }
     let peer: Result<std.sys.SocketAddr, std.os.Errno> = try {
@@ -139,9 +146,9 @@ priv fn peer_text(fd: std.os.Fd) -> str needs { std.os.Libc } {
         .Ok(a) => {
             let text = a.ip().text()
             // An IPv4 client on a dual-stack socket.
-            if text.starts_with("::ffff:") && text.contains(".") { text[7..text.len()].clone() } else { move text }
+            (if text.starts_with("::ffff:") && text.contains(".") { text[7..text.len()].clone() } else { move text }, a.port())
         },
-        .Err(_) => "",
+        .Err(_) => ("", 0),
     }
 }
 
@@ -164,11 +171,25 @@ priv fn Loop.client_ready(mut l: Loop, slot: u64, e: std.sys.PollEvent, fixed: F
         }
         // Whatever a finished client still sends is read and ignored.
         if l.linger[slot] != 0 { return }
-        if io is Io.Done {
-            l.sessions[slot].seen = std.sys.Clock.now()
-            while !l.sessions[slot].client.closing {
+        if io is Io.Done && l.sessions[slot].client.raw {
+            l.sessions[slot].links[0].conn.tx.push_bytes(l.scratch.view_of())
+        } else if io is Io.Done {
+            let now = std.sys.Clock.now()
+            l.sessions[slot].seen = now
+            if l.sessions[slot].header && !l.sessions[slot].take_header(fixed) {
+                l.settle(slot, fixed, mut net)
+                return
+            }
+            while !l.sessions[slot].client.closing && !l.sessions[slot].client.held {
                 match (try l.sessions[slot].client.next()) {
-                    .Ok(.Some(packet)) => l.sessions[slot].on_client(fixed, packet.view_of()),
+                    .Ok(.Some(packet)) => {
+                        if l.sessions[slot].meter.exceeded(fixed.config.packet_limit, packet.len(), now) {
+                            std.Log.info("${l.sessions[slot].player.address} sends too many packets")
+                            l.sessions[slot].client.closing = true
+                            break
+                        }
+                        l.sessions[slot].on_client(fixed, packet.view_of())
+                    },
                     .Ok(.None) => break,
                     .Err(err) => {
                         std.Log.debug("closed after a malformed frame from ${l.sessions[slot].player.address}: $err")
@@ -179,6 +200,31 @@ priv fn Loop.client_ready(mut l: Loop, slot: u64, e: std.sys.PollEvent, fixed: F
         }
     }
     l.settle(slot, fixed, mut net)
+}
+
+/// Reads the PROXY header in front of the first packet. Answers whether packets may follow now.
+priv fn Session.take_header(mut s: Session, fixed: Fixed) -> bool needs { Hub, std.Log } {
+    let h = read_header(s.client.rx.pending())
+    if h is .Partial { return false }
+    s.header = false
+    if h is .Invalid { s.client.closing = true }
+    if h is .Present { size, address, port } {
+        s.client.rx.skip(size)
+        let own: Vec<str> = []
+        for n in TRUSTED_PROXIES { own.push(n.clone()) }
+        if !in_networks(s.player.address, if fixed.config.trusted_proxies.is_empty() { own } else { fixed.config.trusted_proxies }) {
+            std.Log.info("${s.player.address} sent a PROXY header but is not trusted")
+            s.client.closing = true
+        } else if !address.is_empty() {
+            s.player.address = address.clone()
+            s.port = port
+        }
+    }
+    if !s.client.closing && Hub.too_many(false, fixed.config.connection_quota, s.player.address, s.seen) {
+        std.Log.info("${s.player.address} connects too often")
+        s.client.closing = true
+    }
+    !s.client.closing
 }
 
 priv fn Loop.link_ready(mut l: Loop, slot: u64, i: u64, e: std.sys.PollEvent, fixed: Fixed, mut net: Sockets) needs { Events, Hub, gate.crypto.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } {
@@ -192,7 +238,11 @@ priv fn Loop.link_ready(mut l: Loop, slot: u64, i: u64, e: std.sys.PollEvent, fi
         if failed is .Some(why) { l.sessions[slot].unreachable(fixed, i, why) } else { l.sessions[slot].connected(fixed, i) }
     } else if e.readable || e.hangup {
         let io = if net.fds[token] is .Some(fd) { l.sessions[slot].links[i].conn.fill(fd, mut l.scratch) } else { Io.Closed }
-        if io is Io.Done { l.sessions[slot].links[i].seen = std.sys.Clock.now() }
+        if io is Io.Done && l.sessions[slot].links[i].conn.raw {
+            l.sessions[slot].client.tx.push_bytes(l.scratch.view_of())
+        } else if io is Io.Done {
+            l.sessions[slot].links[i].seen = std.sys.Clock.now()
+        }
         l.sessions[slot].drain(fixed, i)
         if io is Io.Closed && l.sessions[slot].links[i].attempt == l.attempts[slot][i] {
             l.sessions[slot].link_lost(fixed, i, red("The connection to ${l.sessions[slot].links[i].server} was closed."))
@@ -204,7 +254,7 @@ priv fn Loop.link_ready(mut l: Loop, slot: u64, i: u64, e: std.sys.PollEvent, fi
 /// Handles every packet of link `i` that has arrived, as long as the link may be read.
 fn Session.drain(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     let attempt = s.links[i].attempt
-    while !s.client.closing && !s.links[i].held && s.links[i].attempt == attempt {
+    while !s.client.closing && !s.links[i].held && !s.links[i].conn.raw && s.links[i].attempt == attempt {
         match (try s.links[i].conn.next()) {
             .Ok(.Some(packet)) => s.on_server(fixed, i, packet.view_of()),
             .Ok(.None) => return,
@@ -239,6 +289,7 @@ priv fn Loop.try_settle(mut l: Loop, slot: u64, fixed: Fixed, mut net: Sockets) 
             let dial = std.mem.replace<Option<std.sys.SocketAddr>>(mut l.sessions[slot].links[i].dial, .None)
             if dial is .Some(addr) {
                 again = true
+                l.sessions[slot].links[i].target = .Some(addr)
                 match (try std.sys.Net.connect_start(addr)) {
                     .Ok(started) => match move started {
                         .Connected(fd) => {
@@ -260,6 +311,7 @@ priv fn Loop.try_settle(mut l: Loop, slot: u64, fixed: Fixed, mut net: Sockets) 
             }
         }
     }
+    if l.sessions[slot].client.raw && !l.sessions[slot].client.closing { return l.settle_pipe(slot, mut net)? }
     for i in 0..2u64 {
         if !net.has(base + 1 + i) { continue }
         // What the server was still told goes out before a player leaves.
@@ -287,8 +339,39 @@ priv fn Loop.try_settle(mut l: Loop, slot: u64, fixed: Fixed, mut net: Sockets) 
         return
     }
     let want: u8 = if io is Io.Blocked { WRITE } else { 0 }
-    if !l.sessions[slot].client.closing && l.sessions[slot].links[0].conn.queued() < HIGH_WATER && l.sessions[slot].links[1].conn.queued() < HIGH_WATER { want |= READ }
+    if !l.sessions[slot].client.closing && !l.sessions[slot].client.held && l.sessions[slot].links[0].conn.queued() < HIGH_WATER && l.sessions[slot].links[1].conn.queued() < HIGH_WATER { want |= READ }
     net.watch(base, want)?
+}
+
+/// The same for joined Lite connections. When one side has sent its last, the other is told so, and
+/// what still travels the other way arrives.
+priv fn Loop.settle_pipe(mut l: Loop, slot: u64, mut net: Sockets) needs { Events, Hub, std.sys.Net, std.sys.Poll, std.Log } fails { std.sys.IoError } {
+    let base = slot * SOCKETS
+    let a = if net.fds[base] is .Some(fd) { l.sessions[slot].client.pass_on(fd, l.sessions[slot].links[0].conn.eof) } else { Io.Closed }
+    let b = if net.fds[base + 1] is .Some(fd) { l.sessions[slot].links[0].conn.pass_on(fd, l.sessions[slot].client.eof) } else { Io.Closed }
+    if a is Io.Closed || b is Io.Closed || (l.sessions[slot].client.shut && l.sessions[slot].links[0].conn.shut) {
+        l.sessions[slot].ended()
+        l.release(slot, mut net)
+        return
+    }
+    let client = l.sessions[slot].client.queued()
+    let server = l.sessions[slot].links[0].conn.queued()
+    net.watch(base, pipe_mask(client, server, l.sessions[slot].client.eof))?
+    net.watch(base + 1, pipe_mask(server, client, l.sessions[slot].links[0].conn.eof))?
+}
+
+/// Sends what is queued, and that nothing follows once the `other` side has ended.
+fn Conn.pass_on(mut c: Conn, fd: std.os.Fd, other: bool) -> Io needs { std.sys.Net } {
+    let io = c.flush(fd)
+    if io is Io.Done && other && !c.shut {
+        c.shut = true
+        if (try std.sys.Net.shutdown_write(fd)).is_err() { return Io.Closed }
+    }
+    io
+}
+
+priv fn pipe_mask(own: u64, other: u64, eof: bool) -> u8 {
+    (if own > 0 { WRITE } else { 0 }) | (if !eof && other < HIGH_WATER { READ } else { 0 })
 }
 
 /// Closes all of a session's sockets and frees its slot.

@@ -56,6 +56,15 @@ priv shareable service Hub {
     /// Frees a name and id for the session that replaces their holder.
     fn evict(id: gate.proto.wire.Uuid, name: str)
     fn online() -> u64
+    /// Counts a connection or a login. Answers whether its address had too many.
+    fn too_many(login: bool, config: QuotaConfig, address: str, now: u64) -> bool
+    /// The position of the server a Lite connection should try next.
+    fn pick(strategy: Strategy, host: str, backends: Vec<str>, now: u64) -> u64
+    fn opened(backend: str)
+    fn closed(backend: str)
+    fn measured(backend: str, ns: u64, now: u64)
+    fn remember(key: str, answer: Option<str>, until: u64, now: u64)
+    fn recall(key: str, now: u64) -> Option<Option<str>>
     fn submit(move job: Job)
     /// Waits for work. `.None` once the proxy stops.
     fn next_job() -> Option<Job>
@@ -72,6 +81,9 @@ priv struct Shared {
     /// Positions in `online`.
     by_name: Map<str, u64> = Map.new(),
     by_id: Map<gate.proto.wire.Uuid, u64> = Map.new(),
+    connects: Quota = Quota {},
+    logins: Quota = Quota {},
+    balance: Balance = Balance {},
 }
 
 priv fn Shared.post(mut s: Shared, to: Address, move mail: Mail) {
@@ -205,6 +217,22 @@ pub layer gate.proxy.Players.Live: Players, Hub {
             if s.by_name.get_cloned(name.lower()) is .Some(i) { s.remove(i) }
         }
     }
+    fn too_many(login: bool, config: QuotaConfig, address: str, now: u64) -> bool {
+        shared.with_mutex { mut s =>
+            if login { s.logins.blocked(config, address, now) } else { s.connects.blocked(config, address, now) }
+        }
+    }
+    fn pick(strategy: Strategy, host: str, backends: Vec<str>, now: u64) -> u64 {
+        // The low bits of a nanosecond clock are random enough to spread load.
+        shared.with_mutex { mut s => s.balance.pick(strategy, host, backends, now / 64, now) }
+    }
+    fn opened(backend: str) { shared.with_mutex { mut s => s.balance.opened(backend) } }
+    fn closed(backend: str) { shared.with_mutex { mut s => s.balance.closed(backend) } }
+    fn measured(backend: str, ns: u64, now: u64) { shared.with_mutex { mut s => s.balance.measured(backend, ns, now) } }
+    fn remember(key: str, answer: Option<str>, until: u64, now: u64) {
+        shared.with_mutex { mut s => s.balance.remember(key, answer, until, now) }
+    }
+    fn recall(key: str, now: u64) -> Option<Option<str>> { shared.with_mutex { mut s => s.balance.recall(key, now) } }
     fn online() -> u64 { shared.with_mutex { mut s => s.online.len() } }
     fn submit(move job: Job) { let _ = std.sync.Channel.try_send(jobs, move job) }
     fn next_job() -> Option<Job> {

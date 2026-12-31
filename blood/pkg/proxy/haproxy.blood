@@ -7,6 +7,15 @@ priv const MAX_V1: u64 = 107
 /// Who may send a PROXY header when the config names nobody: loopback and private networks.
 pub const TRUSTED_PROXIES: [str; 8] = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"]
 
+/// Whether `text` is an address or `address/bits`.
+pub fn is_network(text: str) -> bool {
+    let cut = text.find("/") ?? text.len()
+    let ip = std.sys.IpAddr.parse(text[0..cut]) catch { _ => return false }
+    if cut == text.len() { return true }
+    let bits: Option<u16> = try std.num.parse_u16(text[cut + 1..text.len()])
+    if bits is .Some(b) { b.to_u64() <= ip_bytes(ip).len() * 8 } else { false }
+}
+
 /// Whether `address` lies in one of `networks`, each an address or `address/bits`.
 priv fn in_networks(address: str, networks: Vec<str>) -> bool {
     let ip = std.sys.IpAddr.parse(address) catch { _ => return false }

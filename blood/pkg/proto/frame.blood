@@ -26,6 +26,9 @@ pub fn Decoder.feed(mut d: Decoder, data: [u8]) { d.buf.push_bytes(data) }
 /// Bytes received but not yet taken as a packet.
 pub fn Decoder.pending(d: Decoder) -> [u8] from { d } { d.buf.view_range(d.at, d.buf.len()) }
 
+/// Drops the first `n` pending bytes.
+pub fn Decoder.skip(mut d: Decoder, n: u64) { d.at = std.num.min(d.at + n, d.buf.len()) }
+
 /// The next packet (id and data), or `.None` until more bytes arrive. Skips empty frames.
 pub fn Decoder.next(mut d: Decoder) -> Option<Vec<u8>> fails { Error } {
     while true {

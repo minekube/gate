@@ -4,7 +4,7 @@
 /// call `run`. Every hook has a default, so a layer names only what it changes:
 ///
 ///     layer Lobby: gate.proxy.Events {
-///         fn choose_server(p: gate.proxy.Player, _c: gate.proxy.Config) -> Option<str> { .Some("lobby") }
+///         fn choose_server(_player: gate.proxy.Player) -> Option<str> { .Some("lobby") }
 ///     }
 ///
 /// Hooks run on the event loop that serves the player, so they must not block.
@@ -47,6 +47,20 @@ pub struct Config {
     /// Whether the proxy answers `/server` itself.
     pub builtin_commands: bool = true,
     pub shutdown_reason: gate.proto.text.Text = gate.proto.text.Text.parse("§cGate proxy is shutting down...\nPlease reconnect in a moment!"),
+    /// Any route turns the proxy into a Lite one: it only passes connections on, by host name.
+    pub routes: Vec<Route> = [],
+    /// Shown by a Lite proxy when no route matches or no server answers. `.None` just hangs up.
+    pub no_route_message: Option<gate.proto.text.Text> = .None,
+    pub no_backend_message: Option<gate.proto.text.Text> = .None,
+    pub connection_quota: QuotaConfig = QuotaConfig { per_second: 5.0, burst: 10 },
+    pub login_quota: QuotaConfig = QuotaConfig { per_second: 0.4, burst: 3 },
+    pub packet_limit: PacketLimit = PacketLimit {},
+    /// Reads PROXY headers from load balancers in `trusted_proxies`. Anybody else who sends one is
+    /// disconnected. An empty list trusts loopback and private networks.
+    pub proxy_protocol: bool = false,
+    pub trusted_proxies: Vec<str> = [],
+    /// Tells every server the player's address with a PROXY header.
+    pub proxy_protocol_backend: bool = false,
     /// Event loops. `0` takes one per CPU.
     pub workers: u64 = 0,
 }
@@ -81,8 +95,9 @@ pub struct Player {
 pub struct Status {
     pub protocol: i32,
     pub version_name: str,
-    pub online: i64,
-    pub max: i64,
+    pub online: i64 = 0,
+    /// Less than `0` leaves the player counts out.
+    pub max: i64 = -1,
     pub motd: gate.proto.text.Text,
     pub favicon: str = "",
 }

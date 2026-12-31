@@ -20,6 +20,13 @@ struct Conn {
     ciphers: Vec<gate.crypto.Cfb8> = [],
     /// Set once nothing more should be read. The socket closes when `tx` is out.
     closing: bool = false,
+    /// Nothing is read for now.
+    held: bool = false,
+    /// Lite: bytes pass through unread. `eof` is set once this side sent its last.
+    raw: bool = false,
+    eof: bool = false,
+    /// This side was told that no more is coming.
+    shut: bool = false,
 }
 
 @derive(Copy)
@@ -42,7 +49,11 @@ fn Conn.fill(mut c: Conn, fd: std.os.Fd, mut scratch: std.bytes.Bytes) -> Io nee
     scratch.clear()
     match (try std.sys.Net.recv_upto(fd, mut scratch, READ_BYTES)) {
         .Ok(n) => {
-            if n == 0 { return Io.Closed }
+            if n == 0 {
+                c.eof = true
+                return if c.raw { Io.Done } else { Io.Closed }
+            }
+            if c.raw { return Io.Done }
             if !c.ciphers.is_empty() { c.ciphers[0].apply(mut scratch.slice_mut(0, n)) }
             c.rx.feed(scratch.view_of())
             Io.Done
