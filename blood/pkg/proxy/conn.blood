@@ -72,12 +72,25 @@ fn Conn.flush(mut c: Conn, fd: std.os.Fd) -> Io needs { std.sys.Net } {
     while c.sent < c.tx.len() {
         match (try std.sys.Net.send_from(fd, c.tx, c.sent)) {
             .Ok(n) => c.sent += n,
-            .Err(e) => return if e.kind is std.sys.IoKind.WouldBlock || e.is_interrupted() { Io.Blocked } else { Io.Closed },
+            .Err(e) => {
+                if !(e.kind is std.sys.IoKind.WouldBlock || e.is_interrupted()) { return Io.Closed }
+                // A slow reader may never empty the buffer, so what is sent leaves it early.
+                if c.sent >= c.queued() {
+                    c.tx.consume(c.sent)
+                    c.sent = 0
+                }
+                return Io.Blocked
+            },
         }
     }
-    c.tx.clear()
-    c.sent = 0
+    c.forget()
     Io.Done
+}
+
+/// Empties the send buffer. A burst's memory is not kept.
+fn Conn.forget(mut c: Conn) {
+    if c.tx.cap() > 4 * READ_BYTES { c.tx = std.bytes.Bytes.new() } else { c.tx.clear() }
+    c.sent = 0
 }
 
 /// Queues one packet, given as id and data.
@@ -105,6 +118,6 @@ fn Conn.disconnect(mut c: Conn, reason: gate.proto.text.Text) needs { gate.crypt
     let b = std.bytes.Bytes.new()
     // The login packet stays JSON on every version.
     let version = if c.state == .Login { gate.proto.ids.MIN } else { c.protocol }
-    if c.state != .Handshake && c.state != .Status && (try reason.encode(mut b, version)).is_ok() { c.send(.Disconnect, b) }
+    if c.state != .Handshake && c.state != .Status && !c.raw && (try reason.encode(mut b, version)).is_ok() { c.send(.Disconnect, b) }
     c.closing = true
 }

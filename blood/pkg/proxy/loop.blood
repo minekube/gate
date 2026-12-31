@@ -169,7 +169,7 @@ fn Loop.ready(mut l: Loop, e: std.sys.PollEvent, fixed: Fixed, mut net: Sockets)
 priv fn Loop.client_ready(mut l: Loop, slot: u64, e: std.sys.PollEvent, fixed: Fixed, mut net: Sockets) needs { Events, Hub, gate.crypto.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } {
     if e.readable || e.hangup {
         let io = if net.fds[slot * SOCKETS] is .Some(fd) { l.sessions[slot].client.fill(fd, mut l.scratch) } else { Io.Closed }
-        if io is Io.Closed {
+        if io is Io.Closed || (l.linger[slot] != 0 && l.sessions[slot].client.eof) {
             if l.linger[slot] == 0 { l.sessions[slot].ended() }
             l.release(slot, mut net)
             return
@@ -319,7 +319,10 @@ priv fn Loop.try_settle(mut l: Loop, slot: u64, fixed: Fixed, mut net: Sockets) 
             }
         }
     }
-    if l.sessions[slot].client.raw && !l.sessions[slot].client.closing { return l.settle_pipe(slot, mut net)? }
+    if l.sessions[slot].client.raw && !l.sessions[slot].client.closing {
+        l.settle_pipe(slot, mut net)?
+        if !l.sessions[slot].client.closing { return }
+    }
     for i in 0..2u64 {
         if !net.has(base + 1 + i) { continue }
         // What the server was still told goes out before a player leaves.
@@ -357,7 +360,16 @@ priv fn Loop.settle_pipe(mut l: Loop, slot: u64, mut net: Sockets) needs { Event
     let base = slot * SOCKETS
     let a = if net.fds[base] is .Some(fd) { l.sessions[slot].client.pass_on(fd, l.sessions[slot].links[0].conn.eof) } else { Io.Closed }
     let b = if net.fds[base + 1] is .Some(fd) { l.sessions[slot].links[0].conn.pass_on(fd, l.sessions[slot].client.eof) } else { Io.Closed }
-    if a is Io.Closed || b is Io.Closed || (l.sessions[slot].client.shut && l.sessions[slot].links[0].conn.shut) {
+    if b is Io.Closed {
+        // The server is gone, but what it sent before may still be on its way.
+        l.sessions[slot].links[0].conn.forget()
+        l.sessions[slot].links[0].conn.shut = true
+    }
+    if l.sessions[slot].links[0].conn.shut && l.sessions[slot].links[0].conn.eof && !l.sessions[slot].client.eof {
+        l.sessions[slot].client.closing = true
+        return
+    }
+    if a is Io.Closed || (l.sessions[slot].client.shut && l.sessions[slot].links[0].conn.shut) {
         l.sessions[slot].ended()
         l.release(slot, mut net)
         return
