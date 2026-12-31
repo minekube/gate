@@ -3,6 +3,6 @@ A port of Gate (https://github.com/minekube/gate) from Go to Blood.
 
 Gate is licensed under the Apache License 2.0 (see LICENSE). This port is a
 derivative work: its source was rewritten in Blood and modified from
-upstream commit 0f9e721967a8a16fbc6f4f77a4488972d5dd82cd. config.yml,
+upstream commit 06a12ca27e2c0e1d061e6280f470f8154d3f9d64. config.yml,
 pkg/api/gate_service.proto and the packet ids in tools/protocol.txt were taken
 from it and modified.
