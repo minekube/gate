@@ -10,6 +10,13 @@ pub fn merged(text: str, patch: str) -> str fails { BadConfig } {
     (move w).finish()
 }
 
+/// The value `id` as JSON.
+fn json(doc: yaml.Doc, id: yaml.NodeId) -> str {
+    let w = std.json.Writer.new()
+    put(mut w, doc, .Some(id), .None)
+    (move w).finish()
+}
+
 /// Writes `old` with `patch` applied. Either may be missing.
 priv fn put(mut w: std.json.Writer, doc: yaml.Doc, old: Option<yaml.NodeId>, patch: Option<view std.json.Value>) {
     if patch is .Some(p) {

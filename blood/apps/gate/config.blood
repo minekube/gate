@@ -18,6 +18,8 @@ pub struct Settings {
     pub query: Option<Query> = .None,
     /// Translates versions between the proxy and its servers.
     pub via: Option<gate.via.Config> = .None,
+    /// Lets Bedrock players in, who come through Geyser.
+    pub bedrock: Option<gate.bedrock.Config> = .None,
     /// Lets players in through the tunnels of a Connect network.
     pub connect: Option<gate.connect.Config> = .None,
     /// Addresses to listen on, when enabled.
@@ -26,9 +28,6 @@ pub struct Settings {
     /// What the file asks for but this port cannot do.
     pub warnings: Vec<str> = [],
 }
-
-/// Settings that older configs may have but nothing here reads. They matter only when switched on.
-priv const MISSING: [str; 1] = ["bedrock"]
 
 /// Turns the text of a config file into settings. Missing keys keep their defaults.
 pub fn parse(text: str) -> Settings fails { BadConfig } {
@@ -126,7 +125,7 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
     // Routes are what turns Lite on.
     if !given.lite { c.routes = [] }
     if r.section("via")? is .Some(s) { if s.bool_or("enabled", false)? { out.via = s.via(c, mut notes)? } }
-    for key in MISSING { if r.wanted(key) { out.warnings.push("config.$key is not supported yet and has no effect") } }
+    out.bedrock = r.bedrock(mut c, given.forwarding, mut notes)?
     out.connect = top.connect(mut notes)?
     out.reload = !top.bool_or("noAutoReload", false)?
     out.api = top.listener("api", "localhost:8080")?

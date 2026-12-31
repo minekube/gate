@@ -1,0 +1,64 @@
+namespace gate.config
+
+priv const SERVERS: str = "servers: {lobby: 'a:1', games: 'b:1'}"
+
+priv fn bedrock(text: str) -> Option<gate.bedrock.Config> fails { BadConfig } { parse("config:\n  forwarding: {mode: velocity, velocitySecret: x}\n  $SERVERS\n  bedrock: $text\n")?.bedrock.clone() }
+
+test "Bedrock support may be switched on in short" {
+    assert bedrock("false")? is .None && bedrock("{}")? is .None && bedrock("{managed: {engine: java}}")? is .None && bedrock("{managed: false}")? is .None
+    for text in ["true", "{managed: true}", "{enabled: true, managed: {enabled: true}}"] { assert bedrock(text)? == .Some(gate.bedrock.Config { managed: .Some(gate.bedrock.Managed {}) }) }
+    assert bedrock("{enabled: true}")? == .Some(gate.bedrock.Config {})
+    let .Some(own) = bedrock("{enabled: true, geyserListenAddr: '0.0.0.0:1', usernameFormat: '.%s', preserveDotPrefix: true, floodgateKeyPath: ''}")? else { return assert false }
+    assert own.listen == "0.0.0.0:1" && own.username_format == ".%s" && own.keep_dot && own.key_path == "floodgate.pem"
+}
+
+priv fn managed(text: str) -> gate.bedrock.Managed fails { BadConfig, std.NotFound } {
+    let .Some(c) = bedrock("{enabled: true, managed: {enabled: true, $text}}")? else { fail std.NotFound {} }
+    c.managed.clone() ?? fail std.NotFound {}
+}
+
+test "the engine's settings may stand in its section or, as before, directly under managed" {
+    let old = managed("jarUrl: u, dataDir: d, javaPath: j, autoUpdate: false, extraArgs: [a]")?
+    assert old.engine == .Auto && old.java == gate.bedrock.Java { url: "u", folder: "d", java: "j", update: false, args: ["a"] } && old.geyserlite.args.len() == 1
+    let new = managed("engine: Java, dataDir: d, extraArgs: [a], java: {dataDir: e, extraArgs: [b, c]}, configOverrides: {bedrock: {port: 1}, list: [x]}")?
+    assert new.engine == .Java && new.java.folder == "e" && new.java.args.len() == 2 && new.overrides == "{\"bedrock\":{\"port\":1},\"list\":[\"x\"]}"
+    for own in ["version: v1", "geyserlite: {offline: true}", "mode: subprocess", "libraryPath: x"] { assert managed(own)?.engine == .Geyserlite }
+    assert managed("geyserlite: {extraArgs: [a]}")?.engine == .Auto
+    let rite = managed("engine: geyserite, geyserite: {binaryPath: b, version: v, memoryLimit: 1g}")?
+    assert rite.geyserite == gate.bedrock.Geyserite { binary: "b", version: "v", memory: "1g" }
+}
+
+test "servers with Floodgate are named and checked" {
+    let .Ok(s) = (try parse("config:\n  forwarding: {mode: velocity, velocitySecret: x}\n  $SERVERS\n  bedrock: {enabled: true, backendFloodgate: {enabled: true, allowedServers: [Lobby], unlinkedIdentity: floodgate}}\n")) else { return assert false }
+    let .Some(b) = s.bedrock else { return assert false }
+    assert s.proxy.floodgate_servers.len() == 1 && b.link_accounts && b.floodgate_ids
+    for (text, why) in [
+        ("backendFloodgate: {enabled: true, allowedServers: [lobby]}, enabled: false", "java: bedrock.backendFloodgate requires bedrock.enabled"),
+        ("backendFloodgate: {enabled: true}", "java: bedrock.backendFloodgate.allowedServers must not be empty"),
+        ("backendFloodgate: {enabled: true, allowedServers: [lobby, LOBBY]}", "java: Duplicate bedrock.backendFloodgate.allowedServers server \"LOBBY\""),
+        ("backendFloodgate: {enabled: true, allowedServers: [other]}", "java: bedrock.backendFloodgate.allowedServers server \"other\" must be registered under servers"),
+        ("backendFloodgate: {unlinkedIdentity: x}", "bedrock: Invalid backendFloodgate.unlinkedIdentity \"x\", use \"gate\" or \"floodgate\""),
+        ("usernameFormat: x", "bedrock: Username format must contain %s placeholder"),
+        ("managed: {enabled: true, engine: x}", "bedrock: Invalid managed engine \"x\", use \"auto\", \"geyserlite\", \"geyserite\" or \"java\""),
+        ("managed: {enabled: true, mode: x}", "bedrock: Invalid managed mode \"x\", use \"embedded\" or \"subprocess\""),
+    ] {
+        let on = if text.contains("enabled: false") { "" } else { "enabled: true, " }
+        match (try bedrock("{$on$text}")) {
+            .Err(e) => { assert e.errors.len() == 1 && e.errors[0] == why },
+            .Ok(_) => { assert false },
+        }
+    }
+    let legacy = try parse("config: {$SERVERS, bedrock: {enabled: true, backendFloodgate: {enabled: true, allowedServers: [lobby]}}}")
+    if legacy is .Err(e) { assert e.errors[0] == "java: bedrock.backendFloodgate is incompatible with forwarding.mode \"legacy\"" } else { assert false }
+}
+
+test "a missing Floodgate key is made only for a Geyser of our own" {
+    provide { std.sys.Host } {
+        let at = "enabled: true, floodgateKeyPath: /tmp/gate-blood-no-such-key.pem"
+        let own = load("config: {$SERVERS, bedrock: {$at, managed: true}}", Secrets {})?
+        assert own.warnings.any({ w => w.contains("auto-generated") })
+        let other = load("config: {$SERVERS, bedrock: {$at}}", Secrets {})?
+        assert other.warnings.any({ w => w.contains("not found") })
+        assert (try load("config: {$SERVERS, forwarding: {mode: none}, bedrock: {$at, backendFloodgate: {enabled: true, allowedServers: [lobby]}}}", Secrets {})).is_err()
+    }
+}
