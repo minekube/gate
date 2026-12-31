@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.87.6](https://github.com/minekube/gate/compare/v0.87.5...v0.87.6) (2026-12-31)
+
+
+### Bug Fixes
+
+* **config:** keep default timeouts at seconds instead of days ([#1492](https://github.com/minekube/gate/issues/1492)) ([3732c2c](https://github.com/minekube/gate/commit/3732c2c9285debaa2dc3c78a1cecdbd07d25a006))
+
 ## [0.87.5](https://github.com/minekube/gate/compare/v0.87.4...v0.87.5) (2026-12-31)
 
 
