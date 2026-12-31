@@ -1,0 +1,53 @@
+namespace gate.proxy
+
+priv fn someone(protocol: i32) -> Player {
+    Player {
+        profile: Profile {
+            id: gate.proto.wire.Uuid { hi: 0x069a79f444e94726, lo: 0xa5befca90e38aaf5 },
+            name: "Notch",
+            properties: [gate.proto.login.Property { name: "textures", value: "v", signature: "s" }],
+        },
+        protocol,
+        host: "play.example.com",
+        address: "10.0.0.7",
+    }
+}
+
+test "legacy and BungeeGuard forwarding put the player in the host" {
+    let server = Server { name: "lobby", address: "127.0.0.1:25566" }
+    let head = "127.0.0.1:25566\010.0.0.7\0069a79f444e94726a5befca90e38aaf5\0"
+    let textures = r#"{"name":"textures","value":"v","signature":"s"}"#
+    let c = Config {}
+    assert handshake_host(c, server, someone(340), "play.example.com") == "$head[$textures]"
+    c.forwarding = .BungeeGuard
+    c.forwarding_secret = "tok"
+    assert handshake_host(c, server, someone(340), "x") == "$head[$textures,${r#"{"name":"bungeeguard-token","value":"tok"}"#}]"
+}
+
+test "without forwarding a Forge marker survives" {
+    let c = Config { forwarding: .Velocity }
+    let server = Server { name: "lobby", address: "a:1" }
+    assert handshake_host(c, server, someone(758), "Play.Example.com.\0FML2\0") == "play.example.com\0FML2\0"
+    assert clean_host("Play.Example.com.\0FML2\0") == "play.example.com"
+    assert clean_host("") == ""
+}
+
+test "Velocity's answer is signed and picks the format both sides know" {
+    let a: Vec<u8> = velocity_answer("secret", someone(774), .None, gate.proto.wire.Uuid {}, 4)
+    let body = a.view_of()[32..a.len()]
+    assert std.crypto.hmac_sha256_verify(std.bytes.of_str("secret").view_of(), body, a.view_of()[0..32])
+    let r = gate.proto.wire.Reader.new(body)
+    assert r.varint()? == 4
+    assert r.str(64)? == "10.0.0.7"
+    assert r.uuid()? == someone(774).profile.id
+    assert r.str(16)? == "Notch"
+    assert gate.proto.login.read_properties(mut r)?.len() == 1
+    assert r.left() == 0
+
+    assert velocity_version(4, 758, false) == 1
+    assert velocity_version(4, 759, true) == 2
+    assert velocity_version(4, 760, true) == 3
+    assert velocity_version(2, 760, true) == 1
+    assert velocity_version(3, 761, false) == 1
+    assert velocity_version(9, 774, false) == 4
+}

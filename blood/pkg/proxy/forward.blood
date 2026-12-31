@@ -1,0 +1,86 @@
+/// Tells the server who the player really is, in the handshake or in Velocity's signed message.
+namespace gate.proxy
+
+pub const VELOCITY_CHANNEL: str = "velocity:player_info"
+priv const VELOCITY_DEFAULT: i32 = 1
+priv const VELOCITY_WITH_KEY: i32 = 2
+priv const VELOCITY_WITH_KEY_V2: i32 = 3
+priv const VELOCITY_LAZY_SESSION: i32 = 4
+
+/// The Forge marker clients append to the host name, from its first NUL on, or empty.
+priv fn forge_marker(host: str) -> str {
+    for i in 0..host.len() { if host.byte(i) == 0 { return host[i..host.len()].clone() } }
+    ""
+}
+
+/// The host name alone: lower case, no Forge marker, no trailing dot.
+priv fn clean_host(host: str) -> str {
+    let end = host.len() - forge_marker(host).len()
+    while end > 0 && host.byte(end - 1) == '.' { end -= 1 }
+    host[0..end].lower()
+}
+
+/// The host to put in the handshake with a server.
+priv fn handshake_host(config: Config, server: Server, player: Player, raw_host: str) -> str {
+    let marker = forge_marker(raw_host)
+    if config.forwarding != .Legacy && config.forwarding != .BungeeGuard {
+        return "${player.host}$marker"
+    }
+    let w = std.json.Writer.new()
+    w.array { mut a =>
+        for p in player.profile.properties { put_property(mut a, p.name, p.value, p.signature) }
+        for part in marker.split("\0") {
+            if part.starts_with("FML2") || part.starts_with("FML3") || part.starts_with("FORGE") {
+                put_property(mut a, "extraData", "\u{1}$part", "")
+                break
+            }
+            if part == "FML" {
+                put_property(mut a, "extraData", "\u{1}FML\0", "")
+                break
+            }
+        }
+        if config.forwarding == .BungeeGuard { put_property(mut a, "bungeeguard-token", config.forwarding_secret, "") }
+    }
+    "${server.address}\0${player.address}\0${player.profile.id.undashed()}\0${(move w).finish()}"
+}
+
+priv fn put_property(mut a: std.json.Writer, name: str, value: str, signature: str) {
+    a.object { mut o =>
+        o.field_str("name", name)
+        o.field_str("value", value)
+        if !signature.is_empty() { o.field_str("signature", signature) }
+    }
+}
+
+/// The answer to a server's `velocity:player_info` request, signed with the shared secret.
+priv fn velocity_answer(secret: str, player: Player, key: Option<gate.proto.login.PlayerKey>, holder: gate.proto.wire.Uuid, asked: i32) -> Vec<u8> {
+    let version = velocity_version(asked, player.protocol, key.is_some())
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut b, version)
+    gate.proto.wire.put_str(mut b, player.address)
+    gate.proto.wire.put_uuid(mut b, player.profile.id)
+    gate.proto.wire.put_str(mut b, player.profile.name)
+    gate.proto.login.put_properties(mut b, player.profile.properties)
+    if version == VELOCITY_WITH_KEY || version == VELOCITY_WITH_KEY_V2 {
+        if key is .Some(k) { k.encode(mut b) }
+        if version == VELOCITY_WITH_KEY_V2 {
+            gate.proto.wire.put_bool(mut b, !holder.is_nil())
+            if !holder.is_nil() { gate.proto.wire.put_uuid(mut b, holder) }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(std.crypto.hmac_sha256(std.bytes.of_str(secret).view_of(), b.view_of()))
+    out.push_bytes(b.view_of())
+    (move out).into_vec()
+}
+
+/// The newest format both sides know. Chat signing keys only exist from 1.19 to 1.19.2.
+priv fn velocity_version(asked: i32, protocol: i32, has_key: bool) -> i32 {
+    if asked <= VELOCITY_DEFAULT { return VELOCITY_DEFAULT }
+    if protocol >= gate.proto.ids.V1_19_3 {
+        return if asked >= VELOCITY_LAZY_SESSION { VELOCITY_LAZY_SESSION } else { VELOCITY_DEFAULT }
+    }
+    if !has_key { return VELOCITY_DEFAULT }
+    if protocol == gate.proto.ids.V1_19 { return VELOCITY_WITH_KEY }
+    if asked >= VELOCITY_WITH_KEY_V2 { VELOCITY_WITH_KEY_V2 } else { VELOCITY_DEFAULT }
+}

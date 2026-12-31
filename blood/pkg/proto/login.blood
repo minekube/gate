@@ -30,6 +30,12 @@ pub fn Handshake.encode(h: Handshake, mut out: std.bytes.Bytes) {
 @derive(Eq, Show)
 pub struct PlayerKey { pub expires_ms: i64, pub key: Vec<u8>, pub signature: Vec<u8> }
 
+pub fn PlayerKey.encode(k: PlayerKey, mut out: std.bytes.Bytes) {
+    out.push_u64_be(k.expires_ms.to_u64())
+    gate.proto.wire.put_bytes(mut out, k.key.view_of())
+    gate.proto.wire.put_bytes(mut out, k.signature.view_of())
+}
+
 @derive(Eq, Show)
 pub struct Start {
     pub name: str,
@@ -54,11 +60,7 @@ pub fn Start.encode(s: Start, mut out: std.bytes.Bytes, protocol: i32) {
     gate.proto.wire.put_str(mut out, s.name)
     if protocol >= gate.proto.ids.V1_19 && protocol < gate.proto.ids.V1_19_3 {
         gate.proto.wire.put_bool(mut out, s.key.is_some())
-        if s.key is .Some(k) {
-            out.push_u64_be(k.expires_ms.to_u64())
-            gate.proto.wire.put_bytes(mut out, k.key.view_of())
-            gate.proto.wire.put_bytes(mut out, k.signature.view_of())
-        }
+        if s.key is .Some(k) { k.encode(mut out) }
     }
     if protocol >= gate.proto.ids.V1_20_2 {
         gate.proto.wire.put_uuid(mut out, s.id)
