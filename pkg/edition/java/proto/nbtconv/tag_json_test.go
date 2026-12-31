@@ -15,6 +15,7 @@ func TestBinaryTagToJSON(t *testing.T) {
 		"wrapped texts":          {`{text:"",extra:[{"":"A"},{color:"gray",text:"B"}]}`, `{"text":"","extra":["A",{"color":"gray","text":"B"}]}`},
 		"wrapped list":           {`{extra:[{"":["B","C"]},{text:"D"}]}`, `{"extra":[["B","C"],{"text":"D"}]}`},
 		"empty key of data":      {`{a:{"":"x"},b:[{"":1,c:2}]}`, `{"a":{"":"x"},"b":[{"":1,"c":2}]}`},
+		"data like a wrapper":    {`{a:[{"":{"":"x"}}]}`, `{"a":[{"":"x"}]}`},
 		"line breaks":            {"{text:\"A\n\nB\n\"}", `{"text":"A\n\nB\n"}`},
 		"special characters":     {`{text:"\"a\" \\ {b: 'c', d}"}`, `{"text":"\"a\" \\ {b: 'c', d}"}`},
 		"texts like other types": {`{extra:["true","1b","null","~","1"]}`, `{"extra":["true","1b","null","~","1"]}`},

@@ -339,17 +339,30 @@ func TestJoinSurvivesASlowAnswerToTheSecondPack(t *testing.T) {
 	t.Parallel()
 	protocol := swProtocol.Protocol
 	first, second := packQuestion(), packQuestion()
-	closed := make(chan time.Time, 1)
+	closed, askSecond := make(chan time.Time, 1), make(chan struct{})
 	p, c, _ := joinUntilQuestion(t, first.ask, func(conn net.Conn) error {
+		<-askSecond
 		if err := swWriteCB(conn, protocol, state.Config, second.ask); err != nil {
 			return err
 		}
 		return reportClose(closed)(conn)
 	})
-	event.Subscribe(p.Event(), 0, func(*ServerResourcePackSendEvent) { time.Sleep(joinTestTimeout / 2) })
+	entered, release := make(chan struct{}), make(chan struct{})
+	event.Subscribe(p.Event(), 0, func(*ServerResourcePackSendEvent) {
+		close(entered)
+		<-release
+	})
+	close(askSecond)
+	<-entered
 	for _, answer := range first.answers {
 		writeServerBound(t, c, answer)
 	}
+	budget := p.Players()[0].(*connectedPlayer).connectionInFlight().joinBudget.Load()
+	require.Eventually(t, func() bool {
+		_, running := budget.runningSince()
+		return running
+	}, 5*time.Second, time.Millisecond, "the first pack is answered")
+	close(release)
 	_, err := c.readUntil(swID(t, protocol, state.Config, second.ask), "the second pack", 5*time.Second)
 	require.NoError(t, err)
 	select {
