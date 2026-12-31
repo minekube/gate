@@ -271,7 +271,8 @@ priv fn Session.forge_tell(mut s: Session, mods: str) needs { Events, gate.crypt
 }
 
 /// The server can be asked for its status.
-fn Session.forge_status_connected(mut s: Session) needs { gate.crypto.Sys } {
+fn Session.forge_status_connected(mut s: Session, fixed: Fixed) needs { gate.crypto.Sys } {
+    if fixed.config.proxy_protocol_backend { s.introduce(0) }
     let (name, port) = split_address(s.links[0].address)
     let h = gate.proto.login.Handshake {
         protocol: s.client.protocol,

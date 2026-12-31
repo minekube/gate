@@ -622,7 +622,7 @@ fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { Hub, gate.cry
         return
     }
     if s.stage == .Status {
-        s.forge_status_connected()
+        s.forge_status_connected(fixed)
         return
     }
     let server = Server { name: s.links[i].server.clone(), address: s.links[i].address.clone() }
