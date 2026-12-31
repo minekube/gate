@@ -82,7 +82,7 @@ priv fn run_geyser(c: Config, m: Managed, here: Here) needs { http.Client, std.s
     listener.check()?
     if listener.raknet_only { std.Log.warn("bedrock.managed.configOverrides.bedrock.transport is raknet, which Geyser no longer has. Newer versions of Bedrock Edition cannot join") }
     let (engine, path) = m.program(here)?
-    let p = gate.native.Program { name: "$engine".lower(), path: here.whole(path), ready_ms: READY_MS, ready_line: "Done (" }
+    let p = gate.native.Program { name: engine.name(), path: here.whole(path), ready_ms: READY_MS, ready_line: "Done (" }
     match engine {
         .Java => {
             p.folder = m.java.folder.clone()

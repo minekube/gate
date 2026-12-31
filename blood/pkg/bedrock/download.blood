@@ -54,9 +54,9 @@ priv fn newest(engines: Vec<Engine>, version: str, here: Here) -> (Engine, str) 
         // A path given for the program is not meant here.
         match (try gate.native.find("", gate.native.Here { cache: cache.clone() }, release(e, a.version), false)) {
             .Ok(path) => {
-                std.Log.info("Bedrock players join through $e ${a.version}${if a.bedrockVersion.is_empty() { "" } else { ", up to version ${a.bedrockVersion}" }}")
+                std.Log.info("Bedrock players join through ${e.name()} ${a.version}${if a.bedrockVersion.is_empty() { "" } else { ", up to version ${a.bedrockVersion}" }}")
                 let _ = try std.sys.Fs.make_dir_all(std.path.join(cache, "gate"))
-                let _ = try std.sys.Fs.write_atomic(note, std.json.encode(Kept { engine: "$e", version: a.version.clone(), path: path.clone() }))
+                let _ = try std.sys.Fs.write_atomic(note, std.json.encode(Kept { engine: e.name(), version: a.version.clone(), path: path.clone() }))
                 return (e, path)
             },
             .Err(x) => why = x.why,
@@ -67,8 +67,8 @@ priv fn newest(engines: Vec<Engine>, version: str, here: Here) -> (Engine, str) 
     if kept is .Some(k) {
         let wanted = version.is_empty() || version == k.version || version == "v${k.version}"
         for e in engines {
-            if "$e" == k.engine && wanted && (std.sys.Fs.exists(k.path) ?? false) {
-                std.Log.warn("$why. Using $e ${k.version} from before")
+            if e.name() == k.engine && wanted && (std.sys.Fs.exists(k.path) ?? false) {
+                std.Log.warn("$why. Using ${e.name()} ${k.version} from before")
                 return (e, k.path)
             }
         }

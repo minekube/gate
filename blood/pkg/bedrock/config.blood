@@ -32,6 +32,8 @@ pub enum Engine {
     Java,
 }
 
+fn Engine.name(e: Engine) -> str { match e { .Auto => "auto", .Geyserite => "geyserite", .Geyserlite => "geyserlite", .Java => "java" } }
+
 @derive(Eq)
 pub struct Managed {
     pub engine: Engine = Engine.Auto,
