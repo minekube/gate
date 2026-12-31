@@ -60,3 +60,7 @@ test "a program that cannot be run says so" {
         assert std.sync.Mutex.into_inner(move seen) == [.Down { why: "it ended with code 127" }]
     }
 }
+
+test "colors of a program's output are left out" {
+    assert plain("[12:00 \u{1b}[m\u{1b}[31;1mERROR\u{1b}[m] no [m] here") == "[12:00 ERROR] no [m] here" && plain("a") == "a"
+}
