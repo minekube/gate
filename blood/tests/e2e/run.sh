@@ -8,7 +8,7 @@
 G=$(realpath "$1"); L=$(realpath "$2"); shift 2
 cd "$(dirname "$0")" || exit 1
 VERSIONS="1.7 1.8.8 1.9.4 1.12.2 1.13.2 1.16.5 1.17.1 1.18.2 1.19 1.19.2 1.19.3 1.19.4 1.20.1 1.20.2 1.20.4 1.20.6 1.21.1 1.21.3 1.21.4 1.21.5 1.21.8 1.21.11 26.1"
-[ $# = 0 ] && set -- versions online lite commands forge bungee api player stock stop patience
+[ $# = 0 ] && set -- versions online lite commands forge bungee api player stock stop cli patience
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 go() { timeout 170 "$@" >> "$out/$s" 2>&1 || echo "FAIL $s: $*" >> "$out/failed"; }
 rm -rf ../paper/run
@@ -24,6 +24,7 @@ for s in "$@"; do
     player) go node player.js "$L" 25000 &;;
     stock) go node player_gate.js "$G" 25500 &;;
     stop) go node stop.js "$G" 25600 &;;
+    cli) go node cli.js "$G" 31000 &;;
     patience) go node patience.js "$G" 25700 &;;
     paper)
       p=20400
