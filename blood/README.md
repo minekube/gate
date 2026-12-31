@@ -21,15 +21,26 @@ which Blood's own docs call early pre-alpha and unaudited, not for production.
 
 ## Build and run
 
-You need Blood 0.0.28.
+You need Blood 0.0.28 and Clang 19 or newer.
 
 ```sh
 blood build gate.main -o gate
 ./gate config.yml
 ```
 
-Without an argument the proxy reads `config.yml` in the current folder. `./gate --help` lists the
-options. On SIGINT and SIGTERM every player gets the shutdown message before the proxy ends.
+Without an argument the proxy looks for `config.json`, `config.yaml` or `config.yml` in the current
+folder, and without a file it runs on the defaults. `./gate config --type simple --write` writes a
+config to start from; there are `full`, `minimal`, `simple`, `lite` and `bedrock`. `./gate --help`
+lists the options and the `GATE_*` variables. On SIGINT and SIGTERM every player gets the shutdown
+message before the proxy ends.
+
+The binary needs a CPU with AVX2. With `BLOOD_CPU=generic` before `blood build` it runs on any, and the
+[`Dockerfile`](Dockerfile) builds it that way:
+
+```sh
+docker build -t gate .
+docker run -p 25565:25565 -v ./config.yml:/config.yml gate
+```
 
 ## Config
 
@@ -50,7 +61,12 @@ config:
 
 The sections `via`, `bedrock` and `connect` are not ported. The proxy warns at start when one of them
 is switched on.
-A `favicon` may be a data URL or the path of a PNG file. Files are not resized, so use 64x64 pixels.
+A `favicon` may be a data URL or the path of a PNG or JPEG file. Files above 64x64 pixels are made
+smaller.
+
+The proxy refuses a config for the same mistakes as Gate. Three things differ: `velocity` and
+`bungeeguard` forwarding need a secret, text for players may use translation keys, and
+`players.sample` of a Lite fallback has no effect.
 
 ## Use it as a library
 
@@ -106,7 +122,7 @@ event loop that serves the player, so they must not block.
 - Bedrock players (Geyser and Floodgate), Connect, and Via version translation
 - Boss bars, sounds and tab list entries of the proxy itself
 - Hooks for plugin messages, and changing a player's profile at login
-- Gate's telemetry, its config generator and TOML configs
+- Gate's telemetry
 
 ## License
 

@@ -37,7 +37,7 @@ config:
     # The version name shown for this server in the client's server list.
     # Empty advertises Gate's supported version range, e.g. "Gate 1.7.2-1.7.5-26.3".
     # versionName: "Minekube Network"
-    # The server icon: a path of a 64x64 PNG file or a base64 data uri. Default: the Gate logo.
+    # The server icon: a path of a PNG or JPEG file (best 64x64) or a base64 data uri. Default: the Gate logo.
     #favicon: server-icon.png
     # Whether to log ping requests in the console.
     logPingRequests: false
@@ -280,7 +280,7 @@ config:
           #players:
           #  online: 0
           #  max: 1000
-          # The optional icon: a path of a 64x64 PNG file or a base64 data uri.
+          # The optional icon: a path of a PNG or JPEG file (best 64x64) or a base64 data uri.
           #favicon: server-icon.png
       # You can also use * wildcard to match any subdomain.
       - host: '*.example.com'
