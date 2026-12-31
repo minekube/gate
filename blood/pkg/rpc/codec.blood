@@ -5,6 +5,8 @@ pub enum Kind {
     Text,
     /// A number of up to 31 bits.
     Number,
+    /// A 64-bit number, which JSON has as text. Only for replies.
+    Long,
     Bool,
     /// Base64 in JSON.
     Bytes,
@@ -68,7 +70,7 @@ priv fn split(data: [u8]) -> Vec<Raw> fails { gate.proto.wire.Error } {
 priv fn decode_value(kind: Kind, raw: Raw, mut w: std.json.Writer) fails { Refused } {
     match kind {
         .Text => w.str(std.bytes.to_str(raw.bytes.view_of()) catch { _ => fail malformed() }),
-        .Number | .Name { .. } => w.i64(raw.value.to_i64()),
+        .Number | .Long | .Name { .. } => w.i64(raw.value.to_i64()),
         .Bool => w.bool(raw.value != 0),
         .Bytes => w.str(std.enc.base64_str(raw.bytes.view_of(), .Standard)),
         .Message { fields } | .Map { fields } => decode(fields, raw.bytes.view_of(), mut w)?,
@@ -105,6 +107,16 @@ priv fn encode_value(f: Field, v: std.json.Value, mut out: std.bytes.Bytes) {
             }
         },
         .Number => number(f, (v.as_i64() ?? 0).to_i32(), mut out),
+        .Long => {
+            gate.proto.wire.put_varint(mut out, f.number << 3 | VARINT)
+            let parsed: Option<i64> = try std.num.parse_i64(v.as_str() ?? "")
+            let rest = (parsed ?? 0).to_u64()
+            while rest > 127 {
+                out.push_byte((rest & 127).to_u8() | 128)
+                rest = rest >> 7
+            }
+            out.push_byte(rest.to_u8())
+        },
         .Bool => number(f, if v.as_bool() ?? false { 1 } else { 0 }, mut out),
         .Name { of } => number(f, (of.find_index { n => n == (v.as_str() ?? "") } ?? 0).to_i32(), mut out),
     }

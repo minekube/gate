@@ -1,4 +1,4 @@
-/// The messages of Gate's `gate_service.proto`, except Bedrock.
+/// The messages of Gate's `gate_service.proto`.
 namespace gate.api
 
 priv const SERVICE: str = "/minekube.gate.v1.GateService/"
@@ -10,7 +10,7 @@ priv fn method(name: str, move request: Vec<gate.rpc.Field>, move reply: Vec<gat
 }
 
 priv fn methods() -> Vec<gate.rpc.Method> {
-    let player: gate.rpc.Kind = .Message { fields: [field(1, "id"), field(2, "username")] }
+    let player: gate.rpc.Kind = .Message { fields: [field(1, "id"), field(2, "username"), field(3, "bedrock", bedrock())] }
     let server: gate.rpc.Kind = .Message { fields: [field(1, "name"), field(2, "address"), field(3, "players", .Number)] }
     let classic: gate.rpc.Kind = .Message { fields: [field(1, "players", .Number), field(2, "servers", .Number)] }
     let lite: gate.rpc.Kind = .Message { fields: [field(1, "connections", .Number), field(2, "routes", .Number)] }

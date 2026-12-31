@@ -1,0 +1,8 @@
+namespace gate.api
+
+test "a Bedrock player's device is told by name" {
+    let w = std.json.Writer.new()
+    w.object { mut o => put_bedrock(mut o, gate.proxy.Bedrock { xuid: 2535428197086765, name: "Steve", device: 7, language: "en_US", ui: 1, input: 2 }) }
+    assert (move w).finish() == r#"{"xuid":"2535428197086765","deviceOs":"BEDROCK_DEVICE_OS_WINDOWS_UWP","language":"en_US","uiProfile":"BEDROCK_UI_PROFILE_POCKET","inputMode":"BEDROCK_INPUT_MODE_TOUCH"}"#
+    assert name(SYSTEMS, 15, 1) == "LINUX" && name(SYSTEMS, 16, 1) == "UNKNOWN" && name(PROFILES, 2, 0) == "UNSPECIFIED"
+}

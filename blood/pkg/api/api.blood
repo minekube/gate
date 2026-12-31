@@ -75,6 +75,7 @@ priv fn run(name: str, q: std.json.Value, version: str, mut w: std.json.Writer) 
             if !valid_name(s.name) { fail refuse(.InvalidArgument, "invalid server info: invalid server name") }
             if !valid_address(s.address) { fail refuse(.InvalidArgument, "invalid server info: invalid address: ${s.address}") }
             if !gate.proxy.Players.add_server(s) { fail refuse(.AlreadyExists, "server \"${s.name}\" already exists") }
+            await_way(s.name)?
         },
         "UnregisterServer" => {
             let name = gate.rpc.text(q, "name")?
@@ -157,6 +158,7 @@ priv fn run(name: str, q: std.json.Value, version: str, mut w: std.json.Writer) 
 priv fn put_player(mut o: std.json.Writer, p: gate.proxy.Online) {
     o.field_str("id", p.id.dashed())
     o.field_str("username", p.name)
+    if p.bedrock is .Some(b) { o.field_object("bedrock") { mut w => put_bedrock(mut w, b) } }
 }
 
 priv fn put_warnings(mut w: std.json.Writer, warnings: Vec<str>) {
@@ -180,6 +182,23 @@ priv fn cookie_key(p: gate.proxy.Online, key: str) -> str fails { gate.rpc.Refus
     if at == key.len() || key[at + 1..key.len()].contains(":") { fail refuse(.InvalidArgument, "invalid key: count of \":\" must be 1") }
     if p.protocol < gate.proto.ids.V1_20_5 { fail refuse(.FailedPrecondition, "player version must be at least 1.20.5 to use cookies") }
     gate.proto.play.cookie_key(key) ?? fail refuse(.FailedPrecondition, "invalid key: $key")
+}
+
+/// Waits up to 30 seconds for a way to a new server. Takes the server back when there is none.
+priv fn await_way(server: str) needs { gate.proxy.Players, std.sys.Clock, std.tasks.Tasks } fails { gate.rpc.Refused } {
+    let until = std.sys.Clock.now() + 30_000_000_000
+    let why = "it took too long"
+    while std.sys.Clock.now() < until {
+        let c = gate.proxy.Players.config()
+        let .Some(s) = c.server(server) else { fail refuse(.InvalidArgument, "the server was removed") }
+        match s.way {
+            .Direct | .Through(_) => return,
+            .Closed(reason) => { why = reason.clone(); break },
+            .Soon => std.tasks.sleep(std.time.millis(50)) catch { _ => break },
+        }
+    }
+    let _ = gate.proxy.Players.remove_server(server)
+    fail refuse(.InvalidArgument, "invalid server info: $why")
 }
 
 /// Letters, digits and inside also `-`, `_` and `.`, at most 63 of them.
