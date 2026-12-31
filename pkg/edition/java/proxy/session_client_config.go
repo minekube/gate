@@ -152,12 +152,12 @@ func (h *clientConfigSessionHandler) HandlePacket(pc *proto.PacketContext) {
 			h.forwardConfigPacketToBackend(pc)
 		}
 		if s := h.player.connectionInFlight(); s != nil {
-			s.settleResourcePackQuestion()
+			s.joinBudget.Load().settlePacks(h.player.resourcePackHandler)
 		}
 	case *config.CodeOfConductAcceptPacket:
 		h.forwardConfigPacketToBackend(pc)
 		if s := h.player.connectionInFlight(); s != nil {
-			s.joinBudget.Load().answered(codeOfConductQuestion)
+			s.joinBudget.Load().codeOfConductAccepted()
 		}
 	case *config.FinishedUpdate:
 		if !h.finishedUpdate.CompareAndSwap(false, true) {

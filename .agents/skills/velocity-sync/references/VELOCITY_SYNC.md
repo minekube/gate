@@ -374,14 +374,15 @@ log:
     upstream_commit_count: 3
     ported: none
     summary: >-
-      Upstream check for three fixes, read at the dev/4.0.0 head e1dd10a3, which is
-      still the one of the entry above. ComponentHolder turns a tag into JSON without a stringified form in between and
-      maps an empty key to text; BinaryTagToJSON now does both. The packet limiter counts the
-      length of the frame, and separately the decompressed bytes; Gate's counter is now the frame
-      also with compression, and the second limit stays out. connection-timeout is only the TCP
-      connect timeout there, so no question to the player runs into it. Gate keeps its wider join
-      budget, which frees registrations of stuck joins, but stops it while the player answers a
-      resource pack request or a code of conduct. The verified sync point is unchanged.
+      Upstream check for three fixes, read at the dev/4.0.0 head e1dd10a3, which is still the one of
+      the entry above. ComponentHolder turns a tag into JSON without a stringified form in between
+      and renames an empty key to text; BinaryTagToJSON now reads the tag directly too, but unwraps
+      {"": element} in lists as Java does, which also fits elements that are no text. The packet
+      limiter counts the length of the frame, and separately the decompressed bytes; Gate's counter
+      is now the frame also with compression, and the second limit stays out. connection-timeout is
+      only the TCP connect timeout there, so no question to the player runs into it. Gate keeps its
+      wider join budget, which frees registrations of stuck joins, but stops it while the player
+      answers a resource pack request or a code of conduct. The verified sync point is unchanged.
 
   - date: 2026-11-14
     kind: review

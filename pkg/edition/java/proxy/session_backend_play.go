@@ -457,6 +457,9 @@ func handleResourcePacketRequest_(
 			if err != nil {
 				return fmt.Errorf("error queuing resource pack: %w", err)
 			}
+			budget := serverConn.joinBudget.Load()
+			budget.packQueued(&toSend)
+			budget.settlePacks(handler)
 		}
 	} else if smc, ok := serverConn.ensureConnected(); ok {
 		err = smc.WritePacket(&packet.ResourcePackResponse{

@@ -5,44 +5,77 @@ import (
 	"context"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/robinbraemer/event"
 	"github.com/stretchr/testify/require"
 
 	"go.minekube.com/gate/pkg/edition/java/proto/packet"
 	configpkt "go.minekube.com/gate/pkg/edition/java/proto/packet/config"
 	"go.minekube.com/gate/pkg/edition/java/proto/state"
 	"go.minekube.com/gate/pkg/edition/java/proto/util"
+	"go.minekube.com/gate/pkg/edition/java/proxy/internal/resourcepack"
 	"go.minekube.com/gate/pkg/gate/proto"
 	"go.minekube.com/gate/pkg/util/uuid"
 )
+
+// queuedPacks is a queue of resource packs without a player.
+type queuedPacks struct {
+	resourcepack.Handler
+	queue []*resourcepack.Info
+}
+
+func (q *queuedPacks) IsOutstanding(pack *resourcepack.Info) bool {
+	return slices.Contains(q.queue, pack)
+}
 
 func TestJoinBudgetWaitsForThePlayer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, cancel := newJoinBudget(context.Background(), time.Second)
 		defer cancel()
+		pack, packOfProxy := &resourcepack.Info{}, &resourcepack.Info{}
+		packs := &queuedPacks{queue: []*resourcepack.Info{packOfProxy, pack}}
 
 		time.Sleep(900 * time.Millisecond)
-		b.ask(resourcePackQuestion)
-		b.ask(codeOfConductQuestion)
-		_, ok := b.Deadline()
-		require.False(t, ok, "no deadline while the player reads")
+		b.packQueued(pack)
+		b.settlePacks(packs)
+		b.codeOfConductShown()
+		_, hasDeadline := b.Deadline()
+		require.False(t, hasDeadline, "no deadline while the player reads")
 		time.Sleep(time.Hour)
-		b.answered(resourcePackQuestion)
+		packs.queue = []*resourcepack.Info{packOfProxy}
+		b.settlePacks(packs)
 		time.Sleep(time.Hour)
-		require.NoError(t, b.Err(), "one question is still open")
+		require.NoError(t, b.Err(), "the code of conduct is still open")
 
-		b.answered(codeOfConductQuestion)
+		b.codeOfConductAccepted()
 		time.Sleep(900 * time.Millisecond)
-		b.answered(codeOfConductQuestion) // must not give more time
+		b.codeOfConductAccepted() // must not give more time
+		b.settlePacks(packs)
 		require.NoError(t, b.Err(), "the whole timeout runs again after the answer")
 		time.Sleep(200 * time.Millisecond)
-		synctest.Wait()
 		<-b.Done()
 		require.ErrorIs(t, b.Err(), context.DeadlineExceeded)
+	})
+}
+
+func TestJoinBudgetWaitsForNothingOnceTheBackendIsConfigured(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, cancel := newJoinBudget(context.Background(), time.Second)
+		defer cancel()
+		b.packQueued(&resourcepack.Info{})
+		b.codeOfConductShown()
+		time.Sleep(time.Hour)
+
+		b.backendConfigured()
+		b.packQueued(&resourcepack.Info{})
+		configured := time.Now()
+		<-b.Done()
+		require.Equal(t, time.Second, time.Since(configured))
 	})
 }
 
@@ -51,7 +84,7 @@ func TestJoinBudgetEndsWithItsParent(t *testing.T) {
 		parent, cancelParent := context.WithCancel(context.Background())
 		b, cancel := newJoinBudget(parent, time.Second)
 		defer cancel()
-		b.ask(resourcePackQuestion)
+		b.codeOfConductShown()
 		child, cancelChild := context.WithCancel(b)
 		defer cancelChild()
 		require.Same(t, b, joinBudgetOf(child))
@@ -69,10 +102,10 @@ func TestStalledInFlightConnectWaitsForThePlayer(t *testing.T) {
 		conn.joinBudget.Store(b)
 		player := &connectedPlayer{connInFlight: conn, connInFlightStart: time.Now()}
 
-		b.ask(resourcePackQuestion)
+		b.codeOfConductShown()
 		time.Sleep(time.Hour)
 		require.False(t, stalledInFlightConnect(player, 2*time.Second), "the player reads the question")
-		b.answered(resourcePackQuestion)
+		b.codeOfConductAccepted()
 		require.False(t, stalledInFlightConnect(player, 2*time.Second), "the timeout has just begun anew")
 		time.Sleep(3 * time.Second)
 		require.True(t, stalledInFlightConnect(player, 2*time.Second))
@@ -85,20 +118,28 @@ type joinQuestion struct {
 	answers []proto.Packet
 }
 
-func joinQuestions() map[string]joinQuestion {
+func packQuestion() joinQuestion {
 	id := uuid.New()
-	pack := &packet.ResourcePackRequest{ID: id, URL: "http://127.0.0.1/pack.zip", Hash: strings.Repeat("a", 40), Required: true}
-	var conduct bytes.Buffer
-	util.PanicWriter(&conduct).String("Be kind.")
-	return map[string]joinQuestion{
-		"resource pack": {pack, []proto.Packet{
+	hash := strings.Repeat(id.String()[:8], 5) // another pack each time
+	return joinQuestion{
+		&packet.ResourcePackRequest{ID: id, URL: "http://127.0.0.1/pack.zip", Hash: hash, Required: true},
+		[]proto.Packet{
 			&packet.ResourcePackResponse{ID: id, Status: packet.AcceptedResourcePackResponseStatus},
 			&packet.ResourcePackResponse{ID: id, Status: packet.DownloadedResourcePackResponseStatus},
 			&packet.ResourcePackResponse{ID: id, Status: packet.SuccessfulResourcePackResponseStatus},
-		}},
-		"code of conduct": {&configpkt.CodeOfConductPacket{Data: conduct.Bytes()}, []proto.Packet{
-			&configpkt.CodeOfConductAcceptPacket{},
-		}},
+		},
+	}
+}
+
+func joinQuestions() map[string]joinQuestion {
+	var conduct bytes.Buffer
+	util.PanicWriter(&conduct).String("Be kind.")
+	return map[string]joinQuestion{
+		"resource pack": packQuestion(),
+		"code of conduct": {
+			&configpkt.CodeOfConductPacket{Data: conduct.Bytes()},
+			[]proto.Packet{&configpkt.CodeOfConductAcceptPacket{}},
+		},
 	}
 }
 
@@ -182,9 +223,21 @@ func TestJoinSurvivesASlowAnswer(t *testing.T) {
 // reportClose returns a script that reports when Gate closes the connection.
 func reportClose(closed chan<- time.Time) func(net.Conn) error {
 	return func(conn net.Conn) error {
+		_ = conn.SetReadDeadline(time.Time{}) // the login has set one
 		_, _ = io.Copy(io.Discard, conn)
 		closed <- time.Now()
 		return nil
+	}
+}
+
+func requireClosed(t *testing.T, closed <-chan time.Time) time.Time {
+	t.Helper()
+	select {
+	case at := <-closed:
+		return at
+	case <-time.After(5 * time.Second):
+		t.Fatal("Gate keeps the connection to the backend")
+		return time.Time{}
 	}
 }
 
@@ -200,12 +253,8 @@ func TestJoinIsBoundedAfterTheAnswer(t *testing.T) {
 			for _, answer := range question.answers {
 				writeServerBound(t, c, answer)
 			}
-			select {
-			case at := <-closed:
-				require.GreaterOrEqual(t, at.Sub(answered), joinTestTimeout-50*time.Millisecond, "the whole timeout runs again")
-			case <-time.After(5 * time.Second):
-				t.Fatal("the join is not bounded anymore")
-			}
+			at := requireClosed(t, closed)
+			require.GreaterOrEqual(t, at.Sub(answered), joinTestTimeout-50*time.Millisecond, "the whole timeout runs again")
 		})
 	}
 }
@@ -218,12 +267,91 @@ func TestJoinEndsWhenThePlayerLeavesAtTheQuestion(t *testing.T) {
 			closed := make(chan time.Time, 1)
 			p, c, _ := joinUntilQuestion(t, question.ask, reportClose(closed))
 			require.NoError(t, c.conn.Close())
-			select {
-			case <-closed:
-			case <-time.After(5 * time.Second):
-				t.Fatal("Gate keeps the connection to the backend")
-			}
+			requireClosed(t, closed)
 			require.Eventually(t, func() bool { return p.PlayerCount() == 0 }, 5*time.Second, 10*time.Millisecond)
 		})
+	}
+}
+
+// A backend may finish its configuration without waiting for the player. From then
+// on, only the backend can be the reason for a join that takes long.
+func TestJoinIsBoundedWhenTheBackendDoesNotWaitForTheAnswer(t *testing.T) {
+	t.Parallel()
+	protocol := swProtocol.Protocol
+	idFinish := swServerBoundID(t, protocol, state.Config, &configpkt.FinishedUpdate{})
+	closed := make(chan time.Time, 1)
+	_, c, _ := joinUntilQuestion(t, packQuestion().ask, func(conn net.Conn) error {
+		if err := swWriteCB(conn, protocol, state.Config, &configpkt.FinishedUpdate{}); err != nil {
+			return err
+		}
+		return reportClose(closed)(conn)
+	})
+	_, err := c.readUntil(swID(t, protocol, state.Config, &configpkt.FinishedUpdate{}), "config FinishedUpdate", 5*time.Second)
+	require.NoError(t, err)
+	require.NoError(t, c.writeID(idFinish))
+	requireClosed(t, closed)
+}
+
+// A pack that the proxy sent is no question of the backend.
+func TestJoinIsBoundedWhileAPackOfTheProxyIsOpen(t *testing.T) {
+	t.Parallel()
+	closed := make(chan time.Time, 1)
+	question := packQuestion()
+	p, c, _ := joinUntilQuestion(t, question.ask, reportClose(closed))
+	player := p.Players()[0].(*connectedPlayer)
+	require.NoError(t, player.resourcePackHandler.QueueResourcePack(&resourcepack.Info{
+		ID: uuid.New(), URL: "http://127.0.0.1/proxy.zip", Origin: resourcepack.PluginOnProxyOrigin,
+	}))
+	for _, answer := range question.answers {
+		writeServerBound(t, c, answer)
+	}
+	requireClosed(t, closed)
+}
+
+// Nobody has asked the player yet while a plugin looks at the request.
+func TestJoinIsBoundedWhileAPluginHandlesTheRequest(t *testing.T) {
+	t.Parallel()
+	protocol := swProtocol.Protocol
+	id, name := uuid.New(), "Reader"
+	closed, release := make(chan time.Time, 1), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	backend := ackBackend(t, func(conn net.Conn) error {
+		if err := ackBackendLogin(conn, id, name); err != nil {
+			return err
+		}
+		if err := swWriteCB(conn, protocol, state.Config, packQuestion().ask); err != nil {
+			return err
+		}
+		return reportClose(closed)(conn)
+	})
+	p, _, conn := ackStartProxy(t, map[string]string{"smp": backend.addr}, []string{"smp"}, joinTestTimeout, id, name)
+	event.Subscribe(p.Event(), 0, func(*ServerResourcePackSendEvent) { <-release })
+	swClientLogin(t, conn, protocol, id, name)
+	requireClosed(t, closed)
+}
+
+// The answer to a pack arrives while a plugin still looks at the request for the
+// next one. The player must have time for that one too.
+func TestJoinSurvivesASlowAnswerToTheSecondPack(t *testing.T) {
+	t.Parallel()
+	protocol := swProtocol.Protocol
+	first, second := packQuestion(), packQuestion()
+	closed := make(chan time.Time, 1)
+	p, c, _ := joinUntilQuestion(t, first.ask, func(conn net.Conn) error {
+		if err := swWriteCB(conn, protocol, state.Config, second.ask); err != nil {
+			return err
+		}
+		return reportClose(closed)(conn)
+	})
+	event.Subscribe(p.Event(), 0, func(*ServerResourcePackSendEvent) { time.Sleep(joinTestTimeout / 2) })
+	for _, answer := range first.answers {
+		writeServerBound(t, c, answer)
+	}
+	_, err := c.readUntil(swID(t, protocol, state.Config, second.ask), "the second pack", 5*time.Second)
+	require.NoError(t, err)
+	select {
+	case <-closed:
+		t.Fatal("the player was thrown out while they read the question")
+	case <-time.After(3 * joinTestTimeout):
 	}
 }
