@@ -14,7 +14,10 @@ pub fn run(config: Config)
 {
     let (host, port) = split_address(config.bind)
     let addr = std.sys.SocketAddr.parse_ip(if host.is_empty() { "0.0.0.0" } else if host == "localhost" { "127.0.0.1" } else { host }, port) catch { _ => fail RunError.BadAddress { bind: config.bind.clone() } }
-    let loops = if config.workers == 0 { std.tasks.Tasks.width() } else { config.workers }
+    // Windows can neither share a port between loops nor tell the address of who connects by IPv6.
+    let windows = std.os.target() is .Windows
+    if windows && addr.is_v6() { fail RunError.BadAddress { bind: config.bind.clone() } }
+    let loops = if windows { 1 } else if config.workers == 0 { std.tasks.Tasks.width() } else { config.workers }
     let listeners = Vec.new_linear<std.os.Fd>()
     defer close_listeners(move listeners)
     let options = std.sys.ListenOptions { backlog: 4096, v6_only: if addr.is_v6() { .Some(false) } else { .None } }

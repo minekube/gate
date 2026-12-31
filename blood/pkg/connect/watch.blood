@@ -157,7 +157,7 @@ priv fn open_tunnel(c: Config, s: Session, vault: std.sync.Mutex<Vault>) -> Tunn
     let profile = vouched(c, s, vault)?
 
     let link = Link.dial(s.tunnel, [("connect-session", s.id.clone())]) catch { e => fail Refusal { code: "Aborted", why: "could not connect to tunnel service: ${e.why}" } }
-    let (near, far) = std.os.unix_pair_nonblocking() catch { e => {
+    let (near, far) = gate.proxy.pair() catch { e => {
         link.close()
         fail Refusal { code: "Aborted", why: "$e" }
     }, }

@@ -207,7 +207,7 @@ priv fn Loop.call(mut l: Loop, slot: u64, i: u64, fixed: Fixed, mut net: Sockets
     let token = slot * SOCKETS + 1 + i
     if !l.used[slot] || l.linger[slot] != 0 || net.has(token) { return }
     if !l.sessions[slot].links[i].called || l.sessions[slot].links[i].stage != .Connecting { return }
-    match (try std.os.unix_pair_nonblocking()) {
+    match (try pair()) {
         .Ok((near, far)) => {
             net.put(token, move near)
             Hub.call(Call { server: l.sessions[slot].links[i].server.clone(), player: l.sessions[slot].player.clone(), conn: move far })
@@ -216,24 +216,6 @@ priv fn Loop.call(mut l: Loop, slot: u64, i: u64, fixed: Fixed, mut net: Sockets
         .Err(e) => l.sessions[slot].unreachable(fixed, i, "$e"),
     }
     l.settle(slot, fixed, mut net)
-}
-
-/// The address and port of who is connected to `fd`, or nothing when the system does not say.
-pub fn peer(fd: std.os.Fd) -> (str, u16) needs { std.os.Libc } {
-    let sin = std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0u8; 120] }
-    let len = std.os.SockLen { len: 128 }
-    let peer: Result<std.sys.SocketAddr, std.os.Errno> = try {
-        std.os.Libc.getpeername(fd.borrow().raw_fd(), mut sin, mut len)?
-        std.os.sockaddr_decode(sin, len.len)?
-    }
-    match peer {
-        .Ok(a) => {
-            let text = a.ip().text()
-            // An IPv4 client on a dual-stack socket.
-            (if text.starts_with("::ffff:") && text.contains(".") { text[7..text.len()].clone() } else { move text }, a.port())
-        },
-        .Err(_) => ("", 0),
-    }
 }
 
 /// One of a session's sockets can be read or written.

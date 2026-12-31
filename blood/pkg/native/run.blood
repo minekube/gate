@@ -61,8 +61,10 @@ pub fn Program.run(p: Program, check: () -> bool, tell: (State) -> ()) needs { s
 
 /// Runs the program once. Answers how it ended.
 priv fn Program.once(p: Program, check: () -> bool, tell: (State) -> ()) -> str needs { std.sys.Process, std.sys.Clock, std.Log, std.tasks.Tasks } fails { std.sys.IoError } {
-    let c = std.sys.command("/bin/sh")
-    c.args = ["-c", WATCH, p.name.clone(), p.path.clone()]
+    // On Windows a program ends with the one that started it.
+    let windows = std.os.target() is .Windows
+    let c = std.sys.command(if windows { p.path.clone() } else { "/bin/sh" })
+    if !windows { c.args = ["-c", WATCH, p.name.clone(), p.path.clone()] }
     c.args.append_cloned(p.args)
     c.cwd = p.folder.clone()
     let options = std.sys.SpawnOptions.piped()

@@ -49,7 +49,7 @@ pub shareable service Players {
     /// `edit` must not call `Players` itself.
     fn change(edit: (mut Config) -> ())
     /// Serves a player whose connection you accepted yourself. `conn` is a stream socket, such as one
-    /// end of `std.sys.Unix.pair`, and now belongs to the proxy. `read` is what you already read from
+    /// end of `gate.proxy.pair`, and now belongs to the proxy. `read` is what you already read from
     /// it. Works from anywhere, also before `run` listens.
     fn adopt(move conn: std.os.Fd, move read: Vec<u8>, move origin: Origin)
     /// Starts to keep notes about connections, for telemetry. Comes before `run`. Then somebody has

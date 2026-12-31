@@ -217,14 +217,3 @@ fn Loop.turned_away(mut l: Loop, bedrock: bool) needs { std.sys.Clock } {
     w.reach(c, "closed", "rate_limited")
     l.notes.append_move(move w.notes)
 }
-
-/// The address `fd` has on this machine.
-fn own_address(fd: std.os.Fd) -> str needs { std.os.Libc } {
-    let sin = std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0u8; 120] }
-    let len = std.os.SockLen { len: 128 }
-    let own: Result<std.sys.SocketAddr, std.os.Errno> = try {
-        std.os.Libc.getsockname(fd.borrow().raw_fd(), mut sin, mut len)?
-        std.os.sockaddr_decode(sin, len.len)?
-    }
-    if own is .Ok(a) { a.text() } else { "" }
-}

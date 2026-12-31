@@ -6,11 +6,12 @@ priv layer Nobody: gate.proxy.Auth {
 
 test "a proxy serves connections it is given" {
     provide { std.sys.Host, std.os.Libc, gate.crypto.Sys, gate.proxy.Players.Live, gate.proxy.Events.Default, Nobody, std.Log.Null, std.tasks.PoolTasks } {
-        let (mine, theirs) = std.sys.Unix.pair()?
+        let (mine, theirs) = gate.proxy.pair()?
         defer std.sys.Net.close_quiet(move mine)
         // A handshake and a status request. The proxy gets the first part as already read.
         let sent: [u8; 11] = [8, 0, 0xfd, 5, 1, 'a', 0, 1, 1, 1, 0]
         gate.proxy.Players.adopt(move theirs, sent[0..5].to_vec(), gate.proxy.Origin { address: "10.0.0.1" })
+        std.sys.Net.set_nonblocking(mine, false)?
         std.sys.Net.send(mine, sent[5..11])?
         let answer = std.bytes.Bytes.new()
         scope {

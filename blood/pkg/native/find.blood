@@ -21,7 +21,7 @@ pub fn Here.look(name: str) -> Here needs { std.sys.Env, std.sys.Fs } {
 }
 
 /// A program that GitHub releases carry as `NAME-linux-amd64`, `NAME-linux-arm64` and maybe
-/// `NAME-darwin-arm64`, with their checksums next to it.
+/// `NAME-darwin-arm64` and `NAME-windows-amd64.exe`, with their checksums next to it.
 pub struct Release {
     pub name: str,
     /// Follows the system in the name of the file for Linux, such as `-musl`.
@@ -70,6 +70,7 @@ priv fn download(r: Release, cache: str) -> str needs { http.Client, std.sys.Fs,
         _ if arch.is_empty() => fail Missing { why: none },
         .Linux => "${r.name}-linux-$arch${r.suffix}",
         .MacOs => "${r.name}-darwin-$arch",
+        .Windows => "${r.name}-windows-$arch.exe",
         _ => fail Missing { why: none },
     }
     let version = r.tag()?

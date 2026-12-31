@@ -1,0 +1,52 @@
+/// The two ends of a connection: their addresses, and connections from the proxy to itself.
+namespace gate.proxy
+
+/// The address of the end of `fd` that is far, or else of the one that is here.
+priv fn end(fd: std.os.Fd, far: bool) -> std.sys.SocketAddr needs { std.os.Libc } fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        // Blood tells no more than the far IPv4 address there.
+        if !far { fail std.os.Errno { code: std.os.ENOTSUP } }
+        return .V4 { ip: std.sys.Ipv4Addr.from_bits(std.os.peer_addr(fd)?), port: 0 }
+    }
+    let sin = std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0u8; 120] }
+    let len = std.os.SockLen { len: 128 }
+    let raw = fd.borrow().raw_fd()
+    if far { std.os.Libc.getpeername(raw, mut sin, mut len)? } else { std.os.Libc.getsockname(raw, mut sin, mut len)? }
+    std.os.sockaddr_decode(sin, len.len)?
+}
+
+/// The address and port of who is connected to `fd`, or nothing when the system does not say. The
+/// port is 0 on Windows.
+pub fn peer(fd: std.os.Fd) -> (str, u16) needs { std.os.Libc } {
+    match (try end(fd, true)) {
+        .Ok(a) => {
+            let text = a.ip().text()
+            // An IPv4 client on a dual-stack socket.
+            (if text.starts_with("::ffff:") && text.contains(".") { text[7..text.len()].clone() } else { move text }, a.port())
+        },
+        .Err(_) => ("", 0),
+    }
+}
+
+/// The address `fd` has on this machine.
+fn own_address(fd: std.os.Fd) -> str needs { std.os.Libc } { if (try end(fd, false)) is .Ok(a) { a.text() } else { "" } }
+
+/// Two sockets connected to each other that do not block.
+pub fn pair() -> (std.os.Fd, std.os.Fd) needs { std.os.Libc, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return std.os.unix_pair_nonblocking() catch { e => fail std.sys.io(.Other { code: e.code }, "") } }
+    // Windows has no pairs, so one end calls the other and shows that it is not another program.
+    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move door)
+    let near = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(door)?), .None)?
+    errdefer std.sys.Net.close_quiet(move near)
+    let secret = std.sys.Random.bytes(16) catch { e => fail std.sys.io(.Other { code: e.code }, "") }
+    std.sys.Net.send(near, secret.view_of())?
+    let far = std.sys.Net.accept(door)?
+    errdefer std.sys.Net.close_quiet(move far)
+    let got = std.bytes.Bytes.new()
+    while got.len() < 16 { if std.sys.Net.recv_upto(far, mut got, 16 - got.len())? == 0 { break } }
+    if got.view_of() != secret.view_of() { fail std.sys.io(.Denied, "") }
+    std.sys.Net.set_nonblocking(near, true)?
+    std.sys.Net.set_nonblocking(far, true)?
+    (move near, move far)
+}
