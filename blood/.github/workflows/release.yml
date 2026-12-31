@@ -58,6 +58,8 @@ jobs:
       - run: blood build gate.main -o gate_darwin_arm64
       - run: blood build lobby.main -o lobby
       - run: ./gate_darwin_arm64 --version
+      - name: Give macOS the local addresses that the tests connect from
+        run: for i in 0.2 0.8 0.9 5.1 5.77 6.1; do sudo ifconfig lo0 alias "127.0.$i"; done
       - run: tests/e2e/run.sh gate_darwin_arm64 lobby
       - uses: actions/upload-artifact@v5
         with:

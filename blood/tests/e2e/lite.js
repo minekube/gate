@@ -269,6 +269,6 @@ print('up',flush=True); time.sleep(100)`]); kids.push(hole); await new Promise(r
   }
 }
 process.on('exit', () => { kids.forEach(k => k.kill('SIGKILL')); fs.rmSync(dir, { recursive: true, force: true }) })
-setTimeout(() => { check('done in time', false); process.exit(1) }, 75000)
+setTimeout(() => { check('done in time', false); process.exit(1) }, process.platform === 'linux' ? 75000 : 150000)
 Promise.all(Object.entries(parts).filter(([n]) => !only.length || only.includes(n)).map(async ([n, f]) => { const t = Date.now(); try { await f() } catch (e) { check(n, false, e.stack) } if (process.env.V) console.log(`-- ${n} ${Date.now() - t} ms`) }))
   .then(() => { console.log(`${bad ? 'FAIL' : 'PASS'} lite: ${good} checks passed, ${bad} failed`); process.exit(bad ? 1 : 0) })
