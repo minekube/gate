@@ -307,7 +307,7 @@ func liteRoutesChanged(current, previous []liteconfig.Route) bool {
 }
 
 // ApplyLiveConfig atomically publishes a new immutable Java configuration when it
-// changes Lite routes only. Existing Lite connections are direct pipes and retain
+// changes Lite routes and disconnect messages only. Existing Lite connections are direct pipes and retain
 // their already-selected backend; subsequent handshakes read the new snapshot.
 func (p *Proxy) ApplyLiveConfig(candidate *config.Config) error {
 	p.liveConfigMu.Lock()
@@ -320,23 +320,22 @@ func (p *Proxy) ApplyLiveConfig(candidate *config.Config) error {
 	if reflect.DeepEqual(current, candidate) {
 		return nil
 	}
-	currentWithoutRoutes := *current
-	candidateWithoutRoutes := *candidate
-	currentWithoutRoutes.Lite.Routes = nil
-	candidateWithoutRoutes.Lite.Routes = nil
-	if !reflect.DeepEqual(currentWithoutRoutes, candidateWithoutRoutes) {
+	currentRest := *current
+	candidateRest := *candidate
+	currentRest.Lite = current.Lite.WithoutLiveSettings()
+	candidateRest.Lite = candidate.Lite.WithoutLiveSettings()
+	if !reflect.DeepEqual(currentRest, candidateRest) {
 		return errors.New("unsupported live configuration")
 	}
 	if _, errs := candidate.Validate(); len(errs) != 0 {
 		return errors.New("invalid live configuration")
 	}
-	routes, err := cloneLiteRoutes(candidate.Lite.Routes)
+	liteCfg, err := cloneLiteConfig(candidate.Lite)
 	if err != nil {
 		return errors.New("invalid live configuration")
 	}
 	published := *current
-	published.Lite = current.Lite
-	published.Lite.Routes = routes
+	published.Lite = liteCfg
 	if liteRoutesChanged(candidate.Lite.Routes, current.Lite.Routes) {
 		lite.ResetPingCache()
 		p.log.Info("lite ping cache was reset")
@@ -346,14 +345,14 @@ func (p *Proxy) ApplyLiveConfig(candidate *config.Config) error {
 	return nil
 }
 
-func cloneLiteRoutes(routes []liteconfig.Route) ([]liteconfig.Route, error) {
-	encoded, err := json.Marshal(routes)
+func cloneLiteConfig(cfg liteconfig.Config) (liteconfig.Config, error) {
+	encoded, err := json.Marshal(cfg)
 	if err != nil {
-		return nil, err
+		return liteconfig.Config{}, err
 	}
-	var cloned []liteconfig.Route
+	var cloned liteconfig.Config
 	if err := json.Unmarshal(encoded, &cloned); err != nil {
-		return nil, err
+		return liteconfig.Config{}, err
 	}
 	return cloned, nil
 }

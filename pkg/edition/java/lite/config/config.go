@@ -113,6 +113,15 @@ var allowedStrategies = []Strategy{
 	StrategyLowestLatency,
 }
 
+// WithoutLiveSettings returns the config without the settings that Gate applies
+// while it is running. What is left can only change with a restart.
+func (c Config) WithoutLiveSettings() Config {
+	c.Routes = nil
+	c.NoRouteMessage = nil
+	c.NoBackendMessage = nil
+	return c
+}
+
 // ResolveNoBackendMessage returns the message for a player whose matched route has
 // no reachable backend, or nil if the connection should be closed without one.
 func (c *Config) ResolveNoBackendMessage(route *Route) *configutil.TextComponent {

@@ -126,7 +126,7 @@ func (h *ConfigHandlerImpl) ApplyConfig(ctx context.Context, req *pb.ApplyConfig
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("configuration version does not match"))
 	case "unsupported":
 		return nil, connect.NewError(connect.CodeFailedPrecondition,
-			errors.New("configuration contains restart-required changes; only Java Lite routes can be reloaded"))
+			errors.New("configuration contains restart-required changes; only Java Lite routes and disconnect messages can be reloaded"))
 	case "invalid":
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("configuration is invalid"))
 	default:

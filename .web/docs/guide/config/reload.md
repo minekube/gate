@@ -13,7 +13,7 @@ Gate watches your config file and applies the changes that are safe to apply wit
 or disconnecting players. Any other change is refused, and the running proxy keeps the last valid config.
 
 ::: warning
-Only routes in an already-enabled [Lite mode](/guide/lite) configuration are applied live.
+Only the routes and disconnect messages of an already-enabled [Lite mode](/guide/lite) configuration are applied live.
 A change to anything else - including the whole `bedrock:` block - requires a restart.
 :::
 
@@ -22,6 +22,7 @@ A change to anything else - including the whole `bedrock:` block - requires a re
 | Change | Applied live? |
 | --- | --- |
 | `lite.routes` (host matching, backend, route settings) while Lite mode is already enabled | yes |
+| `lite.noRouteMessage` and `lite.noBackendMessage` while Lite mode is already enabled | yes |
 | Turning Lite mode itself on or off (`lite.enabled`) | no, restart required |
 | Any `bedrock` setting | no, restart required |
 | Every other setting: `bind`, `onlineMode`, `forwarding`, `servers`, `try`, `forcedHosts`, `status`, `compression`, `quota`, `connect`, `api`, ... | no, restart required |
@@ -57,7 +58,7 @@ applied.
 ## Switching to Lite mode and Connect
 
 Enabling Lite mode, or [Connect](/guide/connect), is a startup change: stop Gate, edit the config,
-start it again. Once Lite mode is enabled, its routes can be edited in place without a restart.
+start it again. Once Lite mode is enabled, its routes and disconnect messages can be edited in place without a restart.
 
 ## How to enable it
 
