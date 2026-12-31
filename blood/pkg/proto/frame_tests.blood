@@ -1,0 +1,40 @@
+namespace gate.proto.frame
+
+test "frames survive any split, compressed or not" {
+    let big: Vec<u8> = Vec.filled(5000, 7u8)
+    let small: Vec<u8> = [1u8, 2, 3]
+    for threshold in [-1i32, 0, 256] {
+        let wire = std.bytes.Bytes.new()
+        encode(mut wire, small.view_of(), threshold, 6)
+        encode(mut wire, big.view_of(), threshold, 6)
+        let d = Decoder.new(MAX_FROM_CLIENT)
+        d.threshold = threshold
+        let got: Vec<Vec<u8>> = []
+        for i in 0..wire.len() {
+            d.feed([wire.byte(i)])
+            while (d.next()?) is .Some(p) { got.push(p.clone()) }
+        }
+        assert got.len() == 2
+        assert got[0] == small
+        assert got[1] == big
+        assert d.pending().len() == 0
+    }
+}
+
+test "oversized and lying frames are refused" {
+    let d = Decoder.new(MAX_FROM_CLIENT)
+    d.feed([0x80u8, 0x80, 0x80, 0x01])
+    assert (try d.next()).is_err()
+
+    // Claims 300 bytes but inflates to 5000: the cap has to hold.
+    let body = std.bytes.Bytes.new()
+    gate.proto.wire.put_len(mut body, 300)
+    let bomb: Vec<u8> = Vec.filled(5000, 0u8)
+    body.push_bytes(std.compress.deflate.deflate_zlib(bomb.view_of()))
+    let wire = std.bytes.Bytes.new()
+    gate.proto.wire.put_bytes(mut wire, body.view_of())
+    let c = Decoder.new(MAX_FROM_CLIENT)
+    c.threshold = 256
+    c.feed(wire.view_of())
+    assert (try c.next()).is_err()
+}

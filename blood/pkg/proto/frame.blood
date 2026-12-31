@@ -1,0 +1,101 @@
+/// Packet framing: length prefixes, zlib compression and the size limits Gate enforces.
+namespace gate.proto.frame
+
+pub const MAX_FRAME: u64 = 2097151
+/// Decompressed size caps. What a client sends is untrusted, so its cap is tighter.
+pub const MAX_FROM_SERVER: u64 = 8388608
+pub const MAX_FROM_CLIENT: u64 = 2097152
+
+@derive(Copy, Eq, Show)
+pub enum Error { TooLarge { len: i64 }, BadLength, BadCompression }
+
+pub struct Decoder {
+    priv buf: std.bytes.Bytes,
+    priv at: u64,
+    pub threshold: i32 = -1,
+    pub max_inflated: u64,
+}
+
+pub fn Decoder.new(max_inflated: u64) -> Decoder {
+    Decoder { buf: std.bytes.Bytes.new(), at: 0, max_inflated }
+}
+
+/// Adds bytes read from the socket. They must already be decrypted.
+pub fn Decoder.feed(mut d: Decoder, data: [u8]) { d.buf.push_bytes(data) }
+
+/// Bytes received but not yet taken as a packet.
+pub fn Decoder.pending(d: Decoder) -> [u8] from { d } { d.buf.view_range(d.at, d.buf.len()) }
+
+/// The next packet (id and data), or `.None` until more bytes arrive. Skips empty frames.
+pub fn Decoder.next(mut d: Decoder) -> Option<Vec<u8>> fails { Error } {
+    while true {
+        let start = d.at
+        let len = 0u64
+        let done = false
+        for i in 0..5u64 {
+            if start + i >= d.buf.len() {
+                d.compact()
+                return .None
+            }
+            let b = d.buf.byte(start + i).to_u64()
+            len |= (b & 0x7f) << (7 * i)
+            if b & 0x80 == 0 {
+                d.at = start + i + 1
+                done = true
+                break
+            }
+        }
+        if !done { fail .BadLength }
+        if len > MAX_FRAME { fail .TooLarge { len: len.to_i64() } }
+        if d.buf.len() - d.at < len {
+            d.at = start
+            d.compact()
+            return .None
+        }
+        let body = d.buf.view_range(d.at, d.at + len).to_vec()
+        d.at += len
+        if len == 0 { continue }
+        let packet = if d.threshold >= 0 { inflate(body.view_of(), d.threshold, d.max_inflated)? } else { move body }
+        if !packet.is_empty() { return .Some(move packet) }
+    }
+    .None
+}
+
+priv fn Decoder.compact(mut d: Decoder) {
+    if d.at > 0 {
+        d.buf.consume(d.at)
+        d.at = 0
+    }
+}
+
+priv fn inflate(body: [u8], threshold: i32, max: u64) -> Vec<u8> fails { Error } {
+    let r = gate.proto.wire.Reader.new(body)
+    let claimed = r.varint() catch { _ => fail .BadLength }
+    let rest = r.rest()
+    if claimed <= 0 {
+        if rest.len() > threshold.to_u64() { fail .BadCompression }
+        return rest
+    }
+    let size = claimed.to_u64()
+    if claimed < threshold { fail .BadCompression }
+    if size > max { fail .TooLarge { len: claimed.to_i64() } }
+    let out = std.compress.deflate.inflate_zlib(rest.view_of(), std.compress.deflate.Options { max_out: size, ..std.compress.deflate.Options.default() }) catch { _ => fail .BadCompression }
+    if out.len() != size { fail .BadCompression }
+    out
+}
+
+/// Appends `packet` (id and data) to `out` as one frame.
+pub fn encode(mut out: std.bytes.Bytes, packet: [u8], threshold: i32, level: u8) {
+    if threshold < 0 {
+        gate.proto.wire.put_bytes(mut out, packet)
+    } else if packet.len() < threshold.to_u64() {
+        gate.proto.wire.put_len(mut out, packet.len() + 1)
+        out.push_byte(0)
+        out.push_bytes(packet)
+    } else {
+        let body = std.bytes.Bytes.new()
+        gate.proto.wire.put_len(mut body, packet.len())
+        body.push_bytes(std.compress.deflate.deflate_zlib_level(packet, level))
+        gate.proto.wire.put_bytes(mut out, body.view_of())
+    }
+}
