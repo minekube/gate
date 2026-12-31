@@ -3,7 +3,7 @@
 namespace gate.config
 
 /// The keys of each section. What `connect` and Geyser's `configOverrides` hold is not looked at.
-priv const KNOWN: [(str, str); 28] = [
+priv const KNOWN: [(str, str); 29] = [
     ("", "config healthService noAutoReload connect api"),
     ("healthService", "enabled bind"),
     ("api", "enabled bind"),
@@ -29,7 +29,8 @@ priv const KNOWN: [(str, str); 28] = [
     ("config lite routes", "host backend cachePingTTL fallback noBackendMessage proxyProtocol realIP tcpShieldRealIP modifyVirtualHost strategy"),
     ("config lite routes fallback", "motd version players favicon modInfo"),
     ("config lite routes fallback version", "protocol name"),
-    ("config lite routes fallback players", "online max"),
+    ("config lite routes fallback players", "online max sample"),
+    ("config lite routes fallback players sample", "name id"),
     ("config lite routes fallback modInfo", "type mods modList"),
     ("config lite routes fallback modInfo mods", "id modid version"),
 ]

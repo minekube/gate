@@ -82,7 +82,7 @@ const parts = {
     const g = await start(p, NOQ + '  lite:\n    enabled: true\n    noRouteMessage: "§cNo route here"\n    noBackendMessage: Global down\n    routes:\n' +
       r('exact.test', `127.0.0.1:${S(1)}`) + r("['*.wild.test', other.test]", `'127.0.0.1:${S(2)}'`) + r("'p?.num.test'", `'127.0.0.1:${String(S(0)).slice(0, -1)}$1'`) + r("'*.name.test'", `'$1:${S(3)}'`) +
       r('dead.test', `127.0.0.1:${DEAD}`) + r('deadown.test', `127.0.0.1:${DEAD}`, 'noBackendMessage: Route down') + r('deadquiet.test', `127.0.0.1:${DEAD}`, 'noBackendMessage: ""') + r('nodns.test', 'nothing.invalid:1') +
-      r('fallback.test', `127.0.0.1:${DEAD}`, 'fallback: {motd: Asleep, version: {name: old, protocol: -1}, players: {online: 1, max: 7}}') +
+      r('fallback.test', `127.0.0.1:${DEAD}`, 'fallback: {motd: Asleep, version: {name: old, protocol: -1}, players: {online: 1, max: 7, sample: [{name: Ann, id: 069a79f4-44e9-4726-a5be-fca90e38aaf5}]}}') +
       r('short.test', `127.0.0.1:${S(4)}`, 'cachePingTTL: 700ms') + r('never.test', `127.0.0.1:${S(4)}`, 'cachePingTTL: -1') + r('slow.test', `127.0.0.1:${S(5)}`) +
       ['sequential', 'random', 'round-robin', 'least-connections', 'lowest-latency'].map(s => r(s + '.test', all, 'strategy: ' + s)).join('') +
       r('modify.test', `localhost:${S(4)}`, 'modifyVirtualHost: true') + r('shield.test', `127.0.0.1:${S(4)}`, 'tcpShieldRealIP: true') + r('both.test', `localhost:${S(4)}`, 'realIP: true, modifyVirtualHost: true') + r('pp.test', `127.0.0.1:${S(4)}`, 'proxyProtocol: true'))
@@ -100,7 +100,7 @@ const parts = {
     await status(p, 'exact.test', { proto: 340 }); check('ping cache keeps versions apart', a.pings === 2)
     await status(p, 'short.test'); await status(p, 'short.test'); const n1 = own.pings; await sleep(800); await status(p, 'short.test'); check('ping cache expires', n1 === 1 && own.pings === 2, [n1, own.pings])
     await sleep(800); await status(p, 'never.test'); await status(p, 'never.test'); check('ping cache off', own.pings === 4, own.pings)
-    s = await status(p, 'fallback.test'); check('fallback status', s && JSON.stringify(s.description).includes('Asleep') && s.version.name === 'old' && s.players.max === 7 && s.pong, s)
+    s = await status(p, 'fallback.test'); check('fallback status', s && JSON.stringify(s.description).includes('Asleep') && s.version.name === 'old' && s.players.max === 7 && s.players.sample?.[0]?.name === 'Ann' && s.pong, s)
     s = await status(p, 'dead.test'); check('status without a server just closes', s === null, s)
     s = await status(p, 'nowhere.test'); check('status without a route just closes', s === null, s)
     const pipe = dial(p, Buffer.concat([hs('slow.test', 1), frame(0), frame(1, Buffer.from('abcdefgh'))])); await over(pipe); const f1 = take(pipe.got), f2 = f1 && take(f1[2]); check('ping sent before the answer', f1 && f1[0] === 0 && f2 && f2[0] === 1, pipe.got.toString()); pipe.destroy()

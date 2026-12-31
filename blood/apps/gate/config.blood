@@ -372,6 +372,13 @@ fn Node.route(n: Node, lite: bool, mut notes: Notes) -> gate.proxy.Route fails {
         if f.section("players")? is .Some(p) {
             st.online = p.int_or("online", 0)?
             st.max = p.int_or("max", 0)?
+            if p.get("sample") is .Some(names) {
+                for x in names.items()? {
+                    let id = x.str_or("id", "")?
+                    let known = if id.is_empty() { gate.proto.wire.Uuid {} } else { gate.proto.wire.Uuid.parse(id) catch { _ => fail x.bad("a player with a valid id") } }
+                    st.sample.push(gate.proxy.Sample { name: x.str_or("name", "")?, id: known })
+                }
+            }
         }
         st.favicon = f.icon_or("favicon", "")?
         if f.section("modInfo")? is .Some(m) { st.extra = m.mod_info()? }

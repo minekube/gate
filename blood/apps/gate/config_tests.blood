@@ -1,13 +1,13 @@
 namespace gate.config
 
 test "Lite settings are read" {
-    let .Ok(s) = (try parse("config:\n  lite:\n    enabled: true\n    noRouteMessage: nope\n    routes:\n    - host: ['*.a.com', b.com]\n      backend: '$$1.svc:1'\n      strategy: least-connections\n      cachePingTTL: -1\n      realIP: true\n      noBackendMessage: ''\n      fallback: {motd: off, version: {name: x, protocol: -1}, players: {online: 2, max: 9}}\n    - {host: '*', backend: [a:1, b:2], cachePingTTL: 1m}\n")) else { assert false; return }
+    let .Ok(s) = (try parse("config:\n  lite:\n    enabled: true\n    noRouteMessage: nope\n    routes:\n    - host: ['*.a.com', b.com]\n      backend: '$$1.svc:1'\n      strategy: least-connections\n      cachePingTTL: -1\n      realIP: true\n      noBackendMessage: ''\n      fallback: {motd: off, version: {name: x, protocol: -1}, players: {online: 2, max: 9, sample: [{name: Ann, id: 069a79f4-44e9-4726-a5be-fca90e38aaf5}, {name: more}]}}\n    - {host: '*', backend: [a:1, b:2], cachePingTTL: 1m}\n")) else { assert false; return }
     let c = s.proxy
     assert c.routes.len() == 2 && c.no_route_message.is_some() && c.no_backend_message.is_none()
     let r = c.routes[0]
     assert r.hosts.len() == 2 && r.backends[0] == "$$1.svc:1" && r.strategy is .LeastConnections
     assert r.cache_ping_ms == 0 && r.tcp_shield && r.no_backend_message.is_some()
-    if r.fallback is .Some(f) { assert f.protocol == -1 && f.online == 2 && f.max == 9 && f.version_name == "x" } else { assert false }
+    if r.fallback is .Some(f) { assert f.protocol == -1 && f.online == 2 && f.max == 9 && f.version_name == "x" && f.sample.len() == 2 && f.sample[0].name == "Ann" && f.sample[0].id.dashed().starts_with("069a") && f.sample[1].id.is_nil() } else { assert false }
     assert c.routes[1].cache_ping_ms == 60000 && c.routes[1].fallback.is_none()
 }
 
