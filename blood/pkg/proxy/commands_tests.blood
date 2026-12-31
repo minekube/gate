@@ -1,0 +1,93 @@
+namespace gate.proxy
+
+priv fn named(name: str, server: str) -> Player {
+    Player { profile: Profile { id: gate.proto.wire.Uuid.offline(name), name: name.clone() }, protocol: 774, host: "", address: "", server: server.clone() }
+}
+
+priv fn proxy() -> Config {
+    Config { servers: [Server { name: "lobby", address: "a" }, Server { name: "games", address: "b" }] }
+}
+
+priv fn reply(c: Chat) -> str { if c is .Reply(message) { message.json.clone() } else { "" } }
+
+layer Mine: Events {
+    fn commands() -> Vec<Command> { [Command { name: "hub", permission: "my.hub" }, Command { name: "glist" }] }
+    fn run(player: Player, command: str, args: str) -> Chat { Chat.Reply { message: gate.proto.text.Text.plain("${player.profile.name} $command $args") } }
+    fn complete(_player: Player, _command: str, _args: str) -> Vec<str> { ["Fast", "slow"] }
+    fn permission(player: Player, node: str) -> Option<bool> { if player.profile.name == "Boss" && node == "my.hub" { .Some(true) } else { .None } }
+}
+
+test "a player's own list replaces the default and denials win" {
+    let who = named("Notch", "").profile
+    let p = Permissions { default: ["a.*"] }
+    assert p.allow(who, "a.b") && !p.allow(who, "a") && !p.allow(who, "ab.c")
+    p.players.push(Grant { player: "notch", nodes: ["b"] })
+    assert !p.allow(who, "a.b") && p.allow(who, "b")
+    p.players.push(Grant { player: who.id.dashed(), nodes: ["*"] })
+    assert p.allow(who, "a.b")
+    p.deny.push(Grant { player: "NOTCH", nodes: ["a.b"] })
+    assert !p.allow(who, "a.b") && p.allow(who, "a.c")
+}
+
+test "built-in commands answer, and refuse without permission" {
+    provide { gate.proxy.Players.Live, gate.proxy.Events.Default } {
+        let c = proxy()
+        let me = named("Me", "lobby")
+        let _ = Hub.enter(me.profile.id, "Me", at(2))
+        let _ = Hub.enter(id(2), "You", at(1))
+        Hub.moved(me.profile.id, "lobby")
+        Hub.moved(id(2), "games")
+        assert reply(run_command(c, me, "server")).contains("click_event")
+        assert run_command(c, me, " server games ") is .Connect(_)
+        assert reply(run_command(c, me, "server nope")).contains("doesn't exist")
+        assert reply(run_command(c, me, "glist")).contains("players online")
+        assert reply(run_command(c, me, "glist games")).contains("You")
+        assert run_command(c, me, "help") is .Forward && run_command(c, me, "servers") is .Forward
+
+        assert reply(run_command(c, me, "send you")).contains("Usage")
+        assert reply(run_command(c, me, "send nobody games")).contains("nobody")
+        assert run_command(c, me, "send you lobby") is .Drop
+        assert Hub.collect(1).len() == 1 && Hub.collect(0).len() == 0
+        assert run_command(c, me, "send all lobby") is .Drop
+        assert Hub.collect(0).len() == 1 && Hub.collect(1).len() == 1
+        assert run_command(c, me, "send current games") is .Drop
+        assert Hub.collect(0).len() == 1 && Hub.collect(1).len() == 0
+
+        c.require_permissions = true
+        assert reply(run_command(c, me, "server")).contains("gate.command.server")
+        assert completions(c, me, "server ") is .None
+        c.permissions.default = ["gate.command.server"]
+        assert run_command(c, me, "server games") is .Connect(_)
+        c.builtin_commands = false
+        assert run_command(c, me, "server games") is .Forward
+    }
+}
+
+test "built-in commands complete each argument" {
+    provide { gate.proxy.Players.Live, gate.proxy.Events.Default } {
+        let c = proxy()
+        let me = named("Me", "lobby")
+        let _ = Hub.enter(me.profile.id, "Me", at(1))
+        assert completions(c, me, "server ") == .Some(["games", "lobby"].to_vec())
+        assert completions(c, me, "server LO") == .Some(["lobby"].to_vec())
+        assert completions(c, me, "server lobby x") == .Some([])
+        assert completions(c, me, "glist a") == .Some(["all"].to_vec())
+        assert completions(c, me, "send ") == .Some(["Me", "all", "current"].to_vec())
+        assert completions(c, me, "send Me g") == .Some(["games"].to_vec())
+        assert completions(c, me, "serve") is .None && completions(c, me, "help x") is .None
+    }
+}
+
+test "an author's commands come first and ask for their permission" {
+    provide { gate.proxy.Players.Live, Mine } {
+        let c = proxy()
+        let me = named("Me", "")
+        assert reply(run_command(c, me, "glist  a b ")).contains("Me glist a b")
+        assert reply(run_command(c, me, "hub")).contains("my.hub")
+        assert reply(run_command(c, named("Boss", ""), "hub now")).contains("Boss hub now")
+        assert completions(c, named("Boss", ""), "hub f") == .Some(["Fast"].to_vec())
+        assert completions(c, me, "hub f") is .None
+        assert run_command(c, me, "server lobby") is .Connect(_)
+        assert known(c).len() == 4
+    }
+}

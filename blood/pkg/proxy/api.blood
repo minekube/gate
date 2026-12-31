@@ -44,8 +44,15 @@ pub struct Config {
     pub force_key: bool = true,
     /// Tells the session server the player's address, so it refuses logins relayed by another host.
     pub prevent_proxies: bool = false,
-    /// Whether the proxy answers `/server` itself.
+    /// Whether the proxy answers `/server`, `/glist` and `/send` itself.
     pub builtin_commands: bool = true,
+    /// Whether those need the permission `gate.command.NAME`.
+    pub require_permissions: bool = false,
+    /// Shown for a command the player may not use. `{node}` becomes the missing permission.
+    pub refused_message: gate.proto.text.Text = gate.proto.text.Text.parse("§cYou don't have permission to use this command (requires \"{node}\")."),
+    /// Adds the proxy's commands to those 1.13+ clients complete and color.
+    pub announce_commands: bool = true,
+    pub permissions: Permissions = Permissions {},
     pub shutdown_reason: gate.proto.text.Text = gate.proto.text.Text.parse("§cGate proxy is shutting down...\nPlease reconnect in a moment!"),
     /// Any route turns the proxy into a Lite one: it only passes connections on, by host name.
     pub routes: Vec<Route> = [],
@@ -126,8 +133,16 @@ pub shareable service Events default gate.proxy.Events.Default {
         Kicked.Disconnect { reason: reason.clone() }
     }
     fn chat(_player: Player, _message: str) -> Chat { Chat.Forward }
-    /// `line` has no leading slash.
+    /// Sees every command first, also those for the server. `line` has no leading slash.
     fn command(_player: Player, _line: str) -> Chat { Chat.Forward }
+    /// Your own commands. They replace built-in ones and the server's of the same name.
+    fn commands() -> Vec<Command> { [] }
+    /// Runs one of `commands` for a player who may use it. `args` is the rest of the line.
+    fn run(_player: Player, _command: str, _args: str) -> Chat { Chat.Forward }
+    /// Words that may end `args`. Those that do not fit what is typed so far are left out.
+    fn complete(_player: Player, _command: str, _args: str) -> Vec<str> { [] }
+    /// `.None` leaves the answer to `Config.permissions`.
+    fn permission(_player: Player, _node: str) -> Option<bool> { .None }
     fn disconnected(_player: Player) {}
 }
 

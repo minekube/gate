@@ -89,6 +89,7 @@ priv shareable service Hub {
     /// Frees a name and id for the session that replaces their holder.
     fn evict(id: gate.proto.wire.Uuid, name: str)
     fn online() -> u64
+    fn everyone() -> Vec<Online>
     /// Counts a connection or a login. Answers whether its address had too many.
     fn too_many(login: bool, config: QuotaConfig, address: str, now: u64) -> bool
     /// The position of the server a Lite connection should try next.
@@ -290,6 +291,7 @@ pub layer gate.proxy.Players.Live: Players, Hub {
     }
     fn recall(key: str, now: u64) -> Option<Option<str>> { shared.with_mutex { mut s => s.balance.recall(key, now) } }
     fn online() -> u64 { shared.with_mutex { mut s => s.online.len() } }
+    fn everyone() -> Vec<Online> { shared.with_mutex { mut s => s.online.clone() } }
     fn submit(move job: Job) { let _ = std.sync.Channel.try_send(jobs, move job) }
     fn next_job() -> Option<Job> {
         match (try std.sync.Channel.recv(jobs)) {

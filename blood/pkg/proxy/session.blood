@@ -95,6 +95,8 @@ struct Session {
     header: bool = false,
     meter: Meter = Meter {},
     lite: Lite = Lite {},
+    /// Before 1.13: the command name the client wants completed and the server was asked about.
+    asked: str = "",
 }
 
 fn Session.new(at: Address, address: str, now: u64) -> Session {
@@ -814,6 +816,14 @@ priv fn Session.server_play(mut s: Session, fixed: Fixed, i: u64, kind: Option<g
         _ => {
             if s.links[i].stage != .Play { return }
             match k {
+                .AvailableCommands => {
+                    s.announce(fixed, packet, body)
+                    return
+                },
+                .TabCompleteResponse if !s.asked.is_empty() => {
+                    s.offer_commands(fixed, body)?
+                    return
+                },
                 .StartUpdate => s.restarting = true,
                 .BossBar if old => s.note_bar(body)?,
                 .PlayerListItem | .PlayerInfoUpsert | .PlayerInfoRemove if old => s.listed.note(k, body, s.client.protocol)?,
@@ -1031,6 +1041,7 @@ priv fn Session.client_play(mut s: Session, fixed: Fixed, kind: Option<gate.prot
                 }
                 return
             },
+            .TabCompleteRequest => if s.complete_line(fixed, body)? { return },
             .LegacyChat | .SessionPlayerChat | .KeyedPlayerChat | .SessionPlayerCommand | .UnsignedPlayerCommand | .KeyedPlayerCommand => {
                 if !s.chat(fixed, k, body)? { return }
             },
@@ -1061,7 +1072,7 @@ priv fn Session.chat(mut s: Session, fixed: Fixed, kind: gate.proto.ids.Kind, bo
     }
     let line: str = if plain && command { text[1..text.len()].clone() } else { text.clone() }
     let verdict = if command { Events.command(s.player, line) } else { Events.chat(s.player, line) }
-    if verdict is .Forward && command { verdict = s.builtin(fixed, line) }
+    if verdict is .Forward && command { verdict = run_command(fixed.config, s.player, line) }
     match verdict {
         .Forward => return true,
         .Drop => {},
@@ -1107,24 +1118,6 @@ priv fn Session.move_to(mut s: Session, fixed: Fixed, server: str) needs { Event
     }
     s.tried = []
     s.connect(fixed, server)
-}
-
-/// `/server`, when the config allows it.
-priv fn Session.builtin(s: Session, fixed: Fixed, line: str) -> Chat {
-    if !fixed.config.builtin_commands { return Chat.Forward }
-    let words = line.trim()
-    if words == "server" {
-        let names = ""
-        for v in fixed.config.servers {
-            if !names.is_empty() { names.push(", ") }
-            names.push(v.name)
-        }
-        return Chat.Reply { message: gate.proto.text.Text.parse("§eYou are on §a${s.player.server}§e. Servers: §7$names") }
-    }
-    if words.starts_with("server ") {
-        return Chat.Connect { server: words[7..words.len()].trim().clone() }
-    }
-    Chat.Forward
 }
 
 /// Messages from the rest of the proxy.
