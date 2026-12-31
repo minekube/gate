@@ -1,0 +1,27 @@
+namespace gate.proto.text
+
+test "legacy codes become styled runs" {
+    let want = r#"{"text":"","extra":[{"text":"Hi ","color":"aqua"},{"text":"there","color":"aqua","bold":true},{"text":" & you"}]}"#
+    assert Text.parse("§bHi §lthere§r & you").json == want
+    assert Text.parse("&bHi &lthere&r & you").json == want
+    assert Text.parse(want).json == want
+}
+
+test "before 1.20.3 a component is a JSON string, after it is NBT" {
+    let old = std.bytes.Bytes.new()
+    Text.plain("a").encode(mut old, 764)?
+    let json = r#"{"text":"a"}"#
+    assert old.byte(0).to_u64() == json.len()
+    let new = std.bytes.Bytes.new()
+    Text.plain("a").encode(mut new, 765)?
+    assert std.enc.hex_str(new.view_of()) == "0a0800047465787400016100"
+}
+
+test "mixed lists and characters outside the BMP" {
+    let b = std.bytes.Bytes.new()
+    Text { json: r#"{"with":[1,"x"]}"# }.encode(mut b, 765)?
+    assert std.enc.hex_str(b.view_of()) == "0a090004776974680a0000000203000000000001000800000001780000"
+    let e = std.bytes.Bytes.new()
+    Text { json: "\"😀\"" }.encode(mut e, 765)?
+    assert std.enc.hex_str(e.view_of()) == "080006eda0bdedb880"
+}
