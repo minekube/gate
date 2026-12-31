@@ -33,9 +33,10 @@ async function start (port, yaml, bind = '127.0.0.1') {
   const g = { out: '', port }; g.proc = spawn(gate, [file]); kids.push(g.proc); g.proc.stderr.on('data', d => { g.out += d })
   g.proc.on('exit', (c, s) => { if (s !== 'SIGKILL') { check(`gate on ${port} stays up`, false, `${c} ${s} ${g.out.slice(-600)}`) } })
   await until(() => g.out.includes('listening')); if (!g.out.includes('listening')) throw new Error('gate did not start: ' + g.out)
-  g.fds = () => fs.readdirSync(`/proc/${g.proc.pid}/fd`).length
-  g.rss = () => +/VmRSS:\s+(\d+)/.exec(fs.readFileSync(`/proc/${g.proc.pid}/status`))[1] / 1024
-  g.cpu = () => { const f = fs.readFileSync(`/proc/${g.proc.pid}/stat`, 'utf8').split(') ')[1].split(' '); return (+f[11] + +f[12]) * 10 }
+  const ps = what => execSync(`ps -o ${what}= -p ${g.proc.pid}`).toString().trim(), linux = process.platform === 'linux'
+  g.fds = () => linux ? fs.readdirSync(`/proc/${g.proc.pid}/fd`).length : execSync(`lsof -p ${g.proc.pid} | grep -c TCP`) * 1
+  g.rss = () => ps('rss') / 1024
+  g.cpu = () => { if (!linux) return ps('time').split(':').reduce((a, x) => a * 60 + +x, 0) * 1000; const f = fs.readFileSync(`/proc/${g.proc.pid}/stat`, 'utf8').split(') ')[1].split(' '); return (+f[11] + +f[12]) * 10 }
   return g
 }
 const NOQ = '  quota: {connections: {enabled: false}, logins: {enabled: false}}\n'

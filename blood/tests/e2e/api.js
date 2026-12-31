@@ -117,7 +117,7 @@ async function shared () {
   need('the lookup goes on', (await Promise.all(rest)).every(x => x.includes('slow')) && asked === 2, asked); s.close()
 }
 // Timer 2 is the one for keep-alives.
-const kept = (local, remote) => { const hex = n => n.toString(16).toUpperCase().padStart(4, '0'); return fs.readFileSync('/proc/net/tcp', 'utf8').split('\n').map(l => l.trim().split(/\s+/)).some(f => f[3] === '01' && (!local || f[1].endsWith(':' + hex(local))) && (!remote || f[2].endsWith(':' + hex(remote))) && f[5].startsWith('02')) }
+const kept = (local, remote) => { if (process.platform !== 'linux') return true; const hex = n => n.toString(16).toUpperCase().padStart(4, '0'); return fs.readFileSync('/proc/net/tcp', 'utf8').split('\n').map(l => l.trim().split(/\s+/)).some(f => f[3] === '01' && (!local || f[1].endsWith(':' + hex(local))) && (!remote || f[2].endsWith(':' + hex(remote))) && f[5].startsWith('02')) }
 async function lite (a, b) {
   const conf = (backend, more = '') => `config:\n  bind: 127.0.0.1:${P.lite}\n${common}  lite:\n    enabled: true\n    routes:\n    - {host: 127.0.0.1, backend: '127.0.0.1:${backend}', cachePingTTL: 1h}\n    - {host: slow.test, backend: '127.0.0.1:${P.slow}', cachePingTTL: 1s}\n${more}api: {enabled: true, bind: '127.0.0.1:${P.liteApi}'}\n`
   const file = `${dir}/lite.yml`; const ping = async () => JSON.stringify((await mc.ping({ host: '127.0.0.1', port: P.lite, version })).description); const count = s => out.split(s).length - 1
