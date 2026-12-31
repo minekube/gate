@@ -147,15 +147,16 @@ const modern = (version, mark, mode) => world('login questions', version, mode, 
   c.chat('/server d'); await t.until('vanilla', () => v.in === 1 && c.ev.includes('join d'))
   ask = []; c.chat('/server b'); await t.until('back', () => m.in === 2); t.need(ask.join() === 'aa0504,aa0605,aa8406,-', 'and once more ' + ask)
 })
-const forge2 = version => world('configuration', version, 'velocity', '', async t => {
+// Since 26.4 the marker is one of the client's query properties. The proxy treats the host the same in all versions.
+const forge2 = (version, mark = '\0FORGE') => world('configuration ' + JSON.stringify(mark), version, 'velocity', '', async t => {
   const opts = { login: async c => { await c.ask(1, 'velocity:player_info', b()) }, play: async c => {
     const r = new Promise(resolve => c.once('fml', resolve)); c.write('custom_payload', { channel: 'forge:handshake', data: b(1, 2, 3) }); c.reply = (await r).data.toString('hex')
     c.write('registry_data', { codec: t.data.registryCodec || t.data.loginPacket.dimensionCodec }); c.write('finish_configuration', {})
     c.once('finish_configuration', () => { c.state = 'play'; c.join() })
   } }
-  const a = server(t, 'a', 0, opts), f = server(t, 'b', 0, opts); const c = client(t, '\0FORGE'); let n = 0
+  const a = server(t, 'a', 0, opts), f = server(t, 'b', 0, opts); const c = client(t, mark); let n = 0
   c.on('custom_payload', p => { if (p.channel === 'forge:handshake') c.write('custom_payload', { channel: p.channel, data: b(7, ++n) }) })
-  await t.until('join a', () => a.in === 1 && c.ev.includes('join a')); t.need(a.last.reply === '0701' && a.hosts[0] === '127.0.0.1\0FORGE', 'reply and marker')
+  await t.until('join a', () => a.in === 1 && c.ev.includes('join a')); t.need(a.last.reply === '0701' && a.hosts[0] === '127.0.0.1' + mark, 'reply and marker')
   await sleep(100); c.chat('/server b'); await t.until('join b', () => f.in === 1 && c.ev.includes('join b')); t.need(f.last.reply === '0702', 'asked again while configuring')
 })
 const status = (key, where) => world('announceForge ' + where, '1.12.2', 'legacy', key, async t => {
@@ -177,6 +178,6 @@ const off = () => world('announceForge off', '1.12.2', 'legacy', '', async t => 
 const FH = '  forcedHosts: {mods.example: [c]}\n'
 const T = '\0FML\0'
 Promise.all([legacy('1.7', ''), legacy('1.8.8', T), legacy('1.12.2', T), vanilla('1.7'), vanilla('1.12.2'),
-  modern('1.13.2', 'FML2', 'legacy'), modern('1.16.5', 'FML2', 'velocity'), modern('1.18.2', 'FML3', 'legacy'), modern('1.20.1', 'FML3', 'velocity'), forge2('1.20.4'),
+  modern('1.13.2', 'FML2', 'legacy'), modern('1.16.5', 'FML2', 'velocity'), modern('1.18.2', 'FML3', 'legacy'), modern('1.20.1', 'FML3', 'velocity'), forge2('1.20.4'), forge2('1.20.4', '?_o=127.0.0.1%3A25565&FORGE=0'),
   status(FH + '  status: {announceForge: true}\n', 'in status'), status(FH + '  announceForge: true\n', 'at the top'), header(), off()])
   .then(r => { console.log(`${r.filter(x => x).length} of ${r.length} passed`); process.exit(r.every(x => x) ? 0 : 1) })

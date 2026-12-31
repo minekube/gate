@@ -13,6 +13,13 @@ priv fn forge_marker(host: str) -> str {
     ""
 }
 
+/// What clients append since 26.4, `?` first: the address they were given, whether they have Forge.
+priv fn query_part(host: str) -> str {
+    let end = host.len() - forge_marker(host).len()
+    for i in 0..end { if host.byte(i) == '?' { return host[i..end].clone() } }
+    ""
+}
+
 /// The host name alone in lower case.
 priv fn clean_host(host: str) -> str { bare_host(host).lower() }
 
@@ -36,7 +43,7 @@ priv fn handshake_host(config: Config, server: Server, player: Player, raw_host:
     let marker = forge_marker(raw_host)
     // Who answers a call knows the player already.
     if server.way == .Called || (config.forwarding != .Legacy && config.forwarding != .BungeeGuard) {
-        return "${player.host}${config.floodgate_part(server.name, player)}$marker"
+        return "${player.host}${query_part(raw_host)}${config.floodgate_part(server.name, player)}$marker"
     }
     let w = std.json.Writer.new()
     w.array { mut a =>

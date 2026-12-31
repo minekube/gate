@@ -28,6 +28,7 @@ test "without forwarding a Forge marker survives" {
     let c = Config { forwarding: .Velocity }
     let server = Server { name: "lobby", address: "a:1" }
     assert handshake_host(c, server, someone(758), "Play.Example.com.\0FML2\0") == "play.example.com\0FML2\0"
+    assert handshake_host(c, server, someone(779), "Play.Example.com?_o=x%3A1&FORGE=0") == "play.example.com?_o=x%3A1&FORGE=0"
     assert clean_host("Play.Example.com.\0FML2\0") == "play.example.com"
     assert clean_host("") == ""
 }
