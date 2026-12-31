@@ -6,6 +6,8 @@ priv const MS: u64 = 1_000_000
 priv const MAX_QUEUED_MESSAGES: u64 = 1024
 priv const MAX_QUEUED_BYTES: u64 = 4194304
 priv const MAX_CHANNELS: u64 = 1024
+/// What Minecraft allows a client to send in one plugin message.
+priv const MAX_MESSAGE: u64 = 32767
 priv const MAX_PINGS: u64 = 64
 priv const OPTION_ENCRYPTION: u8 = 1
 priv const OPTION_COMPRESSION: u8 = 2
@@ -90,7 +92,7 @@ struct Session {
     /// The threshold a 26.4 client was told, until it applies it.
     compress_later: Option<i32> = .None,
     settings: Vec<u8> = [],
-    channels: Vec<str> = [],
+    channels: std.BTreeSet<str> = std.BTreeSet.new<str>(),
     queued: Vec<Vec<u8>> = [],
     queued_bytes: u64 = 0,
     links: Vec<Link>,
@@ -1071,7 +1073,7 @@ priv fn Session.arrived(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hu
     if fixed.config.bungee_channel { s.bungee_offer(i) }
     s.joined = true
     s.tried = []
-    if !s.channels.is_empty() { s.links[i].conn.send(.PluginMessage, register_message(s.channels, p)) }
+    if !s.channels.is_empty() { s.links[i].conn.send(.PluginMessage, register_message(s.channels.to_vec_cloned(), p)) }
     if !fixed.channels.is_empty() { s.client.send(.PluginMessage, register_message(fixed.channels, p)) }
     s.clear_title(true)
     let previous = std.mem.replace<str>(mut s.player.server, s.links[i].server.clone())
@@ -1175,8 +1177,9 @@ priv fn Session.pong(mut s: Session, body: [u8]) needs { Hub, gate.crypto.Sys, s
 priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body: [u8]) needs { Events, gate.crypto.Sys, std.Log } fails { gate.proto.wire.Error } {
     let r = gate.proto.wire.Reader.new(body)
     let channel = r.str(gate.proto.wire.MAX_STRING)?
-    if is_bungee(channel) { return }
     let p = s.client.protocol
+    if r.left() > MAX_MESSAGE + (if p < gate.proto.ids.V1_8 { 2 } else { 0 }) { fail .BadLength }
+    if is_bungee(channel) { return }
     let out: Vec<u8> = body.to_vec()
     if is_brand(channel) || (channel == MOD_LIST && s.client.state == .Config) {
         out = s.client_said(channel, message_data(mut r, p)?.view_of())
@@ -1190,9 +1193,9 @@ priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body:
             if name.is_empty() { continue }
             told.push(name.clone())
             if !add {
-                s.channels.retain { c => c != name }
-            } else if s.channels.len() < MAX_CHANNELS && !s.channels.contains(name) {
-                s.channels.push(name.clone())
+                let _ = s.channels.remove(name)
+            } else if s.channels.len() < MAX_CHANNELS {
+                let _ = s.channels.insert(name.clone())
             }
         }
         Events.changed(s.player, if add { .Registered { channels: move told } } else { .Unregistered { channels: move told } })
