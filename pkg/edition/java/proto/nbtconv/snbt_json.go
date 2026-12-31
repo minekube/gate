@@ -156,16 +156,17 @@ func formatSNBT(snbt string) string {
 }
 
 // snbtTokenRe matches a quoted string, a value that is a number with a type suffix, or
-// any other unquoted text, which keeps the second from matching the end of a longer one.
+// any other unquoted text, which keeps numbers from matching the end of a longer one.
 var snbtTokenRe = regexp.MustCompile(
-	`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(-?(?:\d+\.?\d*|\.\d+))[bBsSlLfFdD](\s*[,\]}])|[^\s,:\[\]{}"']+`)
+	`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(-?\d+)[bBsSlLfFdD](\s*[,\]}])|` +
+		`(-?(?:\d+\.\d*|\.\d+))[fFdD](\s*[,\]}])|[^\s,:\[\]{}"']+`)
 
 // dropNumberSuffixes removes the type suffixes of numbers, which YAML would read as text.
 // Example: {a:0.5d,b:"0.5d"} -> {a:0.5,b:"0.5d"}
 func dropNumberSuffixes(snbt string) string {
 	return snbtTokenRe.ReplaceAllStringFunc(snbt, func(token string) string {
-		if m := snbtTokenRe.FindStringSubmatch(token); m[1] != "" {
-			return m[1] + m[2]
+		if m := snbtTokenRe.FindStringSubmatch(token); m[1] != "" || m[3] != "" {
+			return m[1] + m[2] + m[3] + m[4]
 		}
 		return token
 	})
