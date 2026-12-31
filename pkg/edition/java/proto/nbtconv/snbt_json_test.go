@@ -295,9 +295,8 @@ func TestSnbtToJSON(t *testing.T) {
 }
 
 func TestSnbtToJSON_WithCESU8(t *testing.T) {
-	// Simulate what BinaryTagToJSON does: SNBT containing CESU-8 surrogate pairs
-	// This is what tag.String() would produce for NBT strings with emoji.
-	// SnbtToJSON now handles decodeCESU8 internally.
+	// SNBT with CESU-8 surrogate pairs, which is what tag.String() produces for an
+	// NBT string with an emoji that Java wrote.
 	cesu8SNBT := "{text: \"hello \xED\xA0\xBD\xED\xB8\x80 world\"}"
 
 	got, err := SnbtToJSON(cesu8SNBT)

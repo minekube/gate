@@ -117,7 +117,7 @@ func (r *tagReader) list(elem byte, depth int) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		list = append(list, v)
+		list = append(list, unwrapElement(v))
 	}
 	return list, nil
 }
@@ -140,20 +140,25 @@ func (r *tagReader) compound(depth int) (any, error) {
 			return nil, err
 		}
 	}
-	// The elements of a list have one type in NBT. In a list of texts and components
-	// a text is therefore wrapped into a compound with an empty key.
-	if text, ok := m[""]; ok {
-		delete(m, "")
-		if _, ok := m["text"]; !ok {
-			m["text"] = text
-		}
-	}
 	return m, nil
 }
 
-// jsonFloat returns f as a number. JSON has none for NaN and the infinities.
+// unwrapElement returns what Java wrote as an element of a list. The elements of a
+// list have one type in NBT, so in a list of mixed types, such as texts and
+// components, Java wraps each one that is not a compound into {"": element}.
+func unwrapElement(v any) any {
+	if m, ok := v.(map[string]any); ok && len(m) == 1 {
+		if element, ok := m[""]; ok {
+			return element
+		}
+	}
+	return v
+}
+
+// jsonFloat returns f as a number without an exponent, which JsonToSNBT could not
+// pass on. JSON has no number for NaN and the infinities.
 func jsonFloat(f float64, bits int) any {
-	s := strconv.FormatFloat(f, 'g', -1, bits)
+	s := strconv.FormatFloat(f, 'f', -1, bits)
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return s
 	}
