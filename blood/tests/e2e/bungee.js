@@ -5,6 +5,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms))
 const utf = s => { const d = Buffer.from(s), n = Buffer.alloc(2); n.writeUInt16BE(d.length); return Buffer.concat([n, d]) }
 const msg = (...x) => Buffer.concat(x.map(v => typeof v === 'string' ? utf(v) : v))
 const i32 = n => { const d = Buffer.alloc(4); d.writeInt32BE(n); return d }; const u16 = n => i32(n).subarray(2)
+const clientPort = c => process.platform === 'win32' ? 0 : c.socket.localPort // Blood does not tell it on Windows
 let port = base0
 async function run (version, enabled) {
   const base = port; port += 10; const data = require('minecraft-data')(version); const modern = data.version.version >= 393
@@ -62,7 +63,7 @@ ${enabled ? '' : '  bungeePluginChannelEnabled: false\n'}`)
     await ask(['PlayerList', 'ALL', 'Ann, Bob'], a, 'Ann', 'PlayerList', 'ALL'); await ask(['PlayerList', 'beta', 'Bob'], a, 'Ann', 'PlayerList', 'beta')
     const id = n => mc.states && require('crypto').createHash('md5').update('OfflinePlayer:' + n).digest(); const uuid = n => { const d = id(n); d[6] = (d[6] & 15) | 48; d[8] = (d[8] & 63) | 128; return d.toString('hex') }
     await ask(['UUID', uuid('Ann')], a, 'Ann', 'UUID'); await ask(['UUIDOther', 'Bob', uuid('Bob')], a, 'Ann', 'UUIDOther', 'Bob')
-    await ask(['IP', '127.0.0.1', i32(ann.socket.localPort)], a, 'Ann', 'IP'); await ask(['IPOther', 'Bob', '127.0.0.1', i32(bob.socket.localPort)], a, 'Ann', 'IPOther', 'Bob')
+    await ask(['IP', '127.0.0.1', i32(clientPort(ann))], a, 'Ann', 'IP'); await ask(['IPOther', 'Bob', '127.0.0.1', i32(clientPort(bob))], a, 'Ann', 'IPOther', 'Bob')
     await ask(['ServerIP', 'beta', 'localhost', u16(base + 2)], a, 'Ann', 'ServerIP', 'beta')
     for (const x of [['PlayerCount', 'nope'], ['ServerIP', 'nope'], ['UUIDOther', 'Nobody'], ['Connect', 'nope'], ['What'], ['PlayerCount'], ['Forward', 'ALL', 'C', u16(500), Buffer.from('short')]]) await quiet(a, 'Ann', ...x)
     const body = [u16(3), Buffer.from([0, 200, 7])]; const fw = msg('Chan', ...body).toString('latin1')

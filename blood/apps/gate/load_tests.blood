@@ -2,7 +2,7 @@ namespace gate.config
 
 test "icons are read from PNG and JPEG files and made small enough" {
     provide { std.sys.Host } {
-        let path = "/tmp/gate-blood-icon-test.png"
+        let path = std.path.join(std.sys.temp_dir(), "gate-blood-icon-test.png")
         for (w, h, same) in [(16u32, 16u32, true), (64, 64, true), (100, 20, false)] {
             let png = image.png_encode(image.Image { w, h, pixels: Vec.filled((w * h * 4).to_u64(), 7) }) catch { _ => return assert false }
             std.sys.Fs.write_atomic(path, png.view_of())?

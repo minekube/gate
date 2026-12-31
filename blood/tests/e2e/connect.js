@@ -1,5 +1,5 @@
 // node connect.js GATE PORT : players who come through the tunnels of a Connect network, which this script plays
-const mc = require('minecraft-protocol'); const fs = require('fs'); const net = require('net'); const http = require('http'); const crypto = require('crypto'); const { spawn } = require('child_process')
+const mc = require('minecraft-protocol'); const fs = require('fs'); const net = require('net'); const http = require('http'); const crypto = require('crypto'); const { spawn } = require('child_process'); const end = require('./end')
 const [gate, base] = [process.argv[2], +process.argv[3]]; const dir = `${__dirname}/run/connect-${base}`; fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true })
 const version = '1.21.4', data = require('minecraft-data')(version); let proc, out = '', house
 const done = (code, m) => { console.log(m); proc?.kill('SIGKILL'); house?.kill('SIGKILL'); process.exit(code) }
@@ -56,7 +56,7 @@ const join = (port, username = 'Ann') => { const c = mc.createClient({ host: '12
 const start = async (name, root, extra, env = {}) => {
   if (proc) { const p = proc; p.kill('SIGKILL'); await until('old gate ends', () => p.signalCode) } out = ''; watch = null; await until('network', () => network.listening)
   fs.writeFileSync(`${dir}/${name}.yml`, `config:\n  bind: 127.0.0.1:${base}\n  servers: {a: 127.0.0.1:${base + 1}}\n  try: [a]\n  shutdownReason: "see you soon"\n  quota: {connections: {enabled: false}, logins: {enabled: false}}\n${extra}connect:\n  enabled: true\n  name: test-endpoint\n  watchServiceAddr: ws://127.0.0.1:${base + 2}/watch\n  tokenFilePath: ${dir}/token.json\n${root}`)
-  proc = spawn(gate, [`${dir}/${name}.yml`], { env: { ...process.env, CONNECT_TOKEN: '', ...env } }); proc.stderr.on('data', d => { out += d }); await until('watch', () => watch); await until('listening', () => /listening/.test(out))
+  proc = spawn(gate, [`${dir}/${name}.yml`], { windowsHide: true, env: { ...process.env, CONNECT_TOKEN: '', ...env } }); proc.stderr.on('data', d => { out += d }); await until('watch', () => watch); await until('listening', () => /listening/.test(out))
 }
 ;(async () => {
   // online mode: the network says who the player is
@@ -92,7 +92,7 @@ const start = async (name, root, extra, env = {}) => {
   console.log(`ok reconnects after ${pause} ms`)
 
   // a clean end reaches the player
-  const d = join(base + 3); await until('second join', () => d.joined); proc.kill('SIGTERM'); await until('goodbye', () => d.gone); if (!d.why?.includes('see you soon')) fail('kicked with ' + d.why)
+  const d = join(base + 3); await until('second join', () => d.joined); end(proc); await until('goodbye', () => d.gone); if (!d.why?.includes('see you soon')) fail('kicked with ' + d.why)
   await until('exit', () => proc.exitCode !== null); if (proc.exitCode) fail('exit ' + proc.exitCode); proc = null
   console.log('ok a clean end')
 
@@ -113,9 +113,9 @@ const start = async (name, root, extra, env = {}) => {
   const s2 = mc.createServer({ 'online-mode': false, port: base + 7, host: '127.0.0.1', version, registryCodec: data.loginPacket?.dimensionCodec, hideErrors: true }); let guests = 0, seen
   s2.on('connection', c => c.on('set_protocol', p => { seen = p.serverHost.split('\0') })); s2.on('playerJoin', c => { guests++; c.on('error', () => {}); c.write('login', { ...data.loginPacket, entityId: 1, enforceSecureChat: false }) })
   const open = async more => {
-    if (house) { const h = house; h.kill('SIGTERM'); await until('house ends', () => h.exitCode !== null); await until('house left', () => /endpoint left/.test(out)) } out = ''
+    if (house) { const h = house; end(h); await until('house ends', () => h.exitCode !== null); await until('house left', () => /endpoint left/.test(out)) } out = ''
     fs.writeFileSync(`${dir}/house.yml`, `config:\n  bind: 127.0.0.1:${base + 6}\n  onlineMode: true\n  servers: {b: 127.0.0.1:${base + 7}}\n  try: [b]\n  quota: {connections: {enabled: false}, logins: {enabled: false}}\nconnect:\n  enabled: true\n  name: house\n  watchServiceAddr: ws://127.0.0.1:${base + 5}/watch\n  tokenFilePath: ${dir}/house.json\n${more}`)
-    house = spawn(gate, [`${dir}/house.yml`]); let log = ''; house.stderr.on('data', d => { log += d }); house.log = () => log; await until('house registers', () => /endpoint registered/.test(out))
+    house = spawn(gate, [`${dir}/house.yml`], { windowsHide: true }); let log = ''; house.stderr.on('data', d => { log += d }); house.log = () => log; await until('house registers', () => /endpoint registered/.test(out))
   }
   await open('')
   const v = join(base, 'Cid'); await until('lobby', () => v.joined || v.why); if (v.why) fail('lobby: ' + v.why)

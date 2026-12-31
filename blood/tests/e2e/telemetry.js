@@ -1,6 +1,6 @@
 // node telemetry.js GATE BASEPORT : metrics and traces as a collector gets them over gRPC and HTTP, wrong
 // variables, and silence without them. Scripted collectors, servers and session server. Uses 35 ports.
-const mc = require('minecraft-protocol'); const fs = require('fs'); const http = require('http'); const zlib = require('zlib'); const { spawn, spawnSync, execFileSync } = require('child_process')
+const mc = require('minecraft-protocol'); const fs = require('fs'); const http = require('http'); const zlib = require('zlib'); const { spawn, spawnSync, execFileSync } = require('child_process'); const end = require('./end')
 const loader = require('@grpc/proto-loader'); const grpc = require('@grpc/grpc-js'); const protobuf = require('protobufjs')
 const [gate, b0] = process.argv.slice(2); const version = '1.21.4'; const data = require('minecraft-data')(version)
 const dir = `${__dirname}/run/telemetry-${b0}`; fs.mkdirSync(dir, { recursive: true })
@@ -71,7 +71,7 @@ function start (name, port, env, tls) {
   const file = `${dir}/${name}.yml`
   fs.writeFileSync(file, `config:\n  bind: 127.0.0.1:${port}\n  onlineMode: true\n  forceKeyAuthentication: false\n  quota: {connections: {enabled: false}, logins: {enabled: false}}\n  servers: {a: 127.0.0.1:${port + 1}}\n  try: [a]\n  auth: {sessionServerUrl: 'http://127.0.0.1:${port + 2}/hasJoined'}\napi: {enabled: true, bind: '127.0.0.1:${port + 3}'}\n`)
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OTEL_')))
-  const g = { out: '', code: null }; const [bin, ...args] = tls ? trusting(gate, file) : [gate, file]; g.proc = spawn(bin, args, { env: { ...clean, ...Object.fromEntries(Object.entries(env).map(([k, v]) => ['OTEL_' + k, v])) } }); kids.push(g.proc)
+  const g = { out: '', code: null }; const [bin, ...args] = tls ? trusting(gate, file) : [gate, file]; g.proc = spawn(bin, args, { windowsHide: true, env: { ...clean, ...Object.fromEntries(Object.entries(env).map(([k, v]) => ['OTEL_' + k, v])) } }); kids.push(g.proc)
   g.proc.stderr.on('data', d => { g.out += d }); g.proc.on('exit', c => { g.code = c ?? 'killed' }); return g
 }
 /** A certificate that only a gate started by `trusting` trusts, or nothing where that is impossible. */
@@ -124,10 +124,10 @@ async function collected (kind, port, tls) {
     need('no names in metrics', !/Notch|127\.0\.0\.1|069a79f4/.test(JSON.stringify(M)))
     need('resource', col.resource['service.name'] === (kind === 'http' ? 'mine' : 'gate') && col.resource['service.version'] && col.resource['host.name'] && col.resource.zone === 'eu', col.resource)
     // What is left comes at the end.
-    need('running', !col.spans.some(s => s.name === 'Proxy.Start')); g.proc.kill('SIGTERM'); await until('stopped', () => g.code !== null); need('exit code', g.code === 0, g.out)
+    need('running', !col.spans.some(s => s.name === 'Proxy.Start')); end(g.proc); await until('stopped', () => g.code !== null); need('exit code', g.code === 0, g.out)
     const S = n => col.spans.filter(s => s.name === n); const [root] = S('gate.Start'); const [proxy] = S('Proxy.Start')
     need('run spans', S('gate.Start').length === 1 && !root.parent && root.scope === 'gate' && proxy.parent === root.id && proxy.trace === root.trace && proxy.scope === 'java/proxy', [root, proxy])
-    const conns = S('HandleConn'); need('connections', conns.length === 2 && conns.every(s => s.parent === proxy.id && s.trace === root.trace && s.attributes['remote.host'] === '127.0.0.1' && s.attributes['local.addr'] === `127.0.0.1:${port}`), conns)
+    const conns = S('HandleConn'); need('connections', conns.length === 2 && conns.every(s => s.parent === proxy.id && s.trace === root.trace && s.attributes['remote.host'] === '127.0.0.1' && s.attributes['local.addr'] === (process.platform === 'win32' ? '' : `127.0.0.1:${port}`)), conns)
     const [auth] = S('AuthenticateJoin'); const player = conns.find(s => s.id === auth?.parent); need('AuthenticateJoin', S('AuthenticateJoin').length === 1 && player && auth.scope === 'java/auth' && auth.attributes['user.name'] === 'Notch' && auth.attributes['server.id'], auth)
     const [dial] = S('serverConnection.dial'); need('dial', S('serverConnection.dial').length === 1 && dial.parent === player.id && dial.attributes['server.name'] === 'a' && dial.attributes['server.addr'] === `127.0.0.1:${port + 1}`, dial)
     const reads = S('startReadLoop'); need('read loops', reads.length === 3 && reads.every(s => s.scope === 'netmc' && s.attributes['net.transport'] === 'tcp' && s.attributes['net.bytes_read'] > 0) && reads.filter(s => !s.parent && s.trace !== root.trace).length === 1, reads)
@@ -140,7 +140,7 @@ async function collected (kind, port, tls) {
 async function silent (port) {
   const col = await listen('http', port + 4)
   const g = start('off', port, { EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port + 4}`, EXPORTER_OTLP_INSECURE: 'true', EXPORTER_OTLP_PROTOCOL: 'http/protobuf', EXPORTER_OTLP_METRICS_PERIOD: '200ms' })
-  const c = await play(g, port); await sleep(1000); c.end(); g.proc.kill('SIGTERM'); await until('stopped', () => g.code !== null)
+  const c = await play(g, port); await sleep(1000); c.end(); end(g.proc); await until('stopped', () => g.code !== null)
   need('nothing sent', col.calls === 0 && g.code === 0 && !g.out.includes('OpenTelemetry'), g.out)
 }
 /** Nobody listens at the collector's address: the proxy carries on and still stops. */
@@ -149,7 +149,7 @@ async function alone (port) {
   need('wrong variable', wrong.code === 1 && wrong.out.includes('http/json is currently unsupported'), wrong.out)
   const g = start('alone', port, { METRICS_ENABLED: 'true', TRACES_ENABLED: 'true', EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:1', EXPORTER_OTLP_INSECURE: 'true', EXPORTER_OTLP_METRICS_PERIOD: '300ms' })
   const c = await play(g, port); await until('complaint', () => g.out.includes('cannot send telemetry to 127.0.0.1:1')); need('player stays', !c.ended && !c.failed); c.end()
-  g.proc.kill('SIGTERM'); await until('stopped', () => g.code !== null); need('still stops', g.code === 0, g.out)
+  end(g.proc); await until('stopped', () => g.code !== null); need('still stops', g.code === 0, g.out)
 }
 /** Without the certificate of whoever signed for the collector, nothing is sent. */
 async function untrusted (port, tls) {

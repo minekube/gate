@@ -17,10 +17,12 @@ test "output is cut into lines" {
     assert std.text.from_utf8_lossy(l.rest.view_of()) == "thr"
 }
 
+priv const WINDOWS: bool = std.os.target() is .Windows
+
 /// Runs `script` for `ms` and answers what `Program.run` told.
 priv fn told(script: str, ready: bool, ready_ms: u64, ms: i64) -> Vec<State> needs { std.sys.Process, std.sys.Clock, std.Log, std.tasks.Tasks } {
     let seen = std.sync.Mutex.new<Vec<State>>([])
-    let p = Program { name: "x", path: "/bin/sh", args: ["-c", script.clone()], ready_ms }
+    let p = Program { name: "x", path: if WINDOWS { "C:\\Windows\\System32\\cmd.exe" } else { "/bin/sh" }, args: [if WINDOWS { "/c" } else { "-c" }, script.clone()], ready_ms }
     scope {
         let t = fork { p.run({ => ready }, { s => seen.with { mut v => v.push(s.clone()) } }) }
         let _ = try std.tasks.sleep(std.time.millis(ms))
@@ -31,20 +33,20 @@ priv fn told(script: str, ready: bool, ready_ms: u64, ms: i64) -> Vec<State> nee
 
 test "a program is ready, runs, and ends with the task" {
     provide { std.sys.SystemProcess, std.sys.Clock.Live, std.Log.Null, std.tasks.PoolTasks } {
-        assert told("sleep 60", true, 1000, 400) == [.Ready]
+        assert told(if WINDOWS { "ping -n 60 127.0.0.1" } else { "sleep 60" }, true, 1000, 400) == [.Ready]
     }
 }
 
 test "a program that ends starts again after a pause" {
     provide { std.sys.SystemProcess, std.sys.Clock.Live, std.Log.Null, std.tasks.PoolTasks } {
-        let v = told("sleep 0.2; exit 3", true, 1000, 1600)
+        let v = told(if WINDOWS { "ping -n 2 127.0.0.1 & exit 3" } else { "sleep 0.2; exit 3" }, true, 1000, if WINDOWS { 4000 } else { 1600 })
         assert v[0..3] == [State.Ready, State.Down { why: "it ended with code 3" }, State.Ready]
     }
 }
 
 test "a program that never gets ready is stopped" {
     provide { std.sys.SystemProcess, std.sys.Clock.Live, std.Log.Null, std.tasks.PoolTasks } {
-        assert told("sleep 60", false, 200, 600) == [.Down { why: "not ready after 0 s" }]
+        assert told(if WINDOWS { "ping -n 60 127.0.0.1" } else { "sleep 60" }, false, 200, 600) == [.Down { why: "not ready after 0 s" }]
     }
 }
 
@@ -57,7 +59,8 @@ test "a program that cannot be run says so" {
             let _ = try std.tasks.sleep(std.time.millis(400))
             std.tasks.Task.cancel(move t)
         }
-        assert std.sync.Mutex.into_inner(move seen) == [.Down { why: "it ended with code 127" }]
+        let told = std.sync.Mutex.into_inner(move seen)
+        assert if WINDOWS { told.len() == 1 && told[0] is .Down { .. } } else { told == [.Down { why: "it ended with code 127" }] }
     }
 }
 

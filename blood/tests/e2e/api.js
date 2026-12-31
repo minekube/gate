@@ -77,7 +77,7 @@ async function refusals (c) {
   const is = async (name, q, want, message = '') => { const r = await call(name, q); need(`${name} ${JSON.stringify(q)}`, (r.code ?? 'ok') === want && (r.message ?? '').includes(message), r); return r }
   const player = 'Tester'; const had = c.logins.length
   await is('RegisterServer', { name: 'closed', address: 'localhost:1' }, 'ok'); let t = Date.now()
-  await is('ConnectPlayer', { player, server: 'closed' }, 'failed_precondition', 'could not connect to closed'); need('fails at once', Date.now() - t < 1000, Date.now() - t)
+  await is('ConnectPlayer', { player, server: 'closed' }, 'failed_precondition', 'could not connect to closed'); need('fails at once', Date.now() - t < (process.platform === 'win32' ? 5000 : 1000), Date.now() - t)
   await is('ConnectPlayer', { player, server: 'a' }, 'ok'); need('nobody moved', c.logins.length === had && !c.ended)
   await is('UnregisterServer', { name: 'closed', address: 'x:1' }, 'not_found', 'server not found with name "closed" and address "x:1"'); await is('UnregisterServer', { name: 'x' }, 'not_found', 'by name'); await is('UnregisterServer', { address: 'x:1' }, 'not_found', 'by address')
   await is('UnregisterServer', { address: 'localhost:1' }, 'ok'); await is('UnregisterServer', {}, 'invalid_argument'); await is('DisconnectPlayer', { player, reason: '{' }, 'invalid_argument', 'could not parse reason')

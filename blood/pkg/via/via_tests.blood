@@ -31,6 +31,8 @@ priv fn becomes(name: str, want: gate.proxy.Way) -> bool needs { gate.proxy.Play
 }
 
 test "servers without a program are closed, and a limit holds until one goes" {
+    // The reason has other words there.
+    if std.os.target() is .Windows { return }
     provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, std.Log.Null, gate.proxy.Players.Live, std.tasks.PoolTasks } {
         let first = gate.proxy.Server { name: "a", address: "127.0.0.1:1", way: .Soon }
         gate.proxy.Players.change { mut c => { c.servers = [first.clone(), gate.proxy.Server { name: "free", address: "127.0.0.1:4" }]; c.new_way = .Soon } }

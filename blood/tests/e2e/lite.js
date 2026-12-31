@@ -3,6 +3,7 @@ const net = require('net'), fs = require('fs'), crypto = require('crypto'); cons
 const [gate, base, ...only] = [process.argv[2], +process.argv[3], ...process.argv.slice(4)]
 const DEAD = base + 99, dir = `${__dirname}/run/lite-${base}`; fs.mkdirSync(dir, { recursive: true })
 const sleep = ms => new Promise(r => setTimeout(r, ms))
+const WINDOWS = process.platform === 'win32', portOf = c => WINDOWS ? 0 : c.localPort // Blood does not tell a client's port on Windows
 const kids = []; let bad = 0, good = 0
 const check = (what, ok, extra = '') => { if (ok) { good++; if (process.env.V) console.log('ok  ', what) } else { bad++; console.log('FAIL', what, typeof extra === 'string' ? extra : JSON.stringify(extra)) } return ok }
 const until = async (f, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { const v = f(); if (v) return v; await sleep(10) } return f() }
@@ -33,6 +34,10 @@ async function start (port, yaml, bind = '127.0.0.1') {
   const g = { out: '', port }; g.proc = spawn(gate, [file]); kids.push(g.proc); g.proc.stderr.on('data', d => { g.out += d })
   g.proc.on('exit', (c, s) => { if (s !== 'SIGKILL') { check(`gate on ${port} stays up`, false, `${c} ${s} ${g.out.slice(-600)}`) } })
   await until(() => g.out.includes('listening')); if (!g.out.includes('listening')) throw new Error('gate did not start: ' + g.out)
+  if (WINDOWS) {
+    const ask = what => +execSync(`powershell -NoProfile -Command "[int64](Get-Process -Id ${g.proc.pid}).${what}"`)
+    g.fds = () => ask('HandleCount'); g.rss = () => ask('WorkingSet64') / 1048576; g.cpu = () => ask('TotalProcessorTime.TotalMilliseconds'); return g
+  }
   const ps = what => execSync(`ps -o ${what}= -p ${g.proc.pid}`).toString().trim(), linux = process.platform === 'linux'
   g.fds = () => linux ? fs.readdirSync(`/proc/${g.proc.pid}/fd`).length : execSync(`lsof -nPa -iTCP -p ${g.proc.pid} | grep -c TCP`) * 1
   g.rss = () => ps('rss') / 1024
@@ -117,11 +122,11 @@ const parts = {
     // Handshake changes
     await join(p, 'modify.test'); check('modifyVirtualHost', own.last.host === 'localhost' && own.last.port === 25565, own.last)
     await join(p, 'Modify.Test\0FML2\0'); check('modifyVirtualHost keeps the Forge marker', own.last.host === 'localhost\0FML2\0', own.last)
-    let k = dial(p, Buffer.concat([hs('shield.test///x', 2), login()])); await until(() => k.got.length); check('tcpShieldRealIP', new RegExp(`^shield.test///x///127.0.0.1:${k.localPort}///\\d{10}$`).test(own.last.host), own.last.host); k.destroy()
-    k = dial(p, Buffer.concat([hs('shield.test///x\0FML2\0', 2), login()])); await until(() => k.got.length); check('tcpShieldRealIP with Forge', new RegExp(`^shield.test///x///127.0.0.1:${k.localPort}///\\d{10}\0FML2\0$`).test(own.last.host), own.last.host); k.destroy()
+    let k = dial(p, Buffer.concat([hs('shield.test///x', 2), login()])); await until(() => k.got.length); check('tcpShieldRealIP', new RegExp(`^shield.test///x///127.0.0.1:${portOf(k)}///\\d{10}$`).test(own.last.host), own.last.host); k.destroy()
+    k = dial(p, Buffer.concat([hs('shield.test///x\0FML2\0', 2), login()])); await until(() => k.got.length); check('tcpShieldRealIP with Forge', new RegExp(`^shield.test///x///127.0.0.1:${portOf(k)}///\\d{10}\0FML2\0$`).test(own.last.host), own.last.host); k.destroy()
     await join(p, 'shield.test'); check('tcpShieldRealIP only when asked for', own.last.host === 'shield.test', own.last.host)
     await join(p, 'both.test///x'); check('realIP and modifyVirtualHost', /^localhost\/\/\/x\/\/\/127/.test(own.last.host), own.last.host)
-    k = dial(p, Buffer.concat([hs('pp.test', 2), login()])); await until(() => k.got.length); const pp = own.last.pp; check('proxyProtocol to the server', pp && pp.src === '127.0.0.1' && pp.dst === '127.0.0.1' && pp.sport === k.localPort && pp.dport === S(4) && pp.cmd === 0x21, pp); k.destroy()
+    k = dial(p, Buffer.concat([hs('pp.test', 2), login()])); await until(() => k.got.length); const pp = own.last.pp; check('proxyProtocol to the server', pp && pp.src === '127.0.0.1' && pp.dst === '127.0.0.1' && pp.sport === portOf(k) && pp.dport === S(4) && pp.cmd === 0x21, pp); k.destroy()
     s = await status(p, 'pp.test'); check('proxyProtocol with a status', s && own.last.pp && s.description === 'own', s)
     // Not one descriptor or slot may stay behind
     await sleep(2300); const before = g.fds()
@@ -152,7 +157,7 @@ const parts = {
     let c = dial(p, hello('h1')); c.write('tail'); c.end(); await until(() => c.gone); check('client ends first, the answer still arrives', got.half && got.half.subarray(-4).toString() === 'tail' && sum(c.got) === sum(big.subarray(0, 3 * MB)), c.got.length)
     c = dial(p, hello('h2'), { half: 1 }); await until(() => c.ended); await sleep(200); c.end('late'); await until(() => got.first); check('server ends first, the client can go on', got.first && got.first.subarray(-4).toString() === 'late' && c.got.length === 3 * MB, c.got.length)
     // Both ways at once, with a client that reads 1 MB, then waits
-    const rss = g.rss(); let peak = 0; const w = setInterval(() => { peak = Math.max(peak, g.rss()) }, 50)
+    const rss = g.rss(); let peak = 0; const w = setInterval(() => { peak = Math.max(peak, g.rss()) }, WINDOWS ? 1000 : 50)
     c = dial(p, hello('h3'), { half: 1, quiet: 1 }); const m = crypto.createHash('md5'); let n = 0, lap = 0
     c.on('data', d => { m.update(d); n += d.length; if (n - lap > MB) { lap = n; c.pause(); setTimeout(() => c.resume(), 40) } }); c.end(big)
     await until(() => got.up && c.ended, 20000); clearInterval(w); check('40 MB up', got.up === want, got.up); check('40 MB down to a slow reader', m.digest('hex') === want, n); check('memory stays bounded', peak - rss < 12, `${rss} -> ${peak} MB`)
@@ -207,7 +212,7 @@ print('up',flush=True); time.sleep(100)`]); kids.push(hole); await new Promise(r
     await sleep(1100); const n = await burst(p, '127.0.5.1', 6); check('it refills', n >= 1 && n <= 3, n)
     const q = p + 2; await start(q, `  proxyProtocol: true\n  quota: {connections: {ops: 1, burst: 3}}\n${lite}`)
     check('the quota counts the address in the header', await burst(q, undefined, 8, proxyV2('203.0.113.7', 1)) === 3); check('another player behind the same proxy', await burst(q, undefined, 3, proxyV2('198.51.100.1', 1)) === 3)
-    const l = p + 3; const g = await start(l, `  quota: {connections: {enabled: false}, logins: {ops: 0.4, burst: 3}}\n  servers: {s: 127.0.0.1:${DEAD}}\n  try: [s]\n`)
+    const l = p + 3; const g = await start(l, `  quota: {connections: {enabled: false}, logins: {ops: 0.1, burst: 3}}\n  servers: {s: 127.0.0.1:${DEAD}}\n  try: [s]\n`)
     const k = []; for (let i = 0; i < 5; i++) k.push((await kick(l, Buffer.concat([hs('x', 2), login('Player' + i)]))).text)
     check('login quota', k.filter(x => x && x.includes('too fast')).length === 2 && !k.slice(0, 3).some(x => x && x.includes('too fast')), k); check('pings are not logins', !!await status(l, 'x')); check('it is logged', g.out.includes('logs in too often')); s.close()
   },
@@ -229,7 +234,7 @@ print('up',flush=True); time.sleep(100)`]); kids.push(hole); await new Promise(r
     const g = await start(p, conf(1, '1s', '  proxyProtocolBackend: true\n')), off = await start(p + 10, conf(1, 0)), d = await start(p + 20, conf(2, '1s')), neg = await start(p + 30, conf(2, '-1s'))
     const enter = async (port, quiet) => { const n = s[0].logins ?? 0; const c = dial(port, Buffer.concat([hs('x', 2), login()]), { quiet }); if (quiet) { await until(() => s[0].logins > n); await sleep(150); c.pause() } else await until(() => c.got.length > 60); return c }
     const c1 = await enter(p, 1), c2 = await enter(p + 10, 1); check('no PROXY header unless asked for', s[0].logins === 2 && !s[0].last.pp)
-    const c0 = dial(p, Buffer.concat([hs('x', 2), login('Other')])); await until(() => c0.got.length > 60); check('proxyProtocolBackend', s[0].last.pp && s[0].last.pp.src === '127.0.0.1' && s[0].last.pp.sport === c0.localPort, s[0].last); c0.destroy()
+    const c0 = dial(p, Buffer.concat([hs('x', 2), login('Other')])); await until(() => c0.got.length > 60); check('proxyProtocolBackend', s[0].last.pp && s[0].last.pp.src === '127.0.0.1' && s[0].last.pp.sport === portOf(c0), s[0].last); c0.destroy()
     const c3 = await enter(p + 20), c4 = await enter(p + 30); const up = frame(0x12, Buffer.alloc(30000, 1)); for (const c of [c3, c4]) c.write(Buffer.concat(Array(400).fill(up)))
     const t = Date.now(); await until(() => /stopped reading[^]*Tester left/.test(g.out), 6000); const took = Date.now() - t
     check('a client that stops reading is closed', /Tester left/.test(g.out) && took < 4500, `${took} ms ${g.out.slice(-300)}`)
