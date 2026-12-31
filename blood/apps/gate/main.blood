@@ -1,3 +1,34 @@
 namespace gate
 
-pub fn main() -> u8 { 0 }
+/// `gate [CONFIG]` runs the proxy. The config file defaults to `config.yml`.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, gate.crypto.Sys, std.tasks.PoolTasks } {
+        provide { std.Log.Null } { provide { log.Stderr(log.Stderr.Config {}) } {
+            if (try start()) is .Err(e) {
+                std.Log.error(e.why)
+                return 1
+            }
+            0
+        } }
+    }
+}
+
+priv fn start() needs { gate.crypto.Sys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } fails { gate.config.BadConfig } {
+    let path = std.sys.Env.arg(0) ?? "config.yml"
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail gate.config.BadConfig { why: "cannot read $path: $kind" },
+        std.Malformed { .. } => fail gate.config.BadConfig { why: "$path is not UTF-8 text" },
+    }
+    let config = gate.config.parse(text)?
+    provide { gate.proxy.Players.Live, gate.proxy.Events.Default, NoAuth } {
+        gate.proxy.run(config) catch {
+            gate.proxy.RunError.BadAddress { bind } => fail gate.config.BadConfig { why: "config.bind is no address: $bind" },
+            gate.proxy.RunError.Io { error } => fail gate.config.BadConfig { why: "cannot listen: $error" },
+            gate.proxy.RunError.Crypto => fail gate.config.BadConfig { why: "cannot make an encryption key" },
+        }
+    }
+}
+
+priv layer NoAuth: gate.proxy.Auth {
+    fn has_joined(_name: str, _server_id: str, _address: str) -> gate.proxy.Profile fails { gate.proxy.AuthError } { fail .Unavailable }
+}

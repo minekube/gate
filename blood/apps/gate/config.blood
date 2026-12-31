@@ -1,0 +1,152 @@
+/// Reads Gate's `config.yml`.
+namespace gate.config
+
+pub struct BadConfig { pub why: str }
+
+/// Turns the text of a config file into the proxy's settings. Missing keys keep their defaults.
+pub fn parse(text: str) -> gate.proxy.Config fails { BadConfig } {
+    let doc = yaml.Doc.parse(text) catch { e => fail BadConfig { why: "line ${e.line}: ${e.msg}" } }
+    let c = gate.proxy.Config {}
+    let .Some(root) = yaml.Doc.root_id(doc) else { return c }
+    let r = Node { doc, id: yaml.Doc.get(doc, root, "config") ?? root, path: "config" }
+    c.bind = r.str_or("bind", c.bind)?
+    c.online_mode = r.bool_or("onlineMode", c.online_mode)?
+    c.kick_existing = r.bool_or("onlineModeKickExistingPlayers", c.kick_existing)?
+    c.failover = r.bool_or("failoverOnUnexpectedServerDisconnect", c.failover)?
+    c.force_key = r.bool_or("forceKeyAuthentication", c.force_key)?
+    c.accept_transfers = r.bool_or("acceptTransfers", c.accept_transfers)?
+    c.builtin_commands = r.bool_or("builtinCommands", c.builtin_commands)?
+    c.brand_suffix = r.str_or("brandSuffix", c.brand_suffix)?
+    c.connect_timeout_ms = r.duration_or("connectionTimeout", c.connect_timeout_ms)?
+    c.read_timeout_ms = r.duration_or("readTimeout", c.read_timeout_ms)?
+    if r.get("shutdownReason") is .Some(n) { c.shutdown_reason = gate.proto.text.Text.parse(n.string()?.trim()) }
+    if r.get("servers") is .Some(n) {
+        for (name, address) in n.entries()? { c.servers.push(gate.proxy.Server { name: name.clone(), address: address.string()? }) }
+    }
+    if r.get("try") is .Some(n) { c.fallback = n.strings()? }
+    if r.get("forcedHosts") is .Some(n) {
+        for (host, servers) in n.entries()? { c.forced_hosts.push(gate.proxy.ForcedHost { host: host.lower(), servers: servers.strings()? }) }
+    }
+    if r.get("status") is .Some(s) {
+        if s.get("motd") is .Some(n) { c.motd = gate.proto.text.Text.parse(n.string()?.trim()) }
+        c.max_players = s.int_or("showMaxPlayers", c.max_players)?
+        c.favicon = s.str_or("favicon", c.favicon)?
+        c.version_name = s.str_or("versionName", c.version_name)?
+    }
+    if r.get("compression") is .Some(s) {
+        c.compression_threshold = s.int_or("threshold", c.compression_threshold.to_i64())?.to_i32()
+        let level = s.int_or("level", -1)?
+        if level < -1 || level > 9 { fail BadConfig { why: "config.compression.level must be -1 to 9" } }
+        c.compression_level = if level < 0 { 6 } else { level.to_u8() }
+    }
+    if r.get("forwarding") is .Some(s) {
+        let mode = s.str_or("mode", "legacy")?
+        c.forwarding = match mode.lower() {
+            "none" | "" => .Off,
+            "legacy" => .Legacy,
+            "bungeeguard" => .BungeeGuard,
+            "velocity" => .Velocity,
+            _ => fail BadConfig { why: "config.forwarding.mode has no mode \"$mode\"" },
+        }
+        c.forwarding_secret = s.str_or(if c.forwarding == .BungeeGuard { "bungeeGuardSecret" } else { "velocitySecret" }, "")?
+        if (c.forwarding == .BungeeGuard || c.forwarding == .Velocity) && c.forwarding_secret.is_empty() {
+            fail BadConfig { why: "config.forwarding needs a secret for mode \"$mode\"" }
+        }
+    }
+    for s in c.fallback { need_server(c, s, "try")? }
+    for f in c.forced_hosts { for s in f.servers { need_server(c, s, "forcedHosts")? } }
+    c
+}
+
+priv fn need_server(c: gate.proxy.Config, name: str, key: str) fails { BadConfig } {
+    if c.server(name) is .None { fail BadConfig { why: "config.$key names the server \"$name\", which config.servers does not have" } }
+}
+
+/// A value in the file and how to get there, for messages.
+priv struct Node { doc: view yaml.Doc, id: yaml.NodeId, path: str }
+
+priv fn Node.bad(n: Node, want: str) -> BadConfig { BadConfig { why: "${n.path} must be $want" } }
+
+/// The value under `key`, or `.None` when it is missing or empty.
+priv fn Node.get(n: Node, key: str) -> Option<Node> from { n } {
+    let .Some(found) = yaml.Doc.get(n.doc, n.id, key) else { return .None }
+    let id = yaml.Doc.resolve(n.doc, found) ?? found
+    if yaml.Doc.is_null(n.doc, id) { return .None }
+    .Some(Node { doc: n.doc, id, path: "${n.path}.$key" })
+}
+
+priv fn Node.string(n: Node) -> str fails { BadConfig } {
+    if yaml.Doc.kind(n.doc, n.id) != .Scalar { fail n.bad("text") }
+    let .Some(s) = yaml.Doc.as_str(n.doc, n.id) else { fail n.bad("text") }
+    s
+}
+
+/// One string or a list of them.
+priv fn Node.strings(n: Node) -> Vec<str> fails { BadConfig } {
+    if yaml.Doc.kind(n.doc, n.id) != .Seq { return [n.string()?] }
+    let out: Vec<str> = []
+    for i in 0..yaml.Doc.child_count(n.doc, n.id) {
+        let .Some(id) = yaml.Doc.at(n.doc, n.id, i) else { break }
+        out.push(Node { doc: n.doc, id, path: "${n.path}[$i]" }.string()?)
+    }
+    out
+}
+
+priv fn Node.entries(n: Node) -> Vec<(str, Node)> from { n } fails { BadConfig } {
+    if yaml.Doc.kind(n.doc, n.id) != .Map { fail n.bad("a list of names and values") }
+    let out: Vec<(str, Node)> = []
+    let key = yaml.Doc.first_child(n.doc, n.id)
+    while key is .Some(k) {
+        let .Some(value) = yaml.Doc.next_child(n.doc, n.id, k) else { break }
+        let name = yaml.Doc.as_str(n.doc, k) ?? ""
+        out.push((name.clone(), Node { doc: n.doc, id: value, path: "${n.path}.$name" }))
+        key = yaml.Doc.next_child(n.doc, n.id, value)
+    }
+    out
+}
+
+priv fn Node.str_or(n: Node, key: str, or: str) -> str fails { BadConfig } {
+    if n.get(key) is .Some(v) { v.string()? } else { or.clone() }
+}
+
+priv fn Node.bool_or(n: Node, key: str, or: bool) -> bool fails { BadConfig } {
+    let .Some(v) = n.get(key) else { return or }
+    let .Some(b) = yaml.Doc.as_bool(v.doc, v.id) else { fail v.bad("true or false") }
+    b
+}
+
+priv fn Node.int_or(n: Node, key: str, or: i64) -> i64 fails { BadConfig } {
+    let .Some(v) = n.get(key) else { return or }
+    let .Some(i) = yaml.Doc.as_i64(v.doc, v.id) else { fail v.bad("a whole number") }
+    i
+}
+
+/// Milliseconds from Go's notation (`1m30s`, `500ms`) or a plain number of milliseconds.
+priv fn Node.duration_or(n: Node, key: str, or: u64) -> u64 fails { BadConfig } {
+    let .Some(v) = n.get(key) else { return or }
+    let .Some(ms) = duration_ms(v.string()?) else { fail v.bad("a duration such as 5s") }
+    ms
+}
+
+pub fn duration_ms(s: str) -> Option<u64> {
+    let total = 0u64
+    let i = 0u64
+    if s.is_empty() || s.len() > 32 { return .None }
+    while i < s.len() {
+        let from = i
+        while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1 }
+        if i == from || i - from > 12 { return .None }
+        let parsed: Option<u64> = try std.num.parse_u64(s[from..i])
+        let count = parsed?
+        let unit_from = i
+        while i < s.len() && s.byte(i) >= 'a' { i += 1 }
+        total += count * match s[unit_from..i] {
+            "h" => 3600000,
+            "m" => 60000,
+            "s" => 1000,
+            "ms" | "" => 1,
+            _ => return .None,
+        }
+    }
+    .Some(total)
+}
