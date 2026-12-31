@@ -21,3 +21,15 @@ test "limits are read and bad values refused" {
         assert (try parse("config:\n  $bad\n")).is_err()
     }
 }
+
+test "command permissions are read and typos refused" {
+    let id = "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+    let .Ok(s) = (try parse("config:\n  requireBuiltinCommandPermissions: true\n  announceProxyCommands: false\n  builtinCommandRefusedMessage: 'no {node}'\n  permissions:\n    default: [gate.command.server]\n    players: {${id.replace("-", "").upper()}: ['*'], Notch: [gate.command.*]}\n    deny: {$id: [gate.command.send]}\n")) else { assert false; return }
+    let c = s.proxy
+    assert s.warnings.is_empty() && c.require_permissions && !c.announce_commands && c.refused_message.json.contains("no {node}")
+    let p = c.permissions
+    assert p.default.len() == 1 && p.players.len() == 2 && p.players[0].player == id && p.players[1].player == "notch" && p.deny[0].player == id
+    for bad in ["default: ['gate.*.send']", "default: ['gate..send']", "players: {'not a name': ['*']}", "deny: {Notch: ['*'], notch: ['*']}"] {
+        assert (try parse("config:\n  permissions: {$bad}\n")).is_err()
+    }
+}

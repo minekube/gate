@@ -13,7 +13,7 @@ pub struct Settings {
 }
 
 /// Settings of the Go version that are not ported. They matter only when switched on.
-priv const MISSING: [str; 8] = ["via", "bedrock", "query", "permissions", "requireBuiltinCommandPermissions", "announceForge", "offlineModeUsernameBlacklistOnlinePlayers", "offlineModeUsernameBlacklist"]
+priv const MISSING: [str; 6] = ["via", "bedrock", "query", "announceForge", "offlineModeUsernameBlacklistOnlinePlayers", "offlineModeUsernameBlacklist"]
 priv const MISSING_ROOT: [str; 3] = ["connect", "api", "healthService"]
 
 /// Turns the text of a config file into settings. Missing keys keep their defaults.
@@ -30,6 +30,15 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
     c.force_key = r.bool_or("forceKeyAuthentication", c.force_key)?
     c.accept_transfers = r.bool_or("acceptTransfers", c.accept_transfers)?
     c.builtin_commands = r.bool_or("builtinCommands", c.builtin_commands)?
+    c.announce_commands = r.bool_or("announceProxyCommands", c.announce_commands)?
+    c.require_permissions = r.bool_or("requireBuiltinCommandPermissions", c.require_permissions)?
+    let refused = r.str_or("builtinCommandRefusedMessage", "")?
+    if !refused.trim().is_empty() { c.refused_message = gate.proto.text.Text.parse(refused.trim()) }
+    if r.get("permissions") is .Some(s) {
+        if s.get("default") is .Some(n) { c.permissions.default = n.nodes()? }
+        if s.get("players") is .Some(n) { c.permissions.players = n.grants()? }
+        if s.get("deny") is .Some(n) { c.permissions.deny = n.grants()? }
+    }
     c.brand_suffix = r.str_or("brandSuffix", c.brand_suffix)?
     c.connect_timeout_ms = r.duration_or("connectionTimeout", c.connect_timeout_ms)?
     c.read_timeout_ms = r.duration_or("readTimeout", c.read_timeout_ms)?
@@ -165,6 +174,24 @@ priv fn Node.wanted(n: Node, key: str) -> bool {
 priv fn Node.message(n: Node, key: str) -> Option<gate.proto.text.Text> fails { BadConfig } {
     let .Some(v) = n.get(key) else { return .None }
     .Some(gate.proto.text.Text.parse(v.string()?.trim()))
+}
+
+/// Permission nodes, or patterns of them.
+priv fn Node.nodes(n: Node) -> Vec<str> fails { BadConfig } {
+    let out = n.strings()?
+    for s in out { if !gate.proxy.is_node(s) { fail BadConfig { why: "${n.path}: \"$s\" is no permission such as gate.command.server, gate.command.* or *" } } }
+    out
+}
+
+/// Permission nodes by player id or name.
+priv fn Node.grants(n: Node) -> Vec<gate.proxy.Grant> fails { BadConfig } {
+    let out: Vec<gate.proxy.Grant> = []
+    for (key, nodes) in n.entries()? {
+        let .Some(player) = gate.proxy.player_key(key) else { fail BadConfig { why: "${n.path}: \"$key\" is no player id or name" } }
+        for g in out { if g.player == player { fail BadConfig { why: "${n.path} lists \"$key\" twice" } } }
+        out.push(gate.proxy.Grant { player, nodes: nodes.nodes()? })
+    }
+    out
 }
 
 priv fn Node.quota(n: Node, or: gate.proxy.QuotaConfig) -> gate.proxy.QuotaConfig fails { BadConfig } {
