@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.88.5](https://github.com/minekube/gate/compare/v0.88.4...v0.88.5) (2026-12-31)
+
+
+### Bug Fixes
+
+* **java:** count a code of conduct answer for the backend that asked ([cc143da](https://github.com/minekube/gate/commit/cc143dae94f2d0c2e008a9f637ddbd18b901b2ba))
+* **java:** count the whole frame of a compressed packet ([167fad5](https://github.com/minekube/gate/commit/167fad5cdc76ffce18512581bbc5027c7d1c696f))
+* **java:** give each player of a send command their own join budget ([c0d4ad8](https://github.com/minekube/gate/commit/c0d4ad8c090d27933fae3e3ab62cbfdf127ba655))
+* **java:** keep every part of a text component read from NBT ([c3a4484](https://github.com/minekube/gate/commit/c3a44848368419a0db1971873a6e4ff7803cdd85))
+* **java:** keep fractions, longs and nested lists when writing NBT ([e9ffb11](https://github.com/minekube/gate/commit/e9ffb11bd15ad87a26d7f9d6f5c08f264aff907f))
+* **java:** keep large whole numbers and read number suffixes of SNBT ([16ab9d8](https://github.com/minekube/gate/commit/16ab9d8d7f141be27de868e15582a39dcabef418))
+* **java:** pause the join budget only for questions of its own backend ([d332399](https://github.com/minekube/gate/commit/d33239923b5399a9b11a8824211ac271f453726a))
+* **java:** pause the join budget while the player answers the backend ([63ede11](https://github.com/minekube/gate/commit/63ede11cb466a655f69ebe98f83cf5ee0fe6760d))
+* **java:** read integer suffixes of SNBT only on integers ([bafb96d](https://github.com/minekube/gate/commit/bafb96dfa47ce57e352398b34eaf841da5d532bb))
+* **java:** unwrap mixed lists of a tag as Java does ([689a704](https://github.com/minekube/gate/commit/689a70479811e96756a1e5198fa9e18f49ed9349))
+* **java:** write lists of mixed types back to NBT ([7a39e97](https://github.com/minekube/gate/commit/7a39e97576dfa1a2dd86328fcf178f2f79b836cc))
+
 ## [0.88.4](https://github.com/minekube/gate/compare/v0.88.3...v0.88.4) (2026-12-31)
 
 
