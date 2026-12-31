@@ -1,0 +1,40 @@
+namespace gate.proxy
+
+test "the BungeeCord channel is known by both names" {
+    for name in ["BungeeCord", "bungeecord:main", "BUNGEECORD", "Bungeecord:Main"] { assert is_bungee(name) }
+    for name in ["bungee", "minecraft:brand", "FML|HS"] { assert !is_bungee(name) }
+}
+
+test "forwarded messages keep their form and a lying length is refused" {
+    let b = std.bytes.Bytes.new()
+    put_utf(mut b, "Chan")
+    b.push_u16_be(3)
+    b.push_str("abc")
+    let r = gate.proto.wire.Reader.new(b.view_of())
+    assert forwarded(mut r)? == b.view_of().to_vec()
+    let cut = gate.proto.wire.Reader.new(b.view_of()[0..b.len() - 1])
+    assert (try forwarded(mut cut)).is_err()
+}
+
+test "raw messages have to be JSON" {
+    assert message_text(true, "{") == .None
+    assert message_text(true, r#"{"text":"a"}"#) == .Some(gate.proto.text.Text { json: r#"{"text":"a"}"# })
+    assert message_text(false, "§ca") == .Some(gate.proto.text.Text.plain("§ca"))
+}
+
+test "players are found by name and server" {
+    provide { gate.proxy.Players.Live } {
+        let c = Config { servers: [Server { name: "Lobby", address: "a:1" }, Server { name: "games", address: "b:1" }] }
+        for (n, name) in [(1u64, "Ann"), (2, "Bob"), (3, "Cid")] {
+            let who = gate.proto.wire.Uuid { hi: n, lo: n }
+            let _ = Hub.enter(who, name, Address { worker: 0, slot: n, turn: 1 })
+            Hub.moved(who, if n == 3 { "games" } else { "Lobby" })
+        }
+        assert online_named("BOB").is_some() && online_named("Dan").is_none()
+        assert online_on(c, "nowhere").is_none()
+        let .Some((name, on)) = online_on(c, "LOBBY") else { assert false; return }
+        assert name == "Lobby" && on.len() == 2
+        let .Some((_, all)) = online_on(c, "all") else { assert false; return }
+        assert all.len() == 3
+    }
+}

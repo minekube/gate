@@ -808,6 +808,11 @@ priv fn is_brand(channel: str) -> bool { channel == "minecraft:brand" || channel
 priv fn Session.server_message(mut s: Session, fixed: Fixed, i: u64, packet: [u8], body: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } fails { gate.proto.wire.Error } {
     let r = gate.proto.wire.Reader.new(body)
     let channel = r.str(gate.proto.wire.MAX_STRING)?
+    if fixed.config.bungee_channel && is_bungee(channel) {
+        let data = message_data(mut r, s.client.protocol)?
+        if (try s.bungee(fixed, i, data.view_of())).is_err() { std.Log.debug("${s.links[i].server} sent a broken BungeeCord message") }
+        return
+    }
     if channel == FML_HANDSHAKE { s.forge_from_server(i, mut r)? }
     if !is_brand(channel) || fixed.config.brand_suffix.is_empty() || s.client.protocol < gate.proto.ids.V1_8 {
         s.client.write(packet)
@@ -910,6 +915,7 @@ priv fn Session.arrived(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hu
     let p = s.client.protocol
     s.links[i].joined = true
     s.forge_joined()
+    if fixed.config.bungee_channel { s.bungee_offer(i) }
     s.joined = true
     s.tried = []
     if !s.channels.is_empty() {
@@ -1018,6 +1024,7 @@ priv fn Session.pong(mut s: Session, packet: [u8], body: [u8]) needs { gate.cryp
 priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body: [u8]) needs { gate.crypto.Sys } fails { gate.proto.wire.Error } {
     let r = gate.proto.wire.Reader.new(body)
     let channel = r.str(gate.proto.wire.MAX_STRING)?
+    if is_bungee(channel) { return }
     let p = s.client.protocol
     let out: Vec<u8> = body.to_vec()
     if is_brand(channel) && p >= gate.proto.ids.V1_8 && !fixed.config.brand_suffix.is_empty() {
@@ -1144,7 +1151,7 @@ priv fn Session.acknowledge(mut s: Session, kind: gate.proto.ids.Kind, mut r: ga
 }
 
 /// Moves an online player on request, telling them why when it cannot be done.
-priv fn Session.move_to(mut s: Session, fixed: Fixed, server: str) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+fn Session.move_to(mut s: Session, fixed: Fixed, server: str) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     if s.player.server.eq_ignore_ascii_case(server) {
         s.say(red("You are already connected to this server!"))
         return
@@ -1174,6 +1181,8 @@ fn Session.receive(mut s: Session, fixed: Fixed, move mail: Mail) needs { Events
         .Say(message) => s.say(message),
         .Move(server) => if s.stage == .Online { s.move_to(fixed, server) },
         .Kick(reason) => s.client.disconnect(reason),
+        .ToPlugins { server, data } => s.to_plugins(server, data.view_of()),
+        .TellAddress { to, server } => s.tell_address(to, server),
     }
 }
 

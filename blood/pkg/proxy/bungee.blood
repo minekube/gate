@@ -1,0 +1,194 @@
+/// The BungeeCord plugin channel: servers ask the proxy about players, move them, and talk to each other.
+namespace gate.proxy
+
+/// What a server accepts in one plugin message.
+priv const MAX_TO_SERVER: u64 = 32767
+
+/// Whether this is the channel, by its old or its new name. Nothing a client sends there is passed on.
+fn is_bungee(channel: str) -> bool { channel.eq_ignore_ascii_case("BungeeCord") || channel.eq_ignore_ascii_case("bungeecord:main") }
+
+priv fn bungee_name(protocol: i32) -> str { if protocol >= gate.proto.ids.V1_13 { "bungeecord:main" } else { "BungeeCord" } }
+
+/// Tells a server that the proxy listens. Plugins cannot send anything before.
+fn Session.bungee_offer(mut s: Session, i: u64) needs { gate.crypto.Sys } {
+    let p = s.client.protocol
+    let register = if p >= gate.proto.ids.V1_13 { "minecraft:register" } else { "REGISTER" }
+    s.links[i].conn.send(.PluginMessage, plugin_message(register, std.bytes.of_str(bungee_name(p)).view_of(), p))
+}
+
+// Java's `writeUTF`.
+priv fn put_utf(mut b: std.bytes.Bytes, s: str) {
+    b.push_u16_be(s.len().to_u16())
+    b.push_str(s)
+}
+
+priv fn utf(mut r: gate.proto.wire.Reader) -> str fails { gate.proto.wire.Error } {
+    let n = r.u16()?.to_u64()
+    let raw = r.take(n)?
+    std.text.from_utf8(raw) catch { std.Malformed { .. } => fail .BadUtf8 }
+}
+
+priv fn listed(names: Vec<str>) -> str {
+    let out = ""
+    for n in names {
+        if !out.is_empty() { out.push(", ") }
+        out.push(n)
+    }
+    out
+}
+
+priv fn online_named(name: str) -> Option<Online> needs { Hub } {
+    for o in Hub.everyone() { if o.name.eq_ignore_ascii_case(name) { return .Some(o.clone()) } }
+    .None
+}
+
+/// The players on `server`, or all of them for `ALL`, and that name as the config has it.
+priv fn online_on(config: Config, server: str) -> Option<(str, Vec<Online>)> needs { Hub } {
+    if server.eq_ignore_ascii_case("ALL") { return .Some(("ALL", Hub.everyone())) }
+    let .Some(known) = config.server(server) else { return .None }
+    let on = Hub.everyone()
+    on.retain { o => o.server == known.name }
+    .Some((known.name.clone(), move on))
+}
+
+/// Does what the server on link `i` asks for. Requests that make no sense are ignored.
+fn Session.bungee(mut s: Session, fixed: Fixed, i: u64, data: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(data)
+    let request = utf(mut r)?
+    let here = s.links[i].server.clone()
+    // The answer, if there is one, starts with the request's name.
+    let b = std.bytes.Bytes.new()
+    put_utf(mut b, request)
+    match request {
+        "Connect" => {
+            let server = utf(mut r)?
+            if fixed.config.server(server).is_some() { s.move_to(fixed, server) }
+            return
+        },
+        "ConnectOther" => {
+            let .Some(o) = online_named(utf(mut r)?) else { return }
+            let server = utf(mut r)?
+            if fixed.config.server(server).is_some() { Hub.post(o.at, Mail.Move { server: move server }) }
+            return
+        },
+        "IP" => {
+            put_utf(mut b, s.player.address)
+            b.push_u32_be(s.port.to_u32())
+        },
+        "IPOther" => {
+            // Only the player's own session knows, so that one answers.
+            if online_named(utf(mut r)?) is .Some(o) { Hub.post(o.at, Mail.TellAddress { to: s.at, server: move here }) }
+            return
+        },
+        "PlayerCount" => {
+            let .Some((name, on)) = online_on(fixed.config, utf(mut r)?) else { return }
+            put_utf(mut b, name)
+            b.push_u32_be(on.len().to_u32())
+        },
+        "PlayerList" => {
+            let .Some((name, on)) = online_on(fixed.config, utf(mut r)?) else { return }
+            let names: Vec<str> = []
+            for o in on { names.push(o.name.clone()) }
+            put_utf(mut b, name)
+            put_utf(mut b, listed(names))
+        },
+        "GetServers" => {
+            let names: Vec<str> = []
+            for v in fixed.config.servers { names.push(v.name.clone()) }
+            put_utf(mut b, listed(names))
+        },
+        "GetServer" => put_utf(mut b, here),
+        "GetPlayerServer" => {
+            let .Some(o) = online_named(utf(mut r)?) else { return }
+            if o.server.is_empty() { return }
+            put_utf(mut b, o.name)
+            put_utf(mut b, o.server)
+        },
+        "UUID" => put_utf(mut b, s.player.profile.id.undashed()),
+        "UUIDOther" => {
+            let .Some(o) = online_named(utf(mut r)?) else { return }
+            put_utf(mut b, o.name)
+            put_utf(mut b, o.id.undashed())
+        },
+        "ServerIP" => {
+            let .Some(server) = fixed.config.server(utf(mut r)?) else { return }
+            let (host, port) = split_address(server.address)
+            put_utf(mut b, server.name)
+            put_utf(mut b, host)
+            b.push_u16_be(port)
+        },
+        "Message" | "MessageRaw" => {
+            let to = utf(mut r)?
+            let .Some(message) = message_text(request == "MessageRaw", utf(mut r)?) else { return }
+            // Bungee names a player here, Gate a server.
+            let on: Vec<Online> = if online_named(to) is .Some(o) { [o.clone()] } else if online_on(fixed.config, to) is .Some((_, all)) { all.clone() } else { [] }
+            for o in on { Hub.post(o.at, Mail.Say { message: message.clone() }) }
+            return
+        },
+        "KickPlayer" | "KickPlayerRaw" => {
+            let .Some(o) = online_named(utf(mut r)?) else { return }
+            let reason = message_text(request == "KickPlayerRaw", utf(mut r)?) ?? gate.proto.text.Text.plain("")
+            Hub.post(o.at, Mail.Kick { reason: move reason })
+            return
+        },
+        "Forward" => {
+            let to = utf(mut r)?
+            let message = forwarded(mut r)?
+            let all = to.eq_ignore_ascii_case("ALL") || to.eq_ignore_ascii_case("ONLINE")
+            let reached: Vec<str> = []
+            for o in Hub.everyone() {
+                // One player's connection carries it. A server without players cannot be reached.
+                if o.server.is_empty() || reached.contains(o.server) { continue }
+                if if all { o.server == here } else { !o.server.eq_ignore_ascii_case(to) } { continue }
+                reached.push(o.server.clone())
+                Hub.post(o.at, Mail.ToPlugins { server: o.server.clone(), data: message.clone() })
+            }
+            return
+        },
+        "ForwardToPlayer" => {
+            let .Some(o) = online_named(utf(mut r)?) else { return }
+            Hub.post(o.at, Mail.ToPlugins { server: o.server.clone(), data: forwarded(mut r)? })
+            return
+        },
+        _ => return,
+    }
+    s.to_plugins(here, b.view_of())
+}
+
+/// Old style codes work inside a plain text. A raw message has to be a JSON component.
+priv fn message_text(raw: bool, s: str) -> Option<gate.proto.text.Text> {
+    if !raw { return .Some(gate.proto.text.Text.plain(s)) }
+    if (try std.json.Value.parse(s)).is_ok() { .Some(gate.proto.text.Text { json: s.clone() }) } else { .None }
+}
+
+/// The channel and message to hand on. The other server gets them in the same form.
+priv fn forwarded(mut r: gate.proto.wire.Reader) -> Vec<u8> fails { gate.proto.wire.Error } {
+    let b = std.bytes.Bytes.new()
+    put_utf(mut b, utf(mut r)?)
+    let n = r.u16()?
+    b.push_u16_be(n)
+    b.push_bytes(r.take(n.to_u64())?.view_of())
+    (move b).into_vec()
+}
+
+/// Sends `data` to the plugins on `server`, if the player is still there.
+fn Session.to_plugins(mut s: Session, server: str, data: [u8]) needs { gate.crypto.Sys, std.Log } {
+    let .Some(i) = s.current else { return }
+    if s.links[i].server != server { return }
+    if data.len() > MAX_TO_SERVER {
+        std.Log.warn("an answer of ${data.len()} bytes is too long for the plugins on $server")
+        return
+    }
+    let p = s.client.protocol
+    s.links[i].conn.send(.PluginMessage, plugin_message(bungee_name(p), data, p))
+}
+
+/// Another session's server asked for this player's address.
+fn Session.tell_address(s: Session, to: Address, server: str) needs { Hub } {
+    let b = std.bytes.Bytes.new()
+    put_utf(mut b, "IPOther")
+    put_utf(mut b, s.player.profile.name)
+    put_utf(mut b, s.player.address)
+    b.push_u32_be(s.port.to_u32())
+    Hub.post(to, Mail.ToPlugins { server: server.clone(), data: (move b).into_vec() })
+}

@@ -40,6 +40,7 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
         if s.get("deny") is .Some(n) { c.permissions.deny = n.grants()? }
     }
     c.brand_suffix = r.str_or("brandSuffix", c.brand_suffix)?
+    c.bungee_channel = r.bool_or("bungeePluginChannelEnabled", c.bungee_channel)?
     // The older place of the key in `status`.
     c.announce_forge = r.bool_or("announceForge", c.announce_forge)?
     c.connect_timeout_ms = r.duration_or("connectionTimeout", c.connect_timeout_ms)?

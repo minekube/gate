@@ -43,6 +43,10 @@ priv enum Mail {
     Say { message: gate.proto.text.Text },
     Move { server: str },
     Kick { reason: gate.proto.text.Text },
+    /// A BungeeCord channel message for `server`, which the player should be on.
+    ToPlugins { server: str, data: Vec<u8> },
+    /// Asks for the player's address, for the plugins on another player's `server`.
+    TellAddress { to: Address, server: str },
 }
 
 priv struct Letter { to: Address, mail: Mail }

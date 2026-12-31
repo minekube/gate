@@ -45,6 +45,8 @@ pub struct Config {
     pub brand_suffix: str = " (Gate)",
     /// Shows Forge clients the mods of the server they would join, so they see a modded server.
     pub announce_forge: bool = false,
+    /// Whether servers may use the BungeeCord plugin channel. Clients never can.
+    pub bungee_channel: bool = true,
     pub key_bits: u32 = 1024,
     /// Refuses 1.19 to 1.19.2 clients that send no chat signing key.
     pub force_key: bool = true,
