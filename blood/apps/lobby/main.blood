@@ -5,6 +5,8 @@
 namespace lobby
 
 priv const NOTE: str = "lobby:note"
+priv const BAR: gate.proto.wire.Uuid = gate.proto.wire.Uuid { hi: 0, lo: 1 }
+priv const NEWS: gate.proto.wire.Uuid = gate.proto.wire.Uuid { hi: 0, lo: 2 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, gate.crypto.Sys, std.tasks.PoolTasks, std.Log.Null } {
@@ -50,6 +52,10 @@ layer Lobby: gate.proxy.Events needs { gate.proxy.Players } {
     fn connected(player: gate.proxy.Player, previous: str) {
         let id = player.profile.id
         gate.proxy.Players.act(id, .TabList { header: text("§6The Lobby"), footer: text("You are on §b${player.server}") })
+        // Entries end with the server, but a bar stays, and showing it again changes it.
+        gate.proxy.Players.act(id, .TabEntry { entry: gate.proto.tablist.Entry { id: NEWS, name: "news", display: .Some(text("§eNew: /pack")) } })
+        gate.proxy.Players.act(id, .BossBar { bar: gate.proto.play.BossBar { id: BAR, title: text("§b${player.server}"), color: .Blue } })
+        gate.proxy.Players.act(id, .PlaySound { sound: gate.proto.play.Sound { name: "entity.player.levelup" } })
         if previous.is_empty() {
             gate.proxy.Players.act(id, .Title { title: gate.proto.play.Title { title: text("§6Welcome"), subtitle: text(player.profile.name) } })
         }

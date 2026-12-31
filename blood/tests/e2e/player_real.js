@@ -19,10 +19,14 @@ async function one (version, base) {
     const take = d => { packs.push([d.url, c.state]); for (const r of modern ? [3, 4, 0] : [3, 0]) c.write('resource_pack_receive', { uuid: d.uuid, hash: d.hash, result: r }) }
     c.on('resource_pack_send', take); c.on('add_resource_pack', take); c.on('login', () => logins++); c.on('transfer', d => transfers.push(`${d.host}:${d.port}`))
     c.on('store_cookie', d => { jar[d.key] = d.value }); c.on('cookie_request', d => c.write('cookie_response', { key: d.cookie, value: jar[d.cookie] }))
-    await until('join', () => logins === 1); await sleep(1500)
+    const v = x => require('minecraft-data')(botv).isNewerOrEqualTo(x); const bars = [], sounds = []; let news = 0
+    c.on('boss_bar', d => bars.push(JSON.stringify(d))); c.on('entity_sound_effect', d => sounds.push(d.entityId)); c.on('player_info', d => { if (JSON.stringify(d).includes('New: /pack')) news++ })
+    // What the lobby shows on each server
+    const shown = async (server, n) => until('extras on ' + server, () => news === n && (!v('1.9') || bars.some(b => b.includes(server))) && (!v('1.19.3') || (sounds.length === n && sounds.at(-1) === bot.entity.id)))
+    await until('join', () => logins === 1); await shown('lobby', 1); await sleep(1500)
     if (packs.length !== 1 || !packs[0][0].endsWith('srv.zip')) throw new Error('packs ' + JSON.stringify(packs))
     log.push(`pack in ${packs[0][1]}`)
-    bot.chat('/server game'); await until('switch', () => logins === 2 && /Tester.*logged in with entity id/.test(con(2))); await sleep(1500)
+    bot.chat('/server game'); await until('switch', () => logins === 2 && /Tester.*logged in with entity id/.test(con(2))); await shown('game', 2); await sleep(1500)
     if (packs.length !== 1) throw new Error('pack shown again ' + JSON.stringify(packs))
     bot.chat('/pack http://127.0.0.1:9/own.zip'); await until('own pack', () => packs.length === 2)
     bot.chat('still here'); await until('chat', () => lines.some(l => l.includes('still here')))
