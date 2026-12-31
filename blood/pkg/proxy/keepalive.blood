@@ -3,7 +3,13 @@ namespace gate.proxy
 
 /// `SO_KEEPALIVE`, and TCP's time before the first probe, time between probes, and number of probes.
 /// The numbers of Linux mean other things on macOS: 4 there holds small packets back for 5 seconds.
-priv fn options() -> (i32, i32, i32, i32) { if std.os.linux() { (9, 4, 5, 6) } else { (8, 0x10, 0x101, 0x102) } }
+priv fn options() -> (i32, i32, i32, i32) {
+    match std.os.target() {
+        .Linux => (9, 4, 5, 6),
+        .Windows => (8, 3, 17, 16),
+        _ => (8, 0x10, 0x101, 0x102),
+    }
+}
 
 /// Probes a silent peer after 15 seconds and gives up after 9 probes, as Go does. Connections take
 /// this over from their listener.
