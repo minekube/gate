@@ -35,6 +35,7 @@ priv fn work(listener: std.os.Fd, c: Config, key: Key) needs { gate.crypto.Sys, 
         let fd: std.os.Fd = match (try std.sys.Net.accept(listener)) {
             .Ok(fd) => move fd,
             .Err(e) => {
+                if gate.proxy.vanished(e) { continue }
                 if !std.tasks.scope_cancelled() { std.Log.error("cannot accept Geyser's connections: $e") }
                 let _ = try std.tasks.sleep(std.time.seconds(1))
                 continue

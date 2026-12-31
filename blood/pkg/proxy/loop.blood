@@ -130,10 +130,18 @@ priv fn Loop.deliver(mut l: Loop, mut edition: u64, mut fixed: Fixed, mut net: S
 }
 
 fn Loop.accept(mut l: Loop, listener: std.os.Fd, fixed: Fixed, mut net: Sockets) needs { Hub, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.Log } {
+    let vanished_in_a_row = 0u64
     loop {
         let fd: std.os.Fd = match (try std.sys.Net.accept_nonblocking(listener)) {
-            .Ok(fd) => move fd,
+            .Ok(fd) => {
+                vanished_in_a_row = 0
+                move fd
+            },
             .Err(e) => {
+                if vanished(e) && vanished_in_a_row < BACKLOG {
+                    vanished_in_a_row += 1
+                    continue
+                }
                 if !(e.kind is std.sys.IoKind.WouldBlock || e.is_interrupted()) {
                     // Usually out of descriptors. Trying again at once would only spin.
                     std.Log.error("cannot accept players: $e")

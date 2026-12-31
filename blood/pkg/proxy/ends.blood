@@ -31,6 +31,15 @@ pub fn peer(fd: std.os.Fd) -> (str, u16) needs { std.os.Libc } {
 /// The address `fd` has on this machine.
 fn own_address(fd: std.os.Fd) -> str needs { std.os.Libc } { if (try end(fd, false)) is .Ok(a) { a.text() } else { "" } }
 
+/// Whether `accept` failed only because who connected is gone again. macOS says so with `EINVAL`.
+pub fn vanished(e: std.sys.IoError) -> bool {
+    match e.kind {
+        .Invalid => true,
+        .Other { code } => code == std.os.ECONNABORTED || code == std.os.ECONNRESET || code == std.os.EPROTO,
+        _ => false,
+    }
+}
+
 /// Two sockets connected to each other that do not block.
 pub fn pair() -> (std.os.Fd, std.os.Fd) needs { std.os.Libc, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
     if !(std.os.target() is .Windows) { return std.os.unix_pair_nonblocking() catch { e => fail std.sys.io(.Other { code: e.code }, "") } }

@@ -35,6 +35,8 @@ pub fn serve(bind: str) needs { Methods, std.sys.Net, std.Log, std.tasks.Tasks }
             let fd: std.os.Fd = match (try std.sys.Net.accept(listener)) {
                 .Ok(fd) => move fd,
                 .Err(e) => {
+                    // macOS says this when the client is gone again.
+                    if e.kind is .Invalid { continue }
                     if !std.tasks.scope_cancelled() { std.Log.error("cannot accept RPC clients: $e") }
                     let _ = try std.tasks.sleep(std.time.seconds(1))
                     continue
