@@ -1,0 +1,59 @@
+/// Settings, and the token that identifies the proxy to the network.
+namespace gate.connect
+
+pub const WATCH_SERVICE: str = "wss://watch-connect.minekube.net"
+
+@derive(Eq)
+pub struct Config {
+    /// The name of the endpoint. Empty makes one up.
+    pub name: str = "",
+    /// Lets the network send players who are in offline mode.
+    pub allow_offline: bool = false,
+    /// Takes only players who prove to the proxy who they are, not those the network vouches for.
+    pub enforce_passthrough: bool = false,
+    pub watch_service: str = WATCH_SERVICE,
+    pub token_file: str = "connect.json",
+    /// Takes only Bedrock players with a signed principal from this issuer.
+    pub principal: Option<Trust> = .None,
+}
+
+/// Whose signed principals to trust, for what, and with which Ed25519 keys.
+@derive(Eq)
+pub struct Trust {
+    pub issuer: str,
+    pub domain: str,
+    pub audience: str,
+    pub keys: Vec<Key>,
+}
+
+@derive(Eq)
+pub struct Key { pub id: str, pub key: [u8; 32] }
+
+pub struct BadToken { pub why: str }
+
+/// The token in `path`, or a new one, which then is stored there.
+pub fn token(path: str) -> str needs { std.sys.Fs, std.sys.Random } fails { BadToken } {
+    match (try std.sys.Fs.read_regular_bounded(path, 65536)) {
+        .Ok(data) => {
+            let doc = std.json.Value.parse_bytes(data.view_of()) catch { _ => fail BadToken { why: "$path is no JSON" } }
+            if doc.get_view("token") is .Some(v) { if v.as_str() is .Some(t) { if !t.is_empty() { return t } } }
+        },
+        .Err(e) => if !(e.kind is std.sys.IoKind.NotFound) { fail BadToken { why: "cannot read $path: $e" } },
+    }
+    let made = "T-${random_text(20)?}"
+    std.sys.write_text(path, "{\"token\":\"$made\"}") catch { e => fail BadToken { why: "cannot write $path: $e" } }
+    made
+}
+
+priv const LETTERS: str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+fn random_text(len: u64) -> str needs { std.sys.Random } fails { BadToken } {
+    let out: Vec<u8> = []
+    while out.len() < len {
+        for b in (std.sys.Random.bytes(len) catch { e => fail BadToken { why: "no random numbers: $e" } }) {
+            // The rest would make some letters likelier.
+            if b < 248 && out.len() < len { out.push(LETTERS.byte(b.to_u64() % LETTERS.len())) }
+        }
+    }
+    std.text.from_utf8(out) catch { _ => "" }
+}

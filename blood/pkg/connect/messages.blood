@@ -1,0 +1,156 @@
+/// The messages of the watch service, in protobuf's encoding.
+namespace gate.connect
+
+/// A player who wants to join. The network asks the proxy to open a tunnel for them.
+struct Session {
+    id: str = "",
+    /// Where the tunnel begins.
+    tunnel: str = "",
+    /// The player's address and port.
+    address: str = "",
+    profile: Option<Claimed> = .None,
+    /// The player proves who they are to the proxy, as without a tunnel.
+    passthrough: bool = false,
+    bedrock: bool = false,
+    /// What the signed principal of a Bedrock player is bound to.
+    endpoint: str = "",
+    organization: str = "",
+    nonce: Vec<u8> = [],
+    source_protocol: i64 = 0,
+    policy: i64 = 0,
+    principal: Vec<u8> = [],
+}
+
+/// A profile as the network tells it.
+struct Claimed { id: str = "", name: str = "", properties: Vec<gate.proto.login.Property> = [] }
+
+struct BadMessage {}
+
+/// Reads the fields of one message, one after another.
+struct Fields { data: Vec<u8>, at: u64 = 0 }
+
+/// The number of a field and what it holds.
+struct Field { number: u64, value: i64 = 0, data: Vec<u8> = [] }
+
+priv fn Fields.varint(mut f: Fields) -> u64 fails { BadMessage } {
+    let out = 0u64
+    for shift in 0..10u64 {
+        if f.at >= f.data.len() { break }
+        let b = f.data[f.at].to_u64()
+        f.at += 1
+        out = out | (b & 0x7f) << (shift * 7)
+        if b < 0x80 { return out }
+    }
+    fail BadMessage {}
+}
+
+fn Fields.next(mut f: Fields) -> Option<Field> fails { BadMessage } {
+    if f.at >= f.data.len() { return .None }
+    let tag = f.varint()?
+    let field = Field { number: tag >> 3 }
+    let len = match tag & 7 {
+        0 => {
+            field.value = f.varint()?.to_i64()
+            0
+        },
+        1 => 8,
+        2 => f.varint()?,
+        5 => 4,
+        _ => fail BadMessage {},
+    }
+    if len > f.data.len() - f.at { fail BadMessage {} }
+    field.data = f.data[f.at..f.at + len].to_vec()
+    f.at += len
+    .Some(field)
+}
+
+fn Field.text(f: Field) -> str fails { BadMessage } { std.text.from_utf8(f.data.clone()) catch { _ => fail BadMessage {} } }
+
+/// The session a message of the watch service proposes, if it does.
+fn read_proposal(data: [u8]) -> Option<Session> fails { BadMessage } {
+    let out: Option<Session> = .None
+    let f = Fields { data: data.to_vec() }
+    while f.next()? is .Some(field) { if field.number == 1 { out = .Some(read_session(field.data)?) } }
+    out
+}
+
+priv fn read_session(data: [u8]) -> Session fails { BadMessage } {
+    let s = Session {}
+    let f = Fields { data: data.to_vec() }
+    while f.next()? is .Some(field) {
+        match field.number {
+            1 => s.id = field.text()?,
+            2 => s.tunnel = field.text()?,
+            3 => {
+                let p = Fields { data: field.data.clone() }
+                while p.next()? is .Some(part) {
+                    if part.number == 1 { s.profile = .Some(read_profile(part.data)?) }
+                    if part.number == 2 { s.address = part.text()? }
+                }
+            },
+            4 => {
+                let a = Fields { data: field.data.clone() }
+                while a.next()? is .Some(part) { if part.number == 1 { s.passthrough = part.value != 0 } }
+            },
+            6 => s.bedrock = field.value == 2,
+            7 => s.endpoint = field.text()?,
+            8 => s.organization = field.text()?,
+            9 => s.nonce = field.data.clone(),
+            10 => s.source_protocol = field.value,
+            11 => s.policy = field.value,
+            12 => s.principal = field.data.clone(),
+            _ => {},
+        }
+    }
+    s
+}
+
+priv fn read_profile(data: [u8]) -> Claimed fails { BadMessage } {
+    let out = Claimed {}
+    let f = Fields { data: data.to_vec() }
+    while f.next()? is .Some(field) {
+        match field.number {
+            1 => out.id = field.text()?,
+            2 => out.name = field.text()?,
+            3 => {
+                let p = gate.proto.login.Property { name: "", value: "" }
+                let parts = Fields { data: field.data.clone() }
+                while parts.next()? is .Some(part) {
+                    match part.number {
+                        1 => p.name = part.text()?,
+                        2 => p.value = part.text()?,
+                        3 => p.signature = part.text()?,
+                        _ => {},
+                    }
+                }
+                out.properties.push(p)
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+/// Why a session is refused. `code` is the name of one of gRPC's status codes.
+struct Refusal { code: str, why: str }
+
+/// gRPC's `Unknown`. The Go proxy sends it for every refusal and names the real one in the text.
+priv const UNKNOWN: u8 = 2
+
+fn put_field(mut out: std.bytes.Bytes, number: u8, data: [u8]) {
+    out.push_byte(number << 3 | 2)
+    gate.proto.wire.put_bytes(mut out, data)
+}
+
+fn write_rejection(id: str, r: Refusal) -> Vec<u8> {
+    let status = std.bytes.Bytes.new()
+    status.push_byte(1 << 3)
+    status.push_byte(UNKNOWN)
+    put_field(mut status, 2, "rpc error: code = ${r.code} desc = ${r.why}")
+    let rejection = std.bytes.Bytes.new()
+    put_field(mut rejection, 1, id)
+    put_field(mut rejection, 2, status.view_of())
+    let out = std.bytes.Bytes.new()
+    put_field(mut out, 1, rejection.view_of())
+    out.view_of().to_vec()
+}

@@ -1,0 +1,46 @@
+namespace gate.connect
+
+test "a proposed session is read" {
+    let profile = std.bytes.Bytes.new()
+    put_field(mut profile, 1, "00000000-0000-0000-0000-000000000001")
+    put_field(mut profile, 2, "Ann")
+    let property = std.bytes.Bytes.new()
+    put_field(mut property, 1, "textures")
+    put_field(mut property, 2, "abc")
+    put_field(mut property, 3, "sig")
+    put_field(mut profile, 3, property.view_of())
+    let player = std.bytes.Bytes.new()
+    put_field(mut player, 1, profile.view_of())
+    put_field(mut player, 2, "10.0.0.1:5000")
+    let session = std.bytes.Bytes.new()
+    put_field(mut session, 1, "s1")
+    put_field(mut session, 2, "ws://tunnel")
+    put_field(mut session, 3, player.view_of())
+    put_field(mut session, 4, [8, 1])
+    session.push_bytes([6 << 3, 2, 10 << 3, 0x88, 0x06, 11 << 3, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f])
+    // A field nobody knows yet.
+    session.push_bytes([15 << 3 | 5, 1, 2, 3, 4])
+    let message = std.bytes.Bytes.new()
+    put_field(mut message, 1, session.view_of())
+    let .Some(s) = read_proposal(message.view_of())? else { assert false; return }
+    assert s.id == "s1" && s.tunnel == "ws://tunnel" && s.address == "10.0.0.1:5000"
+    assert s.passthrough && s.bedrock && s.source_protocol == 776 && s.policy == std.i64.MAX
+    let .Some(p) = s.profile else { assert false; return }
+    assert p.name == "Ann" && p.properties.len() == 1 && p.properties[0].signature == "sig"
+    assert read_proposal([])?.is_none()
+    assert (try read_proposal(message.view_of()[0..9])).is_err()
+}
+
+test "a rejection is written" {
+    let sent = write_rejection("ab", Refusal { code: "Aborted", why: "no" })
+    let f = Fields { data: sent }
+    let .Some(rejection) = f.next()? else { assert false; return }
+    f = Fields { data: rejection.data }
+    let .Some(id) = f.next()? else { assert false; return }
+    let .Some(status) = f.next()? else { assert false; return }
+    assert id.number == 1 && id.text()? == "ab" && status.number == 2
+    f = Fields { data: status.data }
+    let .Some(code) = f.next()? else { assert false; return }
+    let .Some(why) = f.next()? else { assert false; return }
+    assert code.value == 2 && why.text()? == "rpc error: code = Aborted desc = no"
+}
