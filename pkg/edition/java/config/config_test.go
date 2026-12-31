@@ -228,6 +228,15 @@ func TestLiteIgnoredSettingsWarn(t *testing.T) {
 		requireWarnContains(t, warns, "Lite mode ignores offlineModeUsernameBlacklist")
 	})
 
+	t.Run("online player name reservation warns", func(t *testing.T) {
+		cfg := liteConfig()
+		cfg.OfflineModeUsernameBlacklistOnlinePlayers = true
+
+		warns, errs := cfg.Validate()
+		require.Empty(t, errs)
+		requireWarnContains(t, warns, "Lite mode ignores offlineModeUsernameBlacklistOnlinePlayers")
+	})
+
 	t.Run("lite defaults do not warn", func(t *testing.T) {
 		cfg := liteConfig()
 
