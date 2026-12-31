@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.88.3](https://github.com/minekube/gate/compare/v0.88.2...v0.88.3) (2026-12-31)
+
+
+### Performance Improvements
+
+* **netmc:** set timeouts less often and flush without copying ([#1505](https://github.com/minekube/gate/issues/1505)) ([6f44926](https://github.com/minekube/gate/commit/6f44926a59dc0df189ab6654fc0257468c0739ed))
+
 ## [0.88.2](https://github.com/minekube/gate/compare/v0.88.1...v0.88.2) (2026-12-31)
 
 
