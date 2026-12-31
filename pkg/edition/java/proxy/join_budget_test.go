@@ -11,13 +11,16 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/robinbraemer/event"
 	"github.com/stretchr/testify/require"
 
+	"go.minekube.com/gate/pkg/edition/java/config"
 	"go.minekube.com/gate/pkg/edition/java/proto/packet"
 	configpkt "go.minekube.com/gate/pkg/edition/java/proto/packet/config"
 	"go.minekube.com/gate/pkg/edition/java/proto/state"
 	"go.minekube.com/gate/pkg/edition/java/proto/util"
+	"go.minekube.com/gate/pkg/edition/java/proto/version"
 	"go.minekube.com/gate/pkg/edition/java/proxy/internal/resourcepack"
 	"go.minekube.com/gate/pkg/gate/proto"
 	"go.minekube.com/gate/pkg/util/uuid"
@@ -354,4 +357,73 @@ func TestJoinSurvivesASlowAnswerToTheSecondPack(t *testing.T) {
 		t.Fatal("the player was thrown out while they read the question")
 	case <-time.After(3 * joinTestTimeout):
 	}
+}
+
+// packJoin is a join in progress whose player and backend are fake connections.
+func packJoin(t *testing.T, protocol proto.Protocol) (*backendConfigSessionHandler, *joinBudget) {
+	t.Helper()
+	budget, cancel := newJoinBudget(context.Background(), time.Hour)
+	t.Cleanup(cancel)
+	player := &connectedPlayer{MinecraftConn: &testMinecraftConn{protocol: protocol}, log: logr.Discard()}
+	player.sessionHandlerDeps = &sessionHandlerDeps{proxy: &Proxy{event: event.Nop}}
+	player.resourcePackHandler = resourcepack.NewHandler(player, event.Nop)
+	conn := &serverConnection{player: player, connection: &testMinecraftConn{protocol: protocol}, log: logr.Discard()}
+	conn.joinBudget.Store(budget)
+	return &backendConfigSessionHandler{serverConn: conn, log: logr.Discard()}, budget
+}
+
+// A legacy player who declined a pack is not asked about the next optional one.
+func TestJoinBudgetRunsAfterAnAutomaticDecline(t *testing.T) {
+	backend, budget := packJoin(t, version.Minecraft_1_20_2.Protocol)
+	backend.handleResourcePackRequest(&packet.ResourcePackRequest{URL: "http://127.0.0.1/first.zip"})
+	_, running := budget.runningSince()
+	require.False(t, running, "the player reads the question")
+
+	packs := backend.serverConn.player.resourcePackHandler
+	_, err := packs.OnResourcePackResponse(&resourcepack.ResponseBundle{Status: packet.DeclinedResourcePackResponseStatus})
+	require.NoError(t, err)
+	budget.settlePacks(packs)
+	backend.handleResourcePackRequest(&packet.ResourcePackRequest{URL: "http://127.0.0.1/second.zip"})
+	_, running = budget.runningSince()
+	require.True(t, running, "nobody asks the player")
+}
+
+func TestJoinBudgetRunsOnceTheBackendRemovesThePack(t *testing.T) {
+	backend, budget := packJoin(t, version.Minecraft_1_20_3.Protocol)
+	id := uuid.New()
+	backend.handleResourcePackRequest(&packet.ResourcePackRequest{ID: id, URL: "http://127.0.0.1/pack.zip"})
+	_, running := budget.runningSince()
+	require.False(t, running, "the player reads the question")
+
+	backend.handleRemoveResourcePackRequest(&packet.RemoveResourcePack{ID: id})
+	_, running = budget.runningSince()
+	require.True(t, running, "the backend has withdrawn the question")
+}
+
+// budgetReporter is a player who reports the budget of each join.
+type budgetReporter struct {
+	Player
+	ConnectionRequest
+	budgets chan *joinBudget
+}
+
+func (r *budgetReporter) CreateConnectionRequest(RegisteredServer) ConnectionRequest { return r }
+
+func (r *budgetReporter) ConnectWithIndication(ctx context.Context) bool {
+	r.budgets <- joinBudgetOf(ctx)
+	return true
+}
+
+// One player who reads a question must not change the timeout of the others.
+func TestPlayersSentTogetherHaveTheirOwnBudgets(t *testing.T) {
+	cfg := config.DefaultConfig
+	p := &Proxy{
+		cfg:     &cfg,
+		servers: map[string]*registeredServer{"smp": newRegisteredServer(nil)},
+	}
+	player := &budgetReporter{budgets: make(chan *joinBudget, 2)}
+	require.NoError(t, connectPlayersToServer(nil, p, "smp", player, player))
+	first, second := <-player.budgets, <-player.budgets
+	require.NotNil(t, first)
+	require.NotSame(t, first, second)
 }
