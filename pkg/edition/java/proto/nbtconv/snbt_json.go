@@ -295,6 +295,8 @@ func ConvertToSNBT(v any, b *strings.Builder) error {
 		// exponent form, so a float64 round trip can render an integer
 		// unparseably (2.130706432e+09).
 		b.WriteString(string(v))
+	case snbtLiteral:
+		b.WriteString(string(v))
 	default:
 		b.WriteString(fmt.Sprintf("%v", v))
 	}
@@ -333,6 +335,7 @@ func writeStr(s string, b *strings.Builder, isKey bool) {
 }
 
 func sliceToSNBT(s []any, b *strings.Builder) error {
+	s = uniformElements(s)
 	b.WriteString("[")
 	for i, item := range s {
 		if i != 0 {
@@ -345,6 +348,67 @@ func sliceToSNBT(s []any, b *strings.Builder) error {
 	}
 	b.WriteString("]")
 	return nil
+}
+
+// snbtLiteral is written to SNBT as it is.
+type snbtLiteral string
+
+// uniformElements returns the elements of a list so that they have one type in NBT.
+// Numbers of different types become the widest one. In every other mixed list, each
+// element that is not a compound is wrapped into {"": element}, as Java does. It is
+// the way back of unwrapElement, so a compound that looks like a wrapper gets one too.
+func uniformElements(s []any) []any {
+	var lists, texts, integers, longs, fractions int
+	for _, item := range s {
+		switch v := item.(type) {
+		case map[string]any:
+		case []any:
+			lists++
+		case string:
+			texts++
+		case json.Number:
+			if _, err := strconv.ParseInt(string(v), 10, 32); err == nil {
+				integers++
+			} else if _, err = strconv.ParseInt(string(v), 10, 64); err == nil {
+				longs++
+			} else {
+				fractions++
+			}
+		default:
+			integers++ // a bool
+		}
+	}
+	numbers := integers + longs + fractions
+	switch len(s) {
+	case lists, texts, integers, fractions:
+		return s
+	case numbers:
+		suffix := "L"
+		if fractions != 0 {
+			suffix = "d"
+		}
+		return mapElements(s, func(item any) any {
+			var literal strings.Builder
+			_ = ConvertToSNBT(item, &literal) // cannot fail for a number
+			return snbtLiteral(literal.String() + suffix)
+		})
+	}
+	return mapElements(s, func(item any) any {
+		if m, ok := item.(map[string]any); ok {
+			if _, wrapper := m[""]; !wrapper || len(m) != 1 {
+				return item
+			}
+		}
+		return map[string]any{"": item}
+	})
+}
+
+func mapElements(s []any, f func(any) any) []any {
+	mapped := make([]any, len(s))
+	for i, item := range s {
+		mapped[i] = f(item)
+	}
+	return mapped
 }
 
 // SnbtToBinaryTag converts a stringified NBT to binary tag.

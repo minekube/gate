@@ -80,3 +80,34 @@ func TestBinaryTagToJSON_Malformed(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `[]`, string(got))
 }
+
+// A component that Gate has read must be writable again, also with lists whose
+// elements have different types in JSON, such as those of an item in a hover event.
+func TestBinaryTagToJSON_RoundTripOfLists(t *testing.T) {
+	tests := map[string]struct{ snbt, wantTag, wantJSON string }{
+		"texts and components": {`{a:[{"":"A"},{text:"B"}]}`, `{a:[{"":"A"},{text:"B"}]}`, `{"a":["A",{"text":"B"}]}`},
+		"number and text":      {`{a:[{"":1},{"":"s"}]}`, `{a:[{"":1},{"":"s"}]}`, `{"a":[1,"s"]}`},
+		"list and text":        {`{a:[{"":["B","C"]},{"":"D"}]}`, `{a:[{"":["B","C"]},{"":"D"}]}`, `{"a":[["B","C"],"D"]}`},
+		"data like a wrapper":  {`{a:[{"":{"":"x"}}]}`, `{a:[{"":{"":"x"}}]}`, `{"a":[{"":"x"}]}`},
+		"floats":               {`{a:[1.0f,0.5f]}`, `{a:[1.0d,0.5d]}`, `{"a":[1,0.5]}`},
+		"longs":                {`{a:[L;1L,5000000000L]}`, `{a:[1L,5000000000L]}`, `{"a":[1,5000000000]}`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			tag, err := SnbtToBinaryTag(tt.snbt)
+			require.NoError(t, err)
+			j, err := BinaryTagToJSON(&tag)
+			require.NoError(t, err)
+			require.JSONEq(t, tt.wantJSON, string(j))
+
+			want, err := SnbtToBinaryTag(tt.wantTag)
+			require.NoError(t, err)
+			got, err := JsonToBinaryTag(j)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			j, err = BinaryTagToJSON(&got)
+			require.NoError(t, err)
+			require.JSONEq(t, tt.wantJSON, string(j))
+		})
+	}
+}
