@@ -78,7 +78,9 @@ pub fn Players.add_server(server: Server) -> bool needs { Players } {
     let added = false
     Players.change { mut c =>
         if c.server(server.name) is .None {
-            c.servers.push(server.clone())
+            let s = server.clone()
+            if s.way == .Direct { s.way = c.new_way.clone() }
+            c.servers.push(move s)
             added = true
         }
     }

@@ -15,6 +15,8 @@ priv enum Stage { Handshake, Status, Start, Encrypt, Authenticate, Options, Ackn
 
 @derive(Copy, Eq, Show)
 priv enum LinkStage {
+    /// Until there is a way to the server.
+    Waiting,
     Idle,
     Resolving,
     Connecting,
@@ -34,6 +36,8 @@ priv struct Link {
     address: str = "",
     port: u16 = 0,
     conn: Conn,
+    /// Something stands in front of the server.
+    through: bool = false,
     /// Set for the loop to dial, then cleared.
     dial: Option<std.sys.SocketAddr> = .None,
     /// The address dialed last.
@@ -121,11 +125,11 @@ fn Session.new(at: Address, address: str, now: u64) -> Session {
     }
 }
 
-priv fn Link.idle(attempt: u64) -> Link {
+fn Link.idle(attempt: u64) -> Link {
     Link { attempt, conn: Conn.new(.ClientBound, gate.proto.ids.MIN, .Handshake) }
 }
 
-priv fn red(s: str) -> gate.proto.text.Text { gate.proto.text.Text.colored(s, "red") }
+fn red(s: str) -> gate.proto.text.Text { gate.proto.text.Text.colored(s, "red") }
 priv fn translate(key: str) -> gate.proto.text.Text { gate.proto.text.Text.translate(key, []) }
 
 /// Handles one packet from the client. A malformed one closes the connection.
@@ -562,7 +566,7 @@ priv fn Session.connect(mut s: Session, fixed: Fixed, name: str) needs { Events,
         return
     }
     s.tried.push(server.name.clone())
-    s.dial(fixed, if s.current is .Some(0) { 1 } else { 0 }, server.name, server.address)
+    s.set_out(fixed, if s.current is .Some(0) { 1 } else { 0 }, server)
 }
 
 /// Starts connecting link `i` to the server called `name`.
@@ -588,7 +592,7 @@ fn Session.dial(mut s: Session, fixed: Fixed, i: u64, name: str, address: str) n
 }
 
 /// Splits `host:port`, `[v6]:port` or a bare host, which gets Minecraft's default port.
-priv fn split_address(a: str) -> (str, u16) {
+fn split_address(a: str) -> (str, u16) {
     let end = a.len()
     while end > 0 && a.byte(end - 1) != ':' { end -= 1 }
     if end > 0 {
@@ -652,7 +656,7 @@ fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { Hub, gate.cry
         port: s.links[i].port,
         next: 2,
     }
-    if fixed.config.proxy_protocol_backend { s.introduce(i) }
+    if fixed.config.proxy_protocol_backend && !s.links[i].through { s.introduce(i) }
     let b = std.bytes.Bytes.new()
     h.encode(mut b)
     s.links[i].conn.send(.Handshake, b)
@@ -664,7 +668,7 @@ fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { Hub, gate.cry
 }
 
 /// An attempt that never opened a connection.
-priv fn Session.refused(mut s: Session, fixed: Fixed, name: str, reason: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+fn Session.refused(mut s: Session, fixed: Fixed, name: str, reason: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     if s.joined && s.current.is_some() {
         s.say(reason)
         return
@@ -1300,6 +1304,8 @@ fn Session.tick(mut s: Session, fixed: Fixed, now: u64) needs { Events, Hub, gat
         if s.links[i].deadline != 0 && s.asking(i) { s.links[i].deadline = now + fixed.config.connect_timeout_ms * MS }
         if s.links[i].deadline != 0 && now > s.links[i].deadline {
             s.link_lost(fixed, i, red("The server took too long to answer."))
+        } else if s.links[i].stage == .Waiting {
+            s.look_again(fixed, i)
         } else if !s.links[i].held && now > s.links[i].seen + limit {
             s.link_lost(fixed, i, red("The server stopped responding."))
         }

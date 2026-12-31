@@ -1,0 +1,42 @@
+namespace gate.proxy
+
+priv fn servers(move way: Way) -> Config { Config { servers: [Server { name: "a", address: "10.0.0.1:7", way }], fallback: ["a"] } }
+
+test "servers added while running get the way of the config" {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live } {
+        Players.change { mut c => c.new_way = .Soon }
+        assert Players.add_server(Server { name: "a", address: "a:1" })
+        assert Players.add_server(Server { name: "b", address: "b:1", way: .Closed { why: "x" } })
+        let c = Players.config()
+        assert c.servers[0].way == .Soon && c.servers[1].way == .Closed { why: "x" }
+    }
+}
+
+test "players wait for a way, and the server hears its own address" {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.sys.Net.Live, gate.proxy.Players.Live, std.Log.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let key = gate.crypto.KeyPair.generate(1024) catch { _ => { assert false; return } }
+        let mojang: Vec<u8> = []
+        let fixed = Fixed { config: servers(move .Soon), key, instance: gate.proto.wire.Uuid {}, mojang }
+        let s = playing(765)
+        s.set_out(fixed, 1, fixed.config.servers[0].clone())
+        assert s.links[1].stage == .Waiting && s.links[1].dial is .None
+        s.look_again(fixed, 1)
+        assert s.links[1].stage == .Waiting
+        fixed.config = servers(move .Through { address: "127.0.0.1:9" })
+        s.look_again(fixed, 1)
+        assert s.links[1].stage == .Connecting && s.links[1].through
+        assert s.links[1].dial == (try std.sys.SocketAddr.parse_ip("127.0.0.1", 9))
+        assert s.links[1].address == "10.0.0.1:7" && s.links[1].port == 7
+    }
+}
+
+test "a player hears why there is no way" {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.sys.Net.Live, gate.proxy.Players.Live, std.Log.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let key = gate.crypto.KeyPair.generate(1024) catch { _ => { assert false; return } }
+        let mojang: Vec<u8> = []
+        let fixed = Fixed { config: servers(move .Closed { why: "it is down" }), key, instance: gate.proto.wire.Uuid {}, mojang }
+        let s = playing(765)
+        s.set_out(fixed, 1, fixed.config.servers[0].clone())
+        assert s.links[1].stage == .Idle && sent(mut s.client, .Play) == [.SystemChat]
+    }
+}

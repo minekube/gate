@@ -11,7 +11,11 @@
 namespace gate.proxy
 
 @derive(Eq)
-pub struct Server { pub name: str, pub address: str }
+pub struct Server {
+    pub name: str,
+    pub address: str,
+    pub way: Way = Way.Direct,
+}
 
 @derive(Copy, Eq, Show)
 pub enum Forwarding { Off, Legacy, BungeeGuard, Velocity }
@@ -23,6 +27,8 @@ pub struct Config {
     /// Lets a new login replace an online player of the same name instead of being refused.
     pub kick_existing: bool = false,
     pub servers: Vec<Server> = [],
+    /// The way to servers that `Players.add_server` adds.
+    pub new_way: Way = Way.Direct,
     /// The servers to put a new player on, first reachable one wins.
     pub fallback: Vec<str> = [],
     /// Fallback lists for players who joined through a certain host name (lower case).

@@ -1,0 +1,53 @@
+/// How the proxy gets to a server. Something may stand in front of it, such as `gate.via`.
+namespace gate.proxy
+
+@derive(Eq, Show)
+pub enum Way {
+    /// Straight to its address.
+    Direct,
+    /// To this address, which leads to the server. The server still hears its own address.
+    Through { address: str },
+    /// The way is not ready yet. Players wait for it, at most `Config.connect_timeout_ms`.
+    Soon,
+    /// There is none right now. Players and the log are told `why`.
+    Closed { why: str },
+}
+
+/// Starts connecting link `i` to `server`, or waits until there is a way.
+fn Session.set_out(mut s: Session, fixed: Fixed, i: u64, server: Server) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+    match server.way {
+        .Direct => s.dial(fixed, i, server.name, server.address),
+        .Through(address) => {
+            s.dial(fixed, i, server.name, address)
+            let (_, port) = split_address(server.address)
+            s.links[i].address = server.address.clone()
+            s.links[i].port = port
+            s.links[i].through = true
+        },
+        .Soon => {
+            let l = Link.idle(s.links[i].attempt + 1)
+            l.server = server.name.clone()
+            l.stage = .Waiting
+            l.seen = std.sys.Clock.now()
+            l.deadline = l.seen + fixed.config.connect_timeout_ms * MS
+            s.links[i] = move l
+        },
+        .Closed(why) => {
+            std.Log.info("cannot connect to ${server.name}: $why")
+            s.refused(fixed, server.name, red("Unable to connect to ${server.name}: $why. Try again later."))
+        },
+    }
+}
+
+/// Goes on with a link that waits for a way, once its server has another one.
+fn Session.look_again(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+    let name = s.links[i].server.clone()
+    let found: Option<Server> = if fixed.config.server(name) is .Some(server) { .Some(server.to_owned()) } else { .None }
+    let .Some(server) = found else {
+        s.link_lost(fixed, i, red("There is no server named $name."))
+        return
+    }
+    if server.way == .Soon { return }
+    s.drop_link(i)
+    s.set_out(fixed, i, server)
+}
