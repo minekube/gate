@@ -34,7 +34,8 @@ priv fn bare_host(host: str) -> str {
 /// The host to put in the handshake with a server.
 priv fn handshake_host(config: Config, server: Server, player: Player, raw_host: str) -> str {
     let marker = forge_marker(raw_host)
-    if config.forwarding != .Legacy && config.forwarding != .BungeeGuard {
+    // Who answers a call knows the player already.
+    if server.way == .Called || (config.forwarding != .Legacy && config.forwarding != .BungeeGuard) {
         return "${player.host}${config.floodgate_part(server.name, player)}$marker"
     }
     let w = std.json.Writer.new()

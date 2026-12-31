@@ -56,6 +56,10 @@ pub shareable service Players {
     fn note(move notes: Vec<Note>)
     /// Takes the notes since the last call. Those about connections come once a second.
     fn notes() -> Vec<Note>
+    /// Wakes `waker` from now on when there are `calls`.
+    fn answer_calls(move waker: std.sys.Waker)
+    /// Players for servers whose way is `Way.Called`, since the last time. Each needs an answer.
+    fn calls() -> Vec<Call>
     /// Disconnects everybody and makes `run` return.
     fn stop()
 }
@@ -149,6 +153,7 @@ priv shareable service Hub {
     fn stopping() -> bool
     /// Takes the connections given to `Players.adopt`.
     fn arrivals() -> Vec<Arrival>
+    fn call(move c: Call)
 }
 
 struct Shared {
@@ -159,6 +164,8 @@ struct Shared {
     /// Wait for the loop that is woken next, which is another one each time.
     arrivals: Vec<Arrival> = Vec.new_linear<Arrival>(),
     next_loop: u64 = 0,
+    calls: Vec<Call> = Vec.new_linear<Call>(),
+    callee: Option<std.sys.Waker> = .None,
     asks: Vec<Ask> = Vec.new_linear<Ask>(),
     online: Vec<Online> = [],
     /// Positions in `online`.
@@ -210,7 +217,9 @@ priv fn Shared.remove(mut s: Shared, i: u64) {
 priv fn open_shared() -> std.sync.Shared<std.sync.Mutex<Shared>> { std.sync.Shared.new_mutex<Shared>(Shared {}) }
 priv fn close_shared(move s: std.sync.Shared<std.sync.Mutex<Shared>>) needs { std.sys.Net } {
     std.sync.Shared.release_mutex_with<Shared>(move s) { move v =>
-        let Shared { wakers, arrivals, asks, .. } = move v
+        let Shared { wakers, arrivals, asks, calls, callee, .. } = move v
+        drop_waker(move callee)
+        Vec.drain_with<Call>(move calls) { move c => c.close() }
         Vec.drain_with<Ask>(move asks) { move a => Ask.end(move a, Reply { failed: "the proxy stopped" }) }
         Vec.drain_with<Option<std.sys.Waker>>(move wakers) { move w => drop_waker(move w) }
         Vec.drain_with<Arrival>(move arrivals) { move a => Arrival.close(move a) }
@@ -303,6 +312,16 @@ pub layer gate.proxy.Players.Live: Players, Hub needs { std.sys.Net } {
     fn recording() -> Recording { shared.with_mutex { mut s => s.recording } }
     fn note(move notes: Vec<Note>) { shared.with_mutex { mut s => s.notes.append_move(move notes) } }
     fn notes() -> Vec<Note> { shared.with_mutex { mut s => std.mem.replace<Vec<Note>>(mut s.notes, []) } }
+    fn answer_calls(move waker: std.sys.Waker) {
+        shared.with_mutex { mut s => drop_waker(std.mem.replace<Option<std.sys.Waker>>(mut s.callee, .Some(move waker))) }
+    }
+    fn calls() -> Vec<Call> { shared.with_mutex { mut s => std.mem.replace<Vec<Call>>(mut s.calls, Vec.new_linear<Call>()) } }
+    fn call(move c: Call) {
+        shared.with_mutex { mut s =>
+            s.calls.push_linear(move c)
+            if s.callee is .Some(w) { w.wake() }
+        }
+    }
     fn stop() {
         halt.store(true, std.sync.Ordering.Release)
         std.sync.Channel.close(jobs)

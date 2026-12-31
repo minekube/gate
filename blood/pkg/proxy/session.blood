@@ -38,6 +38,8 @@ priv struct Link {
     conn: Conn,
     /// Something stands in front of the server.
     through: bool = false,
+    /// The loop makes this connection itself. See `Way.Called`.
+    called: bool = false,
     /// Set for the loop to dial, then cleared.
     dial: Option<std.sys.SocketAddr> = .None,
     /// The address dialed last.
@@ -701,7 +703,7 @@ fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hub, 
         s.forge_status_connected(fixed)
         return
     }
-    let server = Server { name: s.links[i].server.clone(), address: s.links[i].address.clone() }
+    let server = Server { name: s.links[i].server.clone(), address: s.links[i].address.clone(), way: if s.links[i].called { .Called } else { .Direct } }
     let h = gate.proto.login.Handshake {
         protocol: s.client.protocol,
         host: handshake_host(fixed.config, server, s.player, s.raw_host),

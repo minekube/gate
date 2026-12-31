@@ -109,7 +109,7 @@ pub fn Via.run(v: Via) needs { gate.proxy.Players, std.sys.Process, std.sys.Fs, 
                 break
             }
             for s in servers {
-                if s.way == .Direct { continue }
+                if s.way == .Direct || s.way == .Called { continue }
                 let id = next
                 let new = board.with { mut b =>
                     let added = b.hops.filter({ h => h.program != 0 }).len()
@@ -258,7 +258,7 @@ priv fn listens(binds: Vec<str>) -> bool needs { std.sys.Net } {
 priv fn Via.publish(v: Via, board: std.sync.Mutex<Board>, servers: Vec<gate.proxy.Server>) needs { gate.proxy.Players, std.Log } {
     let ways: Vec<(gate.proxy.Server, gate.proxy.Way)> = []
     for s in servers {
-        if s.way == .Direct { continue }
+        if s.way == .Direct || s.way == .Called { continue }
         let found: Option<gate.proxy.Way> = board.with { mut b => b.way(s) }
         let way: gate.proxy.Way = if found is .Some(w) { w.clone() } else { .Closed { why: "the limit of ${v.config.max_dynamic} translated servers is reached" } }
         if way == s.way { continue }

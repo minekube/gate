@@ -25,6 +25,8 @@ priv struct Loop {
     turn: u64 = 0,
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
     paused: bool = false,
+    /// Links that want a connection from `Loop.call`: slot and number.
+    calls: Vec<(u64, u64)> = [],
     /// New sockets to servers, which get their options in `serve`.
     dialed: Vec<u64> = [],
     recording: Recording = Recording {},
@@ -85,6 +87,7 @@ fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: g
         }
         if stop_by != 0 && (l.open == 0 || now >= stop_by) { break }
 
+        while !l.calls.is_empty() { for (slot, i) in std.mem.take(mut l.calls) { l.call(slot, i, fixed, mut net) } }
         for token in l.dialed { if net.fds[token] is .Some(fd) { keep_alive(fd) } }
         l.dialed.clear()
         let _ = std.sys.Poll.wait(mut net.poller, mut events, .Some(tick - now))?
@@ -196,6 +199,22 @@ priv fn Loop.adopt(mut l: Loop, move a: Arrival, fixed: Fixed, mut net: Sockets)
     l.sessions[slot].observe(l.recording, "")
     l.sessions[slot].client.got = read.len()
     l.sessions[slot].client.rx.feed(read.view_of())
+    l.settle(slot, fixed, mut net)
+}
+
+/// Makes the connection of link `i` and hands its other end over.
+priv fn Loop.call(mut l: Loop, slot: u64, i: u64, fixed: Fixed, mut net: Sockets) needs { Events, Hub, gate.crypto.Sys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } {
+    let token = slot * SOCKETS + 1 + i
+    if !l.used[slot] || l.linger[slot] != 0 || net.has(token) { return }
+    if !l.sessions[slot].links[i].called || l.sessions[slot].links[i].stage != .Connecting { return }
+    match (try std.os.unix_pair_nonblocking()) {
+        .Ok((near, far)) => {
+            net.put(token, move near)
+            Hub.call(Call { server: l.sessions[slot].links[i].server.clone(), player: l.sessions[slot].player.clone(), conn: move far })
+            l.sessions[slot].connected(fixed, i)
+        },
+        .Err(e) => l.sessions[slot].unreachable(fixed, i, "$e"),
+    }
     l.settle(slot, fixed, mut net)
 }
 
@@ -390,6 +409,7 @@ priv fn Loop.try_settle(mut l: Loop, slot: u64, fixed: Fixed, mut net: Sockets) 
                     },
                 }
             }
+            if l.sessions[slot].links[i].called && l.sessions[slot].links[i].stage == .Connecting { l.calls.push((slot, i)) }
             // A link that was held back may have packets waiting.
             if net.has(base + 1 + i) && !l.sessions[slot].links[i].held && l.sessions[slot].links[i].resumed {
                 l.sessions[slot].links[i].resumed = false

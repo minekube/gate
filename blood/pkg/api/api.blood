@@ -198,7 +198,7 @@ priv fn await_way(server: str) needs { gate.proxy.Players, std.sys.Clock, std.ta
         let c = gate.proxy.Players.config()
         let .Some(s) = c.server(server) else { fail refuse(.InvalidArgument, "the server was removed") }
         match s.way {
-            .Direct | .Through(_) => return,
+            .Direct | .Through(_) | .Called => return,
             .Closed(reason) => { why = reason.clone(); break },
             .Soon => std.tasks.sleep(std.time.millis(50)) catch { _ => break },
         }

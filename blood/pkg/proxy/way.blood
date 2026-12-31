@@ -11,6 +11,8 @@ pub enum Way {
     Soon,
     /// There is none right now. Players and the log are told `why`.
     Closed { why: str },
+    /// It has no address. Whoever asked for `Players.calls` gets the player's connection.
+    Called,
 }
 
 /// Starts connecting link `i` to `server`, or waits until there is a way.
@@ -30,6 +32,19 @@ fn Session.set_out(mut s: Session, fixed: Fixed, i: u64, server: Server) needs {
             l.stage = .Waiting
             l.seen = std.sys.Clock.now()
             l.deadline = l.seen + fixed.config.connect_timeout_ms * MS
+            s.links[i] = move l
+        },
+        .Called => {
+            let l = Link.idle(s.links[i].attempt + 1)
+            l.server = server.name.clone()
+            l.address = server.address.clone()
+            l.port = split_address(server.address).1
+            l.conn = Conn.new(.ClientBound, s.client.protocol, .Handshake)
+            l.conn.level = fixed.config.compression_level
+            l.seen = std.sys.Clock.now()
+            l.deadline = l.seen + fixed.config.connect_timeout_ms * MS
+            l.stage = .Connecting
+            l.called = true
             s.links[i] = move l
         },
         .Closed(why) => {
