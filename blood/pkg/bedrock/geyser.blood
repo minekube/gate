@@ -49,6 +49,15 @@ pub fn serve(c: Config, here: Here) needs { gate.proxy.Players, http.Client, std
     }
 }
 
+/// The arguments for Java. Options for Java itself come before the jar, and those for Geyser after it.
+priv fn java_command(j: Java) -> Vec<str> {
+    let out: Vec<str> = []
+    let rest: Vec<str> = ["-jar", JAR, "--nogui", "--config", "config.yml"]
+    for a in j.args { if a.starts_with("-X") || a.starts_with("-D") { out.push(a.clone()) } else { rest.push(a.clone()) } }
+    out.append_cloned(rest)
+    out
+}
+
 /// Makes the key that Geyser and the proxy share, if there is none yet.
 priv fn make_key(path: str) needs { std.sys.Fs, std.sys.Random, std.Log } fails { Broken } {
     if std.sys.Fs.exists(path) ?? false { return }
@@ -78,8 +87,7 @@ priv fn run_geyser(c: Config, m: Managed, here: Here) needs { http.Client, std.s
         .Java => {
             p.folder = m.java.folder.clone()
             p.path = m.java.java.clone()
-            p.args = ["-jar", JAR, "--nogui", "--config", "config.yml"]
-            p.args.append_cloned(m.java.args)
+            p.args = java_command(m.java)
         },
         .Geyserlite => {
             let mark = std.sys.Random.bytes(8) catch { _ => fail Broken { why: "there are no random bytes for a folder's name" } }

@@ -87,6 +87,9 @@ pub struct Broken { pub why: str }
 /// The name of a player on Java servers.
 pub fn Config.username(c: Config, gamertag: str) -> str { java_name(c.username_format.replace("%s", gamertag), c.keep_dot) }
 
+/// Whether Geyser comes from an address of your own, which may be on this machine and without TLS.
+pub fn Config.has_own_source(c: Config) -> bool { if c.managed is .Some(m) { !m.geyserlite.mirror.is_empty() || m.java.url != (Java {}).url } else { false } }
+
 /// The host and port Geyser connects to, going by `listen`.
 priv fn dial(listen: str) -> (str, u16) {
     let cut = listen.rfind(":") ?? listen.len()

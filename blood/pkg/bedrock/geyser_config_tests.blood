@@ -42,3 +42,8 @@ test "unusable listeners are refused" {
     assert why(r#"{"bedrock":{"port":7,"webrtc-port":7}}"#).contains("must differ")
     assert why(r#"{"bedrock":null}"#) == ""
 }
+
+test "options for Java come before the jar" {
+    let args = java_command(Java { args: ["-Xmx1G", "--x", "-Da=b"] })
+    assert args == ["-Xmx1G", "-Da=b", "-jar", JAR, "--nogui", "--config", "config.yml", "--x"]
+}
