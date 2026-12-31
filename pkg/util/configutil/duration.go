@@ -12,7 +12,7 @@ import (
 // It is a wrapper around time.Duration that implements the json.Marshaler and json.Unmarshaler interfaces.
 //
 //   - string is parsed using time.ParseDuration.
-//   - int64 and float64 are interpreted as seconds.
+//   - int64 and float64 are interpreted as milliseconds.
 type Duration time.Duration
 
 // Make sure Duration implements the interfaces at compile time.
@@ -20,12 +20,14 @@ var (
 	_ yaml.Marshaler   = Duration(0)
 	_ yaml.Unmarshaler = (*Duration)(nil)
 
-	_ json.Marshaler   = (*Duration)(nil)
+	_ json.Marshaler   = Duration(0)
 	_ json.Unmarshaler = (*Duration)(nil)
 )
 
-func (d *Duration) MarshalJSON() ([]byte, error) {
-	return json.Marshal(time.Duration(*d).String())
+// MarshalJSON has a value receiver, as json.Marshal cannot call a pointer method on
+// a value it cannot address and would write the bare nanoseconds instead.
+func (d Duration) MarshalJSON() ([]byte, error) {
+	return json.Marshal(time.Duration(d).String())
 }
 func (d *Duration) UnmarshalJSON(data []byte) error {
 	var a any
