@@ -4,3 +4,4 @@ tests/** linguist-vendored
 tools/** linguist-vendored
 *.c linguist-vendored
 Dockerfile linguist-vendored
+*.proto linguist-detectable
