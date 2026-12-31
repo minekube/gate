@@ -57,6 +57,34 @@ enum Header {
     Invalid,
 }
 
+/// Who is behind a connection that starts with certain bytes.
+pub enum Sender {
+    /// Not enough bytes yet to tell.
+    Partial,
+    /// Whoever opened the connection. `size` bytes of header name nobody else.
+    Peer { size: u64 },
+    /// Somebody the PROXY header of `size` bytes names.
+    Named { size: u64, address: str, port: u16 },
+    /// The header is damaged, or the peer may not send one.
+    Refused { why: str },
+}
+
+/// Who sends `data`, the first bytes from `peer`. Only `trusted` addresses may send a PROXY header,
+/// or those in `TRUSTED_PROXIES` if there are none.
+pub fn sender(data: [u8], peer: str, trusted: Vec<str>) -> Sender {
+    match read_header(data) {
+        .Partial => .Partial,
+        .Absent => .Peer { size: 0 },
+        .Invalid => .Refused { why: "sent a damaged PROXY header" },
+        .Present { size, address, port } => {
+            let own: Vec<str> = []
+            for n in TRUSTED_PROXIES { own.push(n.clone()) }
+            if !in_networks(peer, if trusted.is_empty() { own } else { trusted }) { return .Refused { why: "sent a PROXY header but is not trusted" } }
+            if address.is_empty() { .Peer { size } } else { .Named { size, address: address.clone(), port } }
+        },
+    }
+}
+
 fn read_header(data: [u8]) -> Header {
     if data.is_empty() { return .Partial }
     let n = std.num.min(data.len(), 12)

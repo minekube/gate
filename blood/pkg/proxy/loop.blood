@@ -173,7 +173,7 @@ priv fn Loop.adopt(mut l: Loop, move a: Arrival, fixed: Fixed, mut net: Sockets)
 }
 
 /// The address and port of who is connected to `fd`, or nothing when the system does not say.
-priv fn peer(fd: std.os.Fd) -> (str, u16) needs { std.os.Libc } {
+pub fn peer(fd: std.os.Fd) -> (str, u16) needs { std.os.Libc } {
     let sin = std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0u8; 120] }
     let len = std.os.SockLen { len: 128 }
     let peer: Result<std.sys.SocketAddr, std.os.Errno> = try {
@@ -261,22 +261,20 @@ priv fn Session.stalled(mut s: Session, fixed: Fixed, now: u64) -> bool needs { 
 
 /// Reads the PROXY header in front of the first packet. Answers whether packets may follow now.
 priv fn Session.take_header(mut s: Session, fixed: Fixed) -> bool needs { Hub, std.Log } {
-    let h = read_header(s.client.rx.pending())
-    if h is .Partial { return false }
-    s.header = false
-    if h is .Invalid { s.client.closing = true }
-    if h is .Present { size, address, port } {
-        s.client.rx.skip(size)
-        let own: Vec<str> = []
-        for n in TRUSTED_PROXIES { own.push(n.clone()) }
-        if !in_networks(s.player.address, if fixed.config.trusted_proxies.is_empty() { own } else { fixed.config.trusted_proxies }) {
-            std.Log.info("${s.player.address} sent a PROXY header but is not trusted")
-            s.client.closing = true
-        } else if !address.is_empty() {
+    match sender(s.client.rx.pending(), s.player.address, fixed.config.trusted_proxies) {
+        .Partial => return false,
+        .Peer { size } => s.client.rx.skip(size),
+        .Named { size, address, port } => {
+            s.client.rx.skip(size)
             s.player.address = address.clone()
             s.port = port
-        }
+        },
+        .Refused { why } => {
+            std.Log.info("${s.player.address} $why")
+            s.client.closing = true
+        },
     }
+    s.header = false
     if !s.client.closing && Hub.too_many(false, fixed.config.connection_quota, s.player.address, s.seen) {
         std.Log.info("${s.player.address} connects too often")
         s.client.closing = true
