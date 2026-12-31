@@ -1,0 +1,65 @@
+namespace gate.proto.commands
+
+/// Root, `/stop`, `/server <x>` with an argument type no version has, and an alias of it.
+priv fn tree(root_first: bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([5, 0, 3, 1, 2, 3, 5, 0, 4])
+    b.push_str("stop")
+    b.push_bytes([5, 1, 4, 6])
+    b.push_str("server")
+    b.push_bytes([9, 0, 2, 5])
+    b.push_str("alias")
+    b.push_bytes([6, 0, 1])
+    b.push_str("x")
+    b.push_bytes([0xff, 0x7f, 1, 2, 3])
+    b.push_byte(if root_first { 0 } else { 1 })
+    (move b).into_vec()
+}
+
+test "commands join the tree and unknown argument types stay as they are" {
+    let old = tree(true)
+    let new = add(old.view_of(), 774, [Command { name: "server", args: ["name"] }, Command { name: "glist" }])?
+    let raw = new.view_of()
+    // Three more nodes. The server's own /server is no longer reachable from the root.
+    assert std.enc.hex_str(raw[0..7]) == "08000401030507"
+    let kept = old.view_of()[6..old.len() - 1]
+    assert std.enc.hex_str(raw[7..7 + kept.len()]) == std.enc.hex_str(kept)
+    let ask = std.enc.hex_str(std.bytes.of_str("minecraft:ask_server"))
+    assert std.enc.hex_str(raw[7 + kept.len()..raw.len()]) == "050106067365727665721600046e616d65050214${ask}050005676c69737400"
+}
+
+test "a tree that is not understood fails" {
+    let none: Vec<Command> = [Command { name: "glist" }]
+    assert (try add(tree(false).view_of(), 774, none)).is_err()
+    assert (try add([], 774, none)).is_err()
+    assert (try add([2, 0, 0x7f, 0], 774, none)).is_err()
+    assert (try add([9, 5, 0, 1, 'a', 0], 774, none)).is_err()
+}
+
+test "text arguments follow the version" {
+    let empty: Vec<u8> = [1, 0, 0, 0]
+    let c = [Command { name: "send", args: ["player", "server"] }].to_vec()
+    let old = add(empty.view_of(), 404, c)?
+    assert old.view_of()[0] == 4
+    let new = add(empty.view_of(), 778, c)?
+    assert std.enc.hex_str(new.view_of()) == "040001010501020473656e6416010306706c617965722a00160006736572766572140000"
+}
+
+test "tab requests are read and answered" {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut b, 7)
+    gate.proto.wire.put_str(mut b, "/sénd 😀 lo")
+    let r = gate.proto.wire.Reader.new(b.view_of())
+    let q = Request.decode(mut r, 774)?
+    assert q.id == 7
+    assert std.enc.hex_str(q.answer(774, ["lobby"]).view_of()) == "07090201056c6f62627900"
+    b.clear()
+    gate.proto.wire.put_str(mut b, "/se")
+    b.push_bytes([1, 0])
+    r = gate.proto.wire.Reader.new(b.view_of())
+    q = Request.decode(mut r, 340)?
+    assert q.block && q.text == "/se"
+    let a = q.answer(340, ["/seed", "/server"])
+    assert std.enc.hex_str(a.view_of()) == "02052f73656564072f736572766572"
+    assert words(a.view_of())? == ["/seed", "/server"].to_vec()
+}
