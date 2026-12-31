@@ -11,6 +11,8 @@ test "a quota is shared by an address block and refills" {
     assert !q.blocked(c, "2001:db8:1:3::1", t)
     assert !q.blocked(c, "203.0.113.9", t + 1_000_000_000)
     assert !q.blocked(c, "", t)
+    // Event loops may ask out of order.
+    assert q.blocked(c, "203.0.113.9", t)
 }
 
 test "a quota forgets blocks instead of growing" {

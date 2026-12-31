@@ -30,7 +30,7 @@ fn Quota.blocked(mut q: Quota, config: QuotaConfig, address: str, now: u64) -> b
     let full = config.burst.to_f64()
     let b = q.buckets.get_cloned(key) ?? Bucket { tokens: full, at: now }
     b.tokens = b.refilled(config, now)
-    b.at = now
+    b.at = std.num.max(now, b.at)
     let blocked = b.tokens < 1.0
     if !blocked { b.tokens -= 1.0 }
     if q.buckets.len() >= config.max_entries && !q.buckets.contains(key) {
@@ -43,7 +43,9 @@ fn Quota.blocked(mut q: Quota, config: QuotaConfig, address: str, now: u64) -> b
 }
 
 priv fn Bucket.refilled(b: Bucket, config: QuotaConfig, now: u64) -> f64 {
-    let t = b.tokens + (now - b.at).to_f64() / 1_000_000_000.0 * config.per_second
+    // Another event loop may have looked at its clock later but come here first.
+    let passed = if now > b.at { now - b.at } else { 0 }
+    let t = b.tokens + passed.to_f64() / 1_000_000_000.0 * config.per_second
     let full = config.burst.to_f64()
     if t > full { full } else { t }
 }
