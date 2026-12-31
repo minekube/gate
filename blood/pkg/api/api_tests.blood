@@ -3,7 +3,7 @@ namespace gate.api
 /// The answer to one call, or the code it was refused with.
 priv fn call(name: str, request: str) -> str needs { gate.rpc.Methods } {
     let v = std.json.Value.parse(request) catch { _ => return "no JSON" }
-    gate.rpc.Methods.call("$SERVICE$name", v) catch { e => "${e.code}".replace("Code.", "") }
+    gate.rpc.Methods.call("$SERVICE$name", v, gate.rpc.Caller {}) catch { e => "${e.code}".replace("Code.", "") }
 }
 
 test "servers come and go while the proxy runs" {

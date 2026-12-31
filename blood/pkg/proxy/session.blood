@@ -49,6 +49,8 @@ priv struct Link {
     /// The player has not accepted this server's code of conduct yet.
     conduct: bool = false,
     seen: u64 = 0,
+    /// When dialing began, then when the connection was there. See `Session.note_link`.
+    since: u64 = 0,
     /// Nothing is read while the client is still on its way to the configuration state.
     held: bool = false,
     /// Set when `held` ends: packets that arrived before may still wait in `conn`.
@@ -116,6 +118,7 @@ struct Session {
     forge: Forge = Forge {},
     /// Before 1.13: what the client wants completed and the server was asked about.
     asked: str = "",
+    watch: Watch = Watch {},
 }
 
 fn Session.new(at: Address, address: str, now: u64) -> Session {
@@ -187,6 +190,8 @@ priv fn Session.handshake(mut s: Session, fixed: Fixed, body: [u8]) needs { Even
     s.player.host = clean_host(h.host)
     s.raw_host = h.host.clone()
     s.player.transferred = h.next == 3
+    s.watch.turn_into(s.client, if h.next == 1 { "status" } else if h.next == 3 { "transfer" } else { "login" })
+    s.watch.reach(s.client, "handshake", "unknown")
     if !Events.handshake(mut s.player, h.host, if h.next == 1 { .Status } else if h.next == 3 { .Transfer } else { .Login }) {
         s.client.closing = true
         return
@@ -214,8 +219,10 @@ priv fn Session.handshake(mut s: Session, fixed: Fixed, body: [u8]) needs { Even
         s.client.disconnect(gate.proto.text.Text.plain("This server is only compatible with versions 1.13 and above."))
     } else if Hub.too_many(true, fixed.config.login_quota, s.player.address, std.sys.Clock.now()) {
         std.Log.info("${s.player.address} logs in too often")
+        s.watch.reach(s.client, "closed", "rate_limited")
         s.client.disconnect(red("You are logging in too fast, please calm down and retry."))
     }
+    s.watch.login = !s.client.closing
 }
 
 priv fn Session.status(mut s: Session, fixed: Fixed, kind: Option<gate.proto.ids.Kind>, packet: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.Log } {
@@ -304,6 +311,7 @@ priv fn Session.login(mut s: Session, fixed: Fixed, kind: gate.proto.ids.Kind, b
     let r = gate.proto.wire.Reader.new(body)
     match (s.stage, kind) {
         (.Start, .ServerLogin) => {
+            s.watch.reach(s.client, "auth", "unknown")
             let start = gate.proto.login.Start.decode(mut r, s.client.protocol)?
             s.start(fixed, move start)
         },
@@ -445,7 +453,7 @@ priv fn chat_key_valid(k: gate.proto.login.PlayerKey, holder: gate.proto.wire.Uu
     gate.crypto.verify_rsa(mojang, m.view_of(), k.signature.view_of(), gate.crypto.Digest.Sha1)
 }
 
-priv fn Session.encrypt(mut s: Session, fixed: Fixed, mut r: gate.proto.wire.Reader) needs { Hub, gate.crypto.Sys } fails { gate.proto.wire.Error } {
+priv fn Session.encrypt(mut s: Session, fixed: Fixed, mut r: gate.proto.wire.Reader) needs { Hub, gate.crypto.Sys, std.sys.Clock } fails { gate.proto.wire.Error } {
     let server_id = ""
     if s.client.protocol >= gate.proto.ids.V26_4 {
         let public = r.bytes(256)?
@@ -479,6 +487,10 @@ priv fn Session.encrypt(mut s: Session, fixed: Fixed, mut r: gate.proto.wire.Rea
         server_id = gate.crypto.server_id(secret.view_of(), fixed.key.public_der.view_of())
     }
     s.stage = .Authenticate
+    if s.watch.on.traces {
+        s.watch.asked = std.sys.Clock.now()
+        s.watch.server_id = server_id.clone()
+    }
     Hub.submit(Job.Authenticate {
         from: s.at,
         name: s.player.profile.name.clone(),
@@ -490,6 +502,7 @@ priv fn Session.encrypt(mut s: Session, fixed: Fixed, mut r: gate.proto.wire.Rea
 /// The session server vouched for the player.
 priv fn Session.authenticated(mut s: Session, fixed: Fixed, move profile: Profile) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     if s.stage != .Authenticate { return }
+    s.note_auth()
     s.player.profile = move profile
     s.player.online = true
     s.player.authenticated = true
@@ -565,7 +578,13 @@ priv fn Session.complete(mut s: Session, fixed: Fixed) needs { Events, Hub, gate
 priv fn Session.first_server(mut s: Session, fixed: Fixed) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     let choice = Events.choose_server(s.player)
     let next: Option<str> = if choice.is_some() { move choice } else { s.next_server(fixed.config) }
-    if next is .Some(name) { s.connect(fixed, name) } else { s.client.disconnect(red("No available server.")) }
+    if next is .Some(name) {
+        s.watch.trying = true
+        s.watch.reach(s.client, "backend", "unknown")
+        s.connect(fixed, name)
+    } else {
+        s.client.disconnect(red("No available server."))
+    }
 }
 
 /// The next server on the player's list that was not tried yet.
@@ -608,6 +627,7 @@ fn Session.dial(mut s: Session, fixed: Fixed, i: u64, name: str, address: str) n
     let now = std.sys.Clock.now()
     l.deadline = now + fixed.config.connect_timeout_ms * MS
     l.seen = now
+    l.since = now
     let (host, port) = split_address(address)
     l.address = address.clone()
     l.port = port
@@ -671,6 +691,8 @@ fn Session.introduce(mut s: Session, i: u64) {
 
 /// The socket to a server is open: introduce the player.
 fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.Log } {
+    s.note_link(i)
+    s.links[i].since = std.sys.Clock.now()
     if s.lite.on {
         s.lite_connected(fixed)
         return
@@ -727,6 +749,7 @@ fn Session.lost(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.text.Te
     let stuck = s.forge_stuck(i)
     s.drop_link(i)
     if s.client.closing { return }
+    s.first_failed("backend_failed")
     std.Log.info("${s.player.profile.name} lost $name: ${reason.json}")
     s.moved("could not connect to $name")
     if stuck {
@@ -749,7 +772,8 @@ priv fn Session.move_on(mut s: Session, fixed: Fixed, from: str, reason: gate.pr
     s.decide(fixed, from, reason, if next is .Some(server) { .Redirect { server: server.clone(), message: .Some(words.clone()) } } else { .Disconnect { reason: words.clone() } })
 }
 
-fn Session.drop_link(mut s: Session, i: u64) {
+fn Session.drop_link(mut s: Session, i: u64) needs { std.sys.Clock } {
+    s.note_link(i)
     s.features.packs.left(Asker { link: i, attempt: s.links[i].attempt })
     s.links[i] = Link.idle(s.links[i].attempt + 1)
 }
@@ -845,7 +869,7 @@ priv fn Session.server_login(mut s: Session, fixed: Fixed, i: u64, kind: gate.pr
 }
 
 /// Leaves the old server and brings the client to the configuration state for link `i`.
-priv fn Session.reconfigure(mut s: Session, i: u64) needs { Events, gate.crypto.Sys, std.Log } {
+priv fn Session.reconfigure(mut s: Session, i: u64) needs { Events, gate.crypto.Sys, std.sys.Clock, std.Log } {
     if s.current is .Some(old) && old != i { s.drop_link(old) }
     s.current = .Some(i)
     if s.client.state == .Config && !s.finishing {
@@ -1001,7 +1025,7 @@ priv fn Session.note_bar(mut s: Session, body: [u8]) fails { gate.proto.wire.Err
 }
 
 /// Before 1.20.2 the client goes straight from one world to the next.
-priv fn Session.switch_world(mut s: Session, i: u64, packet: [u8], body: [u8]) needs { gate.crypto.Sys } fails { gate.proto.wire.Error } {
+priv fn Session.switch_world(mut s: Session, i: u64, packet: [u8], body: [u8]) needs { gate.crypto.Sys, std.sys.Clock } fails { gate.proto.wire.Error } {
     if !s.joined {
         s.client.write(packet)
     } else {
@@ -1031,7 +1055,8 @@ priv fn Session.switch_world(mut s: Session, i: u64, packet: [u8], body: [u8]) n
 }
 
 /// The player is in the new server's world.
-priv fn Session.arrived(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hub, gate.crypto.Sys, std.Log } {
+priv fn Session.arrived(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.Log } {
+    s.first_done()
     let p = s.client.protocol
     s.links[i].joined = true
     s.links[i].deadline = 0
@@ -1308,6 +1333,7 @@ fn Session.receive(mut s: Session, fixed: Fixed, move mail: Mail) needs { Events
         .Authenticated(profile) => s.authenticated(fixed, move profile),
         .AuthFailed(error) => {
             if s.stage != .Authenticate { return }
+            s.note_auth()
             s.client.disconnect(match error {
                 .NotJoined => red("This server only accepts connections from online-mode clients.\n\nDid you change your username?\nRestart your game or sign out of Minecraft, sign back in, and try again."),
                 .Unavailable => red("Unable to authenticate you with Mojang.\nPlease try again!"),
@@ -1337,6 +1363,7 @@ fn Session.tick(mut s: Session, fixed: Fixed, now: u64) needs { Events, Hub, gat
     if s.client.raw { return }
     let limit = fixed.config.read_timeout_ms * MS
     if now > s.seen + limit {
+        s.watch.reach(s.client, "closed", "timeout")
         s.client.closing = true
         return
     }
@@ -1345,6 +1372,7 @@ fn Session.tick(mut s: Session, fixed: Fixed, now: u64) needs { Events, Hub, gat
         // The time is meant for the server, so it does not run while the player reads a question.
         if s.links[i].deadline != 0 && s.asking(i) { s.links[i].deadline = now + fixed.config.connect_timeout_ms * MS }
         if s.links[i].deadline != 0 && now > s.links[i].deadline {
+            s.first_failed("timeout")
             s.link_lost(fixed, i, red("The server took too long to answer."))
         } else if s.links[i].stage == .Waiting {
             s.look_again(fixed, i)
@@ -1355,7 +1383,8 @@ fn Session.tick(mut s: Session, fixed: Fixed, now: u64) needs { Events, Hub, gat
 }
 
 /// The client is gone.
-fn Session.ended(mut s: Session) needs { Events, Hub, std.Log } {
+fn Session.ended(mut s: Session) needs { Events, Hub, std.sys.Clock, std.Log } {
+    s.note_end()
     if s.lite.counted {
         s.lite.counted = false
         Hub.closed(s.lite.backend)

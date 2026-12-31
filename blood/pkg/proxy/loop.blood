@@ -27,10 +27,12 @@ priv struct Loop {
     paused: bool = false,
     /// New sockets to servers, which get their options in `serve`.
     dialed: Vec<u64> = [],
+    recording: Recording = Recording {},
+    notes: Vec<Note> = [],
 }
 
 /// Runs one loop until the proxy stops and its players are gone.
-fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: gate.proto.wire.Uuid, mojang: Vec<u8>) needs { Events, Hub, gate.crypto.Sys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } fails { std.sys.IoError } {
+fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: gate.proto.wire.Uuid, mojang: Vec<u8>) needs { Events, Players, Hub, gate.crypto.Sys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } fails { std.sys.IoError } {
     let net = Sockets.open()?
     defer Sockets.close(move net)
     Hub.open_box(worker, net.poller.waker(std.sys.Token { raw: WAKE })?)
@@ -42,7 +44,7 @@ fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: g
     known = fixed.config.servers.clone()
     let readable = std.sys.Interest.of(.Readable)
     std.sys.Poll.register_fd(mut net.poller, listener.borrow(), std.sys.Token { raw: LISTENER }, readable)?
-    let l = Loop { worker }
+    let l = Loop { worker, recording: Players.recording() }
     let events: Vec<std.sys.PollEvent> = []
     let tick = std.sys.Clock.now() + SECOND
     let stop_by = 0u64
@@ -68,6 +70,7 @@ fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: g
                 l.sessions[slot].tick(fixed, now)
                 l.settle(slot, fixed, mut net)
             }
+            l.report()
         }
         if stop_by == 0 && Hub.stopping() {
             // What was sent before the stop still arrives, such as another reason for it.
@@ -107,6 +110,7 @@ fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: g
     for slot in 0..l.sessions.len() {
         if l.used[slot] && l.linger[slot] == 0 { l.sessions[slot].ended() }
     }
+    l.report()
 }
 
 /// Takes over changed settings and hands out this loop's mail.
@@ -139,10 +143,13 @@ fn Loop.accept(mut l: Loop, listener: std.os.Fd, fixed: Fixed, mut net: Sockets)
         let (address, port) = peer(fd)
         if !fixed.config.proxy_protocol && Hub.too_many(false, fixed.config.connection_quota, address, std.sys.Clock.now()) {
             std.Log.info("$address connects too often")
+            l.turned_away(false)
             std.sys.Net.close_quiet(move fd)
             continue
         }
+        let local = if l.recording.traces { own_address(fd) } else { "" }
         let slot = l.seat(move fd, address, port, mut net)
+        l.sessions[slot].observe(l.recording, local)
         l.sessions[slot].header = fixed.config.proxy_protocol
         if (try net.watch(slot * SOCKETS, READ)).is_err() { l.release(slot, mut net) }
     }
@@ -176,13 +183,18 @@ priv fn Loop.seat(mut l: Loop, move fd: std.os.Fd, address: str, port: u16, mut 
 priv fn Loop.adopt(mut l: Loop, move a: Arrival, fixed: Fixed, mut net: Sockets) needs { Events, Hub, gate.crypto.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } {
     let Arrival { fd, read, origin } = move a
     let often = Hub.too_many(false, fixed.config.connection_quota, origin.address, std.sys.Clock.now())
-    if often { std.Log.info("${origin.address} connects too often") }
+    if often {
+        std.Log.info("${origin.address} connects too often")
+        l.turned_away(origin.bedrock.is_some())
+    }
     if often || (try std.sys.Net.set_nonblocking(fd, true)).is_err() {
         std.sys.Net.close_quiet(move fd)
         return
     }
     let slot = l.seat(move fd, origin.address, origin.port, mut net)
     l.sessions[slot].origin = move origin
+    l.sessions[slot].observe(l.recording, "")
+    l.sessions[slot].client.got = read.len()
     l.sessions[slot].client.rx.feed(read.view_of())
     l.settle(slot, fixed, mut net)
 }
@@ -275,7 +287,7 @@ priv fn Session.stalled(mut s: Session, fixed: Fixed, now: u64) -> bool needs { 
 }
 
 /// Reads the PROXY header in front of the first packet. Answers whether packets may follow now.
-priv fn Session.take_header(mut s: Session, fixed: Fixed) -> bool needs { Hub, std.Log } {
+priv fn Session.take_header(mut s: Session, fixed: Fixed) -> bool needs { Hub, std.sys.Clock, std.Log } {
     match sender(s.client.rx.pending(), s.player.address, fixed.config.trusted_proxies) {
         .Partial => return false,
         .Peer { size } => s.client.rx.skip(size),
@@ -292,6 +304,7 @@ priv fn Session.take_header(mut s: Session, fixed: Fixed) -> bool needs { Hub, s
     s.header = false
     if !s.client.closing && Hub.too_many(false, fixed.config.connection_quota, s.player.address, s.seen) {
         std.Log.info("${s.player.address} connects too often")
+        s.watch.reach(s.client, "closed", "rate_limited")
         s.client.closing = true
     }
     !s.client.closing
@@ -422,7 +435,7 @@ priv fn Loop.try_settle(mut l: Loop, slot: u64, fixed: Fixed, mut net: Sockets) 
 
 /// The same for joined Lite connections. When one side has sent its last, the other is told so, and
 /// what still travels the other way arrives.
-priv fn Loop.settle_pipe(mut l: Loop, slot: u64, mut net: Sockets) needs { Events, Hub, std.sys.Net, std.sys.Poll, std.Log } fails { std.sys.IoError } {
+priv fn Loop.settle_pipe(mut l: Loop, slot: u64, mut net: Sockets) needs { Events, Hub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.Log } fails { std.sys.IoError } {
     let base = slot * SOCKETS
     let a = if net.fds[base] is .Some(fd) { l.sessions[slot].client.pass_on(fd, l.sessions[slot].links[0].conn.eof) } else { Io.Closed }
     let b = if net.fds[base + 1] is .Some(fd) { l.sessions[slot].links[0].conn.pass_on(fd, l.sessions[slot].client.eof) } else { Io.Closed }
@@ -467,6 +480,7 @@ fn Loop.release(mut l: Loop, slot: u64, mut net: Sockets) needs { std.sys.Net, s
     l.used[slot] = false
     l.linger[slot] = 0
     l.open -= 1
+    l.keep_notes(slot)
     // Drops the buffers.
     l.sessions[slot] = Session.new(l.sessions[slot].at, "", 0)
     l.freed.push(slot)

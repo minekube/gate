@@ -14,11 +14,25 @@ pub struct Method {
 pub shareable service Methods {
     fn list() -> Vec<Method>
     /// Runs a method of `list`. The request and the reply are JSON objects.
-    fn call(path: str, request: std.json.Value) -> str fails { Refused }
+    fn call(path: str, request: std.json.Value, caller: Caller) -> str fails { Refused }
+}
+
+/// What telemetry wants to know about a client.
+pub struct Caller {
+    /// It speaks gRPC or gRPC-Web, not Connect.
+    pub grpc: bool = false,
+    /// Its `traceparent` header, or an empty text.
+    pub traceparent: str = "",
 }
 
 @derive(Copy, Eq, Show)
 pub enum Code { InvalidArgument, NotFound, AlreadyExists, FailedPrecondition, Unimplemented, Internal, DeadlineExceeded }
+
+/// The name of `c` in Connect, such as `not_found`.
+pub fn Code.name(c: Code) -> str {
+    let (_, name, _) = c.facts()
+    name
+}
 
 /// Why a method did not do what it was asked for.
 pub struct Refused { pub code: Code, pub message: str }
@@ -93,11 +107,12 @@ priv fn answer(methods: Vec<Method>, ask: Ask) -> Answer needs { Methods, std.ta
             body = body[5..body.len()]
         }
         let plain: Vec<u8> = if packed && !body.is_empty() { std.compress.gzip.decompress(body, MAX_BODY) catch { _ => fail malformed() } } else { body.to_vec() }
+        let caller = Caller { grpc: !connect, traceparent: ask.header("traceparent") }
         if limit is .Some(d) {
-            let done = with_timeout(d) { try run(m, binary, plain) } catch { _ => fail Refused { code: .DeadlineExceeded, message: "the time limit of the request has passed" } }
+            let done = with_timeout(d) { try run(m, binary, plain, caller) } catch { _ => fail Refused { code: .DeadlineExceeded, message: "the time limit of the request has passed" } }
             (move done)?
         } else {
-            run(m, binary, plain)?
+            run(m, binary, plain, caller)?
         }
     }
     match done {
@@ -191,7 +206,7 @@ priv fn time_limit(ask: Ask, connect: bool) -> Option<std.time.Duration> fails {
     })
 }
 
-priv fn run(m: Method, binary: bool, data: [u8]) -> std.bytes.Bytes needs { Methods } fails { Refused } {
+priv fn run(m: Method, binary: bool, data: [u8], caller: Caller) -> std.bytes.Bytes needs { Methods } fails { Refused } {
     let text = std.bytes.Bytes.new()
     if binary {
         let w = std.json.Writer.new()
@@ -203,7 +218,7 @@ priv fn run(m: Method, binary: bool, data: [u8]) -> std.bytes.Bytes needs { Meth
     }
     let request = std.json.Value.parse_bytes(text.view_of()) catch { _ => fail Refused { code: .InvalidArgument, message: "the request is no JSON" } }
     if !request.is_object() { fail Refused { code: .InvalidArgument, message: "the request must be a JSON object" } }
-    let reply = Methods.call(m.path, request)?
+    let reply = Methods.call(m.path, request, caller)?
     let out = std.bytes.Bytes.new()
     if binary {
         let v = std.json.Value.parse(reply) catch { _ => fail Refused { code: .Internal, message: "the reply is no JSON" } }

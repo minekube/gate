@@ -65,7 +65,7 @@ test "tab lists end with the server, unless it only reconfigures" {
 }
 
 test "an answer about data packs reaches only the server that asked" {
-    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.sys.Net.Live, gate.proxy.Players.Live, std.Log.Null } {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.sys.Net.Live, gate.proxy.Players.Live, std.Log.Null, std.sys.Clock.Test } {
         let key = gate.crypto.KeyPair.generate(1024)?
         let none: Vec<u8> = []
         let fixed = Fixed { config: Config {}, key, instance: gate.proto.wire.Uuid {}, mojang: none }

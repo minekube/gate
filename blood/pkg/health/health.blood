@@ -16,7 +16,7 @@ priv layer Health: gate.rpc.Methods {
             gate.rpc.Method { path: WATCH, request, reply, stream: true },
         ]
     }
-    fn call(path: str, request: std.json.Value) -> str fails { gate.rpc.Refused } {
+    fn call(path: str, request: std.json.Value, _caller: gate.rpc.Caller) -> str fails { gate.rpc.Refused } {
         // Only the server as a whole has a name here, the empty one.
         let known = gate.rpc.text(request, "service")?.is_empty()
         if path == LIST { return r#"{"statuses":{"":{"status":"SERVING"}}}"# }

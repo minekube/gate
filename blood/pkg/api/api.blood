@@ -29,10 +29,16 @@ pub fn serve(bind: str = "localhost:8080", version: str = "") needs { gate.proxy
 
 priv layer Service(version: str): gate.rpc.Methods needs { gate.proxy.Players, Settings, std.sys.Clock, std.tasks.Tasks } {
     fn list() -> Vec<gate.rpc.Method> { methods() }
-    fn call(path: str, request: std.json.Value) -> str fails { gate.rpc.Refused } {
+    fn call(path: str, request: std.json.Value, caller: gate.rpc.Caller) -> str fails { gate.rpc.Refused } {
+        let since = std.sys.Clock.now()
+        // Stays when the caller's time limit ends the call.
+        let failed: Option<gate.rpc.Refused> = .Some(refuse(.DeadlineExceeded, "deadline exceeded"))
+        defer note_call(path, failed, since, caller)
         let w = std.json.Writer.new()
         w.begin_object()
-        run(path[SERVICE.len()..path.len()], request, version, mut w)?
+        let done: Result<(), gate.rpc.Refused> = try run(path[SERVICE.len()..path.len()], request, version, mut w)
+        failed = if done is .Err(e) { .Some(refuse(e.code, e.message)) } else { .None }
+        (move done)?
         w.end_object()
         (move w).finish()
     }

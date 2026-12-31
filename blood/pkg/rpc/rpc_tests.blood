@@ -3,7 +3,7 @@ namespace gate.rpc
 /// Answers `echo` with the request, and refuses when it is asked to.
 priv layer Echo: Methods {
     fn list() -> Vec<Method> { methods() }
-    fn call(_path: str, request: std.json.Value) -> str fails { Refused } {
+    fn call(_path: str, request: std.json.Value, _caller: Caller) -> str fails { Refused } {
         if text(request, "userName")? == "bad" { fail Refused { code: .NotFound, message: "no \"bad\"" } }
         request.encode()
     }

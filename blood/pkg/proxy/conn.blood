@@ -31,6 +31,8 @@ struct Conn {
     eof: bool = false,
     /// This side was told that no more is coming.
     shut: bool = false,
+    /// Bytes received ever.
+    got: u64 = 0,
     /// Bytes sent ever, how many that were at the last look, and since when no more followed, or `0`.
     out: u64 = 0,
     mark: u64 = 0,
@@ -62,6 +64,7 @@ fn Conn.fill(mut c: Conn, fd: std.os.Fd, mut scratch: std.bytes.Bytes) -> Io nee
                 c.eof = true
                 return if c.raw { Io.Done } else { Io.Closed }
             }
+            c.got += n
             if c.raw { return Io.Done }
             if !c.ciphers.is_empty() { c.ciphers[0].apply(mut scratch.slice_mut(0, n)) }
             c.rx.feed(scratch.view_of())

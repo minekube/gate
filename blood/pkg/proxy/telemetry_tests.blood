@@ -1,0 +1,65 @@
+namespace gate.proxy
+
+/// Each note as one line, and forgets them.
+priv fn told(mut w: Watch) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in w.notes {
+        match n {
+            .Add { metric, labels, by } => out.push("$metric ${values(labels)} $by"),
+            .Took { metric, labels, .. } => out.push("$metric ${values(labels)}"),
+            .Span(span) => out.push("${span.scope} ${span.name} ${values(span.attributes)}"),
+        }
+    }
+    w.notes = []
+    out
+}
+
+priv fn values(labels: Vec<(str, str)>) -> str {
+    let out = ""
+    for (_, v) in labels { out.push(if out.is_empty() { v } else { ",$v" }) }
+    out
+}
+
+test "bytes and the gauge follow a connection from stage to stage" {
+    provide { std.sys.Clock.Test } {
+        let s = Session.new(Address { worker: 0, slot: 0, turn: 1 }, "10.0.0.1", 0)
+        s.observe(Recording { metrics: true }, "")
+        assert told(mut s.watch) == ["gate_active_connections java,unknown,accepted 1", "gate_connection_events_total java,unknown,accepted,unknown 1"]
+        s.client.got = 9
+        s.watch.turn_into(s.client, "login")
+        s.watch.reach(s.client, "handshake", "unknown")
+        assert told(mut s.watch) == [
+            "gate_network_bytes_total java,unknown,client_edge,rx,accepted 9",
+            "gate_active_connections java,unknown,accepted -1",
+            "gate_active_connections java,login,accepted 1",
+            "gate_active_connections java,login,accepted -1",
+            "gate_active_connections java,login,handshake 1",
+            "gate_connection_events_total java,login,handshake,unknown 1",
+        ]
+        s.client.out = 5
+        s.watch.login = true
+        s.note_end()
+        s.first_done()
+        assert told(mut s.watch) == [
+            "gate_network_bytes_total java,login,client_edge,tx,handshake 5",
+            "gate_active_connections java,login,handshake -1",
+            "gate_connection_events_total java,login,closed,failed 1",
+            "gate_connection_duration_seconds java,login,failed",
+        ]
+    }
+}
+
+test "without telemetry nothing is noted, and with traces alone only spans" {
+    provide { std.sys.Clock.Test } {
+        let s = Session.new(Address { worker: 0, slot: 0, turn: 1 }, "10.0.0.1", 0)
+        s.port = 7
+        s.observe(Recording {}, "")
+        s.watch.reach(s.client, "handshake", "unknown")
+        s.note_end()
+        assert s.watch.notes.is_empty()
+        s.observe(Recording { traces: true }, "10.0.0.2:25565")
+        s.note_end()
+        s.note_end()
+        assert told(mut s.watch) == ["netmc startReadLoop 10.0.0.1:7,tcp", "java/proxy HandleConn 10.0.0.1,10.0.0.2:25565"]
+    }
+}

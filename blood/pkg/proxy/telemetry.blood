@@ -1,0 +1,230 @@
+/// Notes about connections for telemetry, with the names Gate uses. Nothing is noted unless
+/// `Players.record` asks for it. No label of a metric can tell who a player is.
+namespace gate.proxy
+
+/// What to keep notes about.
+@derive(Copy, Eq)
+pub struct Recording { pub metrics: bool = false, pub traces: bool = false }
+
+fn Recording.any(r: Recording) -> bool { r.metrics || r.traces }
+
+pub enum Note {
+    /// A metric went up, or down.
+    Add { metric: str, labels: Vec<(str, str)>, by: i64 },
+    /// Something is over and took this long.
+    Took { metric: str, labels: Vec<(str, str)>, seconds: f64 },
+    Span { span: Span },
+}
+
+/// Something that took a while, for a trace. Times are nanoseconds since 1970.
+pub struct Span {
+    /// The part of the proxy it belongs to.
+    pub scope: str,
+    pub name: str,
+    pub parent: Parent = .Start,
+    /// What `Parent.Connection` calls it, or `0`.
+    pub id: u64 = 0,
+    pub began: u64,
+    pub ended: u64,
+    pub attributes: Vec<(str, str)> = [],
+    pub numbers: Vec<(str, i64)> = [],
+    /// Why it counts as an error.
+    pub failed: Option<str> = .None,
+}
+
+/// Where a span belongs.
+pub enum Parent {
+    /// To the run of the proxy.
+    Start,
+    /// To the connection whose span has this `id`.
+    Connection { id: u64 },
+    /// Nowhere: it starts a trace of its own.
+    None,
+    /// The same, for a call by somebody else, who may have sent a `traceparent` header.
+    Caller { traceparent: str },
+}
+
+/// How far one connection is, and what has been noted about it.
+struct Watch {
+    on: Recording = Recording {},
+    id: u64 = 0,
+    bedrock: bool = false,
+    kind: str = "unknown",
+    stage: str = "",
+    /// From here on, leaving before the game starts is a failed login.
+    login: bool = false,
+    /// The first server is being tried.
+    trying: bool = false,
+    over: bool = false,
+    began: u64 = 0,
+    /// The address of the proxy the client reached.
+    local: str = "",
+    /// The bytes noted so far.
+    rx: u64 = 0,
+    tx: u64 = 0,
+    /// When the session server was asked, and with which id.
+    asked: u64 = 0,
+    server_id: str = "",
+    notes: Vec<Note> = [],
+}
+
+priv fn Watch.add(mut w: Watch, metric: str, move labels: Vec<(str, str)>, by: i64) {
+    let all: Vec<(str, str)> = [("protocol", if w.bedrock { "bedrock" } else { "java" }), ("connection_kind", w.kind.clone())]
+    all.append_move(move labels)
+    w.notes.push(.Add { metric: metric.clone(), labels: move all, by })
+}
+
+priv fn Watch.active(mut w: Watch, by: i64) {
+    if !w.stage.is_empty() && !w.over { w.add("gate_active_connections", [("stage", w.stage.clone())], by) }
+}
+
+/// Notes the bytes since the last time, which belong to the stage that ends now.
+priv fn Watch.bytes(mut w: Watch, c: Conn) {
+    w.moved("rx", c.got - w.rx)
+    w.moved("tx", c.out - w.tx)
+    w.rx = c.got
+    w.tx = c.out
+}
+
+priv fn Watch.moved(mut w: Watch, direction: str, bytes: u64) {
+    if bytes == 0 { return }
+    w.add("gate_network_bytes_total", [("boundary", if w.bedrock { "bedrock_loopback" } else { "client_edge" }), ("direction", direction.clone()), ("stage", w.stage.clone())], bytes.to_i64())
+}
+
+/// The connection reached `stage`, or something happened there. Nothing follows `closed`.
+fn Watch.reach(mut w: Watch, c: Conn, stage: str, outcome: str) needs { std.sys.Clock } {
+    if !w.on.metrics || w.over { return }
+    let closed = stage == "closed"
+    if stage != w.stage {
+        w.bytes(c)
+        w.active(-1)
+        w.stage = stage.clone()
+        if !closed { w.active(1) }
+    }
+    w.add("gate_connection_events_total", [("stage", stage.clone()), ("outcome", outcome.clone())], 1)
+    if !closed { return }
+    w.over = true
+    w.notes.push(.Took {
+        metric: "gate_connection_duration_seconds",
+        labels: [("protocol", if w.bedrock { "bedrock" } else { "java" }), ("connection_kind", w.kind.clone()), ("outcome", outcome.clone())],
+        seconds: (std.sys.Clock.now() - w.began).to_f64() / 1_000_000_000.0,
+    })
+}
+
+/// Now it is known what the client wants.
+fn Watch.turn_into(mut w: Watch, c: Conn, kind: str) {
+    if !w.on.metrics || w.over || w.kind == kind { return }
+    w.bytes(c)
+    w.active(-1)
+    w.kind = kind.clone()
+    w.active(1)
+}
+
+/// Notes a span that began at `since` on the clock and ends now.
+priv fn Watch.span(mut w: Watch, since: u64, move span: Span) needs { std.sys.Clock } {
+    span.ended = std.sys.Clock.wall().ns.to_u64()
+    span.began = span.ended - (std.sys.Clock.now() - since)
+    w.notes.push(.Span { span: move span })
+}
+
+/// Starts to keep notes about a new connection.
+fn Session.observe(mut s: Session, on: Recording, local: str) needs { std.sys.Clock } {
+    if !on.any() { return }
+    s.watch = Watch {
+        on,
+        // The loop and the turn are never the same for two connections.
+        id: (s.at.worker + 1) << 48 | s.at.turn,
+        bedrock: s.origin.bedrock.is_some(),
+        began: std.sys.Clock.now(),
+        local: local.clone(),
+    }
+    s.watch.reach(s.client, "accepted", "unknown")
+}
+
+/// The first server was tried and did not take the player.
+fn Session.first_failed(mut s: Session, outcome: str) needs { std.sys.Clock } {
+    if !s.watch.trying { return }
+    s.watch.trying = false
+    s.watch.reach(s.client, "backend", outcome)
+}
+
+/// The player is in the world of a server.
+fn Session.first_done(mut s: Session) needs { std.sys.Clock } {
+    s.watch.trying = false
+    // Older clients stay in the game when they change servers.
+    if s.watch.kind == "gameplay" && s.client.protocol < gate.proto.ids.V1_20_2 { return }
+    s.watch.turn_into(s.client, "gameplay")
+    s.watch.reach(s.client, "play", "success")
+}
+
+/// The session server has answered.
+fn Session.note_auth(mut s: Session) needs { std.sys.Clock } {
+    if !s.watch.on.traces || s.watch.asked == 0 { return }
+    let attributes = [("server.id", s.watch.server_id.clone()), ("user.name", s.player.profile.name.clone()), ("user.ip", s.player.address.clone())]
+    s.watch.span(s.watch.asked, Span { scope: "java/auth", name: "AuthenticateJoin", parent: .Connection { id: s.watch.id }, began: 0, ended: 0, attributes: attributes.to_vec() })
+    s.watch.asked = 0
+}
+
+/// Dialing a server is over, or the connection to it.
+fn Session.note_link(mut s: Session, i: u64) needs { std.sys.Clock } {
+    let since = std.mem.replace<u64>(mut s.links[i].since, 0)
+    if !s.watch.on.traces || since == 0 { return }
+    if s.links[i].stage == .Resolving || s.links[i].stage == .Connecting {
+        // Lite servers and those asked for their status have no names here.
+        if s.lite.on || s.stage == .Status { return }
+        let attributes = [("server.name", s.links[i].server.clone()), ("server.addr", s.links[i].address.clone())]
+        s.watch.span(since, Span { scope: "java/proxy", name: "serverConnection.dial", parent: .Connection { id: s.watch.id }, began: 0, ended: 0, attributes: attributes.to_vec() })
+        return
+    }
+    let to = if s.links[i].target is .Some(a) { a.text() } else { "" }
+    s.watch.span(since, read_loop(to, s.links[i].conn.got, .None))
+}
+
+priv fn read_loop(peer: str, bytes: u64, move parent: Parent) -> Span {
+    Span { scope: "netmc", name: "startReadLoop", parent: move parent, began: 0, ended: 0, attributes: [("net.peer.ip", peer.clone()), ("net.transport", "tcp")], numbers: [("net.bytes_read", bytes.to_i64())] }
+}
+
+/// The client is gone.
+fn Session.note_end(mut s: Session) needs { std.sys.Clock } {
+    let early = s.watch.login && (s.watch.kind != "gameplay" || s.client.state == .Config)
+    s.watch.reach(s.client, "closed", if early { "failed" } else { "closed" })
+    if !s.watch.on.traces { return }
+    for i in 0..2u64 { s.note_link(i) }
+    let peer = if s.player.address.contains(":") { "[${s.player.address}]:${s.port}" } else { "${s.player.address}:${s.port}" }
+    s.watch.span(s.watch.began, read_loop(peer, s.client.got, .Connection { id: s.watch.id }))
+    s.watch.span(s.watch.began, Span { scope: "java/proxy", name: "HandleConn", id: s.watch.id, began: 0, ended: 0, attributes: [("remote.host", s.player.address.clone()), ("local.addr", s.watch.local.clone())] })
+    s.watch.on.traces = false
+}
+
+/// Hands over the notes of every session.
+fn Loop.report(mut l: Loop) needs { Players } {
+    if !l.recording.any() { return }
+    for slot in 0..l.sessions.len() { l.keep_notes(slot) }
+    if !l.notes.is_empty() { Players.note(std.mem.replace<Vec<Note>>(mut l.notes, [])) }
+}
+
+/// Takes the notes of one session along.
+fn Loop.keep_notes(mut l: Loop, slot: u64) {
+    l.notes.append_move(std.mem.replace<Vec<Note>>(mut l.sessions[slot].watch.notes, []))
+}
+
+/// Notes a connection that is refused before it gets a session.
+fn Loop.turned_away(mut l: Loop, bedrock: bool) needs { std.sys.Clock } {
+    if !l.recording.metrics { return }
+    let w = Watch { on: l.recording, bedrock, began: std.sys.Clock.now() }
+    let c = Conn.new(.ServerBound, gate.proto.ids.MIN, .Handshake)
+    w.reach(c, "accepted", "unknown")
+    w.reach(c, "closed", "rate_limited")
+    l.notes.append_move(move w.notes)
+}
+
+/// The address `fd` has on this machine.
+fn own_address(fd: std.os.Fd) -> str needs { std.os.Libc } {
+    let sin = std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0u8; 120] }
+    let len = std.os.SockLen { len: 128 }
+    let own: Result<std.sys.SocketAddr, std.os.Errno> = try {
+        std.os.Libc.getsockname(fd.borrow().raw_fd(), mut sin, mut len)?
+        std.os.sockaddr_decode(sin, len.len)?
+    }
+    if own is .Ok(a) { a.text() } else { "" }
+}

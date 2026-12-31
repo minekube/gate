@@ -27,9 +27,11 @@ fn Session.lite_start(mut s: Session, fixed: Fixed, h: gate.proto.login.Handshak
     if s.lite.status { return }
     if !s.lite_route(fixed) {
         std.Log.info("no route for ${s.player.host}, asked for by ${s.player.address}")
+        s.watch.reach(s.client, "backend", "backend_failed")
         s.lite_refuse(fixed.config.no_route_message)
         return
     }
+    s.watch.reach(s.client, "backend", "unknown")
     s.lite_next(fixed)
 }
 
@@ -59,6 +61,7 @@ priv fn Session.lite_next(mut s: Session, fixed: Fixed) needs { Hub, gate.crypto
     }
     if !s.lite.status {
         std.Log.info("no server of route ${s.lite.host} answers, for ${s.player.address}")
+        s.watch.reach(s.client, "backend", "backend_failed")
         s.client.held = false
         s.lite_refuse(if r.no_backend_message.is_some() { r.no_backend_message } else { fixed.config.no_backend_message })
     } else if r.fallback is .Some(st) {
@@ -140,6 +143,8 @@ fn Session.lite_connected(mut s: Session, fixed: Fixed) needs { Hub, gate.crypto
     s.links[0].conn.raw = true
     Hub.opened(s.lite.backend)
     s.lite.counted = true
+    s.watch.turn_into(s.client, "gameplay")
+    s.watch.reach(s.client, "play", "success")
     std.Log.info("${s.player.address} is connected to ${s.lite.backend} through ${s.player.host}")
 }
 

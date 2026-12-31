@@ -48,6 +48,14 @@ pub shareable service Players {
     /// end of `std.sys.Unix.pair`, and now belongs to the proxy. `read` is what you already read from
     /// it. Works from anywhere, also before `run` listens.
     fn adopt(move conn: std.os.Fd, move read: Vec<u8>, move origin: Origin)
+    /// Starts to keep notes about connections, for telemetry. Comes before `run`. Then somebody has
+    /// to take the `notes` again and again.
+    fn record(what: Recording)
+    fn recording() -> Recording
+    /// Adds notes of your own.
+    fn note(move notes: Vec<Note>)
+    /// Takes the notes since the last call. Those about connections come once a second.
+    fn notes() -> Vec<Note>
     /// Disconnects everybody and makes `run` return.
     fn stop()
 }
@@ -164,6 +172,8 @@ struct Shared {
     config: Config = Config {},
     /// Counts the changes to `config`.
     edition: u64 = 1,
+    recording: Recording = Recording {},
+    notes: Vec<Note> = [],
 }
 
 priv fn Shared.wake_all(s: Shared) {
@@ -289,6 +299,10 @@ pub layer gate.proxy.Players.Live: Players, Hub needs { std.sys.Net } {
     fn arrivals() -> Vec<Arrival> {
         shared.with_mutex { mut s => std.mem.replace<Vec<Arrival>>(mut s.arrivals, Vec.new_linear<Arrival>()) }
     }
+    fn record(what: Recording) { shared.with_mutex { mut s => s.recording = what } }
+    fn recording() -> Recording { shared.with_mutex { mut s => s.recording } }
+    fn note(move notes: Vec<Note>) { shared.with_mutex { mut s => s.notes.append_move(move notes) } }
+    fn notes() -> Vec<Note> { shared.with_mutex { mut s => std.mem.replace<Vec<Note>>(mut s.notes, []) } }
     fn stop() {
         halt.store(true, std.sync.Ordering.Release)
         std.sync.Channel.close(jobs)

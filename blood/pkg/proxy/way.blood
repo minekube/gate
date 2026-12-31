@@ -34,6 +34,7 @@ fn Session.set_out(mut s: Session, fixed: Fixed, i: u64, server: Server) needs {
         },
         .Closed(why) => {
             std.Log.info("cannot connect to ${server.name}: $why")
+            s.first_failed("backend_failed")
             s.refused(fixed, server.name, red("Unable to connect to ${server.name}: $why. Try again later."))
         },
     }
