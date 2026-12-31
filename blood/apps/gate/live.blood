@@ -66,7 +66,7 @@ priv fn live(old: gate.config.Settings, new: gate.config.Settings) -> bool {
 }
 
 /// Applies changes of the file, which held `text` at the start, until the task is cancelled.
-pub fn watch(path: str, text: str) needs { gate.api.Settings, std.sys.Fs, std.sys.Clock, std.Log, std.tasks.Tasks } {
+pub fn watch(path: str, text: str) needs { gate.api.Settings, std.sys.Fs, std.Log, std.tasks.Tasks } {
     let seen = text.clone()
     while !std.tasks.scope_cancelled() {
         let _ = try std.tasks.sleep(POLL)
