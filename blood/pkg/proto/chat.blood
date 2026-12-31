@@ -42,6 +42,8 @@ priv const WINDOW: i32 = 20
 /// until the next line, or until all of the list has moved out of the window.
 pub struct SeenChat { pub bits: [u8; 3] = [0u8; 3], priv held: i32 = 0 }
 
+pub fn SeenChat.new() -> SeenChat { SeenChat {} }
+
 /// The client read `n` messages further. Answers how much of that to tell the server now.
 pub fn SeenChat.read_on(mut s: SeenChat, n: i32) -> i32 {
     s.held = std.i32.wrapping_add(s.held, n)

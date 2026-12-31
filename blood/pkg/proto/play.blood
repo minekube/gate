@@ -44,16 +44,20 @@ pub struct Title {
     pub fade_in_ms: u32 = 500,
     pub stay_ms: u32 = 3000,
     pub fade_out_ms: u32 = 500,
+    /// Changes the texts that are not empty, and nothing else of the title on screen.
+    pub update: bool = false,
 }
 
 pub fn Title.packets(t: Title, protocol: i32) -> Vec<Packet> fails { gate.proto.text.Error } {
     let new = protocol >= gate.proto.ids.V1_17
     let b = if new { std.bytes.Bytes.new() } else { legacy_title(LEGACY_TIMES, protocol) }
     for ms in [t.fade_in_ms, t.stay_ms, t.fade_out_ms] { b.push_u32_be(ms / 50) }
-    let out = [Packet { kind: if new { .TitleTimes } else { .TitleLegacy }, body: move b }]
+    let none = gate.proto.text.Text.plain("")
+    let out: Vec<Packet> = []
+    if !t.update { out.push(Packet { kind: if new { .TitleTimes } else { .TitleLegacy }, body: move b }) }
     // The title starts the show, so it comes last.
-    out.push(title_text(.TitleSubtitle, LEGACY_SUBTITLE, t.subtitle, protocol)?)
-    out.push(title_text(.TitleText, LEGACY_TITLE, t.title, protocol)?)
+    if !t.update || t.subtitle != none { out.push(title_text(.TitleSubtitle, LEGACY_SUBTITLE, t.subtitle, protocol)?) }
+    if !t.update || t.title != none { out.push(title_text(.TitleText, LEGACY_TITLE, t.title, protocol)?) }
     out
 }
 

@@ -12,6 +12,8 @@ test "titles change their packets at 1.11 and 1.17" {
     let new = t.packets(774)?
     assert new[0].kind == .TitleTimes && new[1].kind == .TitleSubtitle && new[2].kind == .TitleText
     assert hex(new[0].body) == "000000010000000200000000"
+    let only = Title { subtitle: gate.proto.text.Text { json: "2" }, update: true }.packets(774)?
+    assert only.len() == 1 && only[0].kind == .TitleSubtitle
 }
 
 test "action bars are chat before 1.11" {

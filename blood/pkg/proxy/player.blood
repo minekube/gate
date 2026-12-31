@@ -28,6 +28,30 @@ pub enum Action {
     StoreCookie { key: str, data: Vec<u8> },
     /// Asks for a cookie. The answer comes to `Events.cookie`.
     RequestCookie { key: str },
+    /// Takes a title away. A later subtitle brings it back, unlike after `ClearTitle`.
+    HideTitle,
+    /// Shows a boss bar, or changes the one with this id. It stays across servers until
+    /// `HideBossBar`. 1.9 and later.
+    BossBar { bar: gate.proto.play.BossBar },
+    HideBossBar { id: gate.proto.wire.Uuid },
+    /// 1.19.3 and later.
+    PlaySound { sound: gate.proto.play.Sound },
+    /// Stops the sounds of this name and source. An empty name and `.None` stand for all.
+    StopSound { name: str, source: Option<gate.proto.play.SoundSource> },
+    /// Puts an entry into the player list, or replaces the one with this id. It stays until the
+    /// player changes servers.
+    TabEntry { entry: gate.proto.tablist.Entry },
+    /// Changes an entry of the proxy or, from 1.8 on, of the server.
+    EditTabEntry { id: gate.proto.wire.Uuid, edit: gate.proto.tablist.Edit },
+    RemoveTabEntry { id: gate.proto.wire.Uuid },
+    /// A plugin message for a mod on the client.
+    ToClient { channel: str, data: Vec<u8> },
+    /// A plugin message for the server, as if the client had sent it.
+    ToServer { channel: str, data: Vec<u8> },
+    /// Says this on the server, as if the player had typed it. A `/` in front makes it a command.
+    Chat { line: str },
+    /// Any packet of the play state for the client, with its number for this version in front.
+    Raw { packet: Vec<u8> },
 }
 
 /// Somebody waits for a cookie: a server, or the proxy.
@@ -50,6 +74,7 @@ struct Features {
     mods: Vec<u8> = [],
     /// The time of the last signed chat line, in milliseconds.
     chatted: i64 = 0,
+    extras: Extras = Extras {},
 }
 
 /// Whether the client is in the world of its server, so that what it is shown now stays.
@@ -66,6 +91,8 @@ fn Session.act(mut s: Session, move action: Action) needs { Events, gate.crypto.
         _ => false,
     }
     if !early && !s.in_world() {
+        // Only the last state of a boss bar matters.
+        if action is .BossBar(new) { s.features.later.retain { a => !(a is .BossBar(old) && old.id == new.id) } }
         if s.features.later.len() < MAX_LATER { s.features.later.push(move action) }
         return
     }
@@ -90,7 +117,8 @@ priv fn Session.perform(mut s: Session, move action: Action) needs { Events, gat
         .Title(title) => {
             for packet in title.packets(p)? { s.client.send(packet.kind, packet.body) }
         },
-        .ClearTitle => s.reset_title(),
+        .ClearTitle => s.clear_title(true),
+        .HideTitle => s.clear_title(false),
         .TabList { header, footer } => {
             s.show_tabs(header, footer)?
             s.features.tabs = .Some((move header, move footer))
@@ -117,6 +145,17 @@ priv fn Session.perform(mut s: Session, move action: Action) needs { Events, gat
             gate.proto.wire.put_str(mut b, full)
             s.client.send(.CookieRequest, b)
         },
+        .BossBar(bar) => s.show_bar(move bar)?,
+        .HideBossBar(id) => s.hide_bar(id),
+        .PlaySound(sound) => s.play_sound(sound),
+        .StopSound { name, source } => if gate.proto.play.stop_sound(name, source, p) is .Some(packet) { s.client.send(.StopSound, packet) },
+        .TabEntry(entry) => s.add_entry(move entry)?,
+        .EditTabEntry { id, edit } => s.edit_entry(id, edit)?,
+        .RemoveTabEntry(id) => s.remove_entry(id),
+        .ToClient { channel, data } => s.client.send(.PluginMessage, plugin_message(channel, data.view_of(), p)),
+        .ToServer { channel, data } => if s.target() is .Some(i) { s.links[i].conn.send(.PluginMessage, plugin_message(channel, data.view_of(), p)) },
+        .Chat(line) => s.type_line(line),
+        .Raw(packet) => s.client.write(packet.view_of()),
     }
 }
 
@@ -135,6 +174,7 @@ fn Session.freshen(mut s: Session, again: bool, first: bool) needs { Events, gat
         let _ = try s.show_tabs(t.0, t.1)
         s.features.tabs = .Some((t.0.clone(), t.1.clone()))
     }
+    s.show_extras(again)
     let lost = std.mem.replace<Option<gate.proto.play.Pack>>(mut s.features.packs.lost, .None)
     if lost is .Some(pack) { if s.features.packs.applied.is_empty() { s.offer(Offer { pack: pack.clone() }) } }
     s.catch_up()

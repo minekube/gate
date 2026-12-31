@@ -896,10 +896,12 @@ priv fn Session.server_play(mut s: Session, fixed: Fixed, i: u64, kind: Option<g
                 if !s.links[i].rejoin { return }
                 s.links[i].rejoin = false
                 s.client.write(s.join_packet(packet).view_of())
+                s.features.extras.entity = entity_of(body)?
                 s.freshen(true, false)
                 return
             }
             if s.links[i].stage == .Transition { s.switch_world(i, packet, body)? } else { s.client.write(s.join_packet(packet).view_of()) }
+            s.features.extras.entity = entity_of(body)?
             s.arrived(fixed, i)
         },
         .KeepAlive => {
@@ -938,6 +940,13 @@ priv fn Session.server_play(mut s: Session, fixed: Fixed, i: u64, kind: Option<g
             s.client.relay(packet, s.links[i].conn)
         },
     }
+}
+
+/// The number of the player's entity, which every join packet starts with.
+priv fn entity_of(body: [u8]) -> i32 fails { gate.proto.wire.Error } {
+    if body.len() < 4 { fail .Eof }
+    let r = gate.proto.wire.Reader.new(body[0..4])
+    r.i32()?
 }
 
 priv fn Session.note_bar(mut s: Session, body: [u8]) fails { gate.proto.wire.Error } {
@@ -999,7 +1008,7 @@ priv fn Session.arrived(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hu
         b.push_bytes(names.view_of())
         s.links[i].conn.send(.PluginMessage, b)
     }
-    s.reset_title()
+    s.clear_title(true)
     let previous = std.mem.replace<str>(mut s.player.server, s.links[i].server.clone())
     s.freshen(false, previous.is_empty())
     Hub.moved(s.player.profile.id, s.player.server)
@@ -1008,15 +1017,16 @@ priv fn Session.arrived(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hu
     let _ = fixed
 }
 
-fn Session.reset_title(mut s: Session) needs { gate.crypto.Sys } {
+/// Takes the title off the screen, and with `reset` also its texts and times.
+fn Session.clear_title(mut s: Session, reset: bool) needs { gate.crypto.Sys } {
     let p = s.client.protocol
     let b = std.bytes.Bytes.new()
     if p >= gate.proto.ids.V1_17 {
-        gate.proto.wire.put_bool(mut b, true)
+        gate.proto.wire.put_bool(mut b, reset)
         s.client.send(.TitleClear, b)
     } else if p >= gate.proto.ids.V1_8 {
         // 1.11 put the action bar in front of the later actions.
-        gate.proto.wire.put_varint(mut b, if p >= gate.proto.ids.V1_11 { 5 } else { 4 })
+        gate.proto.wire.put_varint(mut b, (if p >= gate.proto.ids.V1_11 { 4 } else { 3 }) + (if reset { 1 } else { 0 }))
         s.client.send(.TitleLegacy, b)
     }
 }
@@ -1162,6 +1172,11 @@ priv fn Session.client_play(mut s: Session, fixed: Fixed, kind: Option<gate.prot
                 }
                 return
             },
+            .ChatAcknowledgement => {
+                let r = gate.proto.wire.Reader.new(body)
+                s.read_on(r.varint()?)
+                return
+            },
             .TabCompleteRequest => if s.complete_line(fixed, body)? { return },
             .LegacyChat | .SessionPlayerChat | .KeyedPlayerChat | .SessionPlayerCommand | .UnsignedPlayerCommand | .KeyedPlayerCommand => {
                 if !s.chat(fixed, k, body)? { return }
@@ -1199,7 +1214,7 @@ priv fn Session.chat(mut s: Session, fixed: Fixed, kind: gate.proto.ids.Kind, bo
     let verdict = if command { Events.command(s.player, line) } else { Events.chat(s.player, line) }
     if verdict is .Forward && command { verdict = run_command(fixed.config, s.player, line) }
     match verdict {
-        .Forward => return true,
+        .Forward => return s.pass_line(kind, body)?,
         .Drop => {},
         .Reply(message) => s.say(message),
         .Connect(server) => s.move_to(fixed, server),
@@ -1221,12 +1236,7 @@ priv fn Session.acknowledge(mut s: Session, kind: gate.proto.ids.Kind, mut r: ga
         s.client.disconnect(red("A proxy plugin caused an illegal protocol state. Contact your network administrator."))
         return
     }
-    let offset = r.varint()?
-    if offset != 0 && s.target() is .Some(i) {
-        let b = std.bytes.Bytes.new()
-        gate.proto.wire.put_varint(mut b, offset)
-        s.links[i].conn.send(.ChatAcknowledgement, b)
-    }
+    s.read_on(r.varint()?)
 }
 
 /// Moves an online player on request, telling them why when it cannot be done.

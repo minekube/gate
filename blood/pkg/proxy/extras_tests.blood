@@ -1,0 +1,80 @@
+namespace gate.proxy
+
+priv fn note(n: u64) -> gate.proto.wire.Uuid { gate.proto.wire.Uuid { hi: 0, lo: n } }
+priv fn bar(progress: f32) -> Action { .BossBar { bar: gate.proto.play.BossBar { id: note(1), title: gate.proto.text.Text.plain("x"), progress } } }
+priv fn entry(n: u64) -> Action { .TabEntry { entry: gate.proto.tablist.Entry { id: note(n), name: "p$n" } } }
+
+test "boss bars stay across servers, and new clients are told again" {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.Log.Null } {
+        for p in [340i32, 765] {
+            let s = playing(p)
+            s.act(bar(1.0))
+            s.act(bar(0.5))
+            s.act(bar(0.5))
+            assert sent(mut s.client, .Play) == [.BossBar, .BossBar]
+            // Only the last of the updates that had to wait is sent.
+            s.links[0].joined = false
+            s.act(bar(0.1))
+            s.act(bar(0.2))
+            assert s.features.later.len() == 1
+            s.links[0].joined = true
+            s.freshen(false, true)
+            assert sent(mut s.client, .Play).len() == (if p == 340 { 1 } else { 2 })
+            s.act(.HideBossBar { id: note(1) })
+            s.act(.HideBossBar { id: note(1) })
+            assert sent(mut s.client, .Play) == [.BossBar] && s.features.extras.bars.is_empty()
+        }
+        let old = playing(47)
+        old.act(bar(1.0))
+        assert old.features.extras.bars.is_empty()
+    }
+}
+
+test "tab list entries end with the server" {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.Log.Null } {
+        let s = playing(340)
+        s.act(entry(1))
+        assert sent(mut s.client, .Play) == [.PlayerListItem, .PlayerListItem] && s.listed.len() == 1
+        s.act(.EditTabEntry { id: note(1), edit: gate.proto.tablist.Edit { latency_ms: .Some(3) } })
+        assert s.features.extras.entries[0].latency_ms == 3
+        s.act(.RemoveTabEntry { id: note(1) })
+        assert s.listed.len() == 0 && s.features.extras.entries.is_empty()
+
+        let s = playing(765)
+        s.act(entry(1))
+        s.act(entry(1))
+        s.act(entry(2))
+        let _ = sent(mut s.client, .Play)
+        s.freshen(true, false)
+        assert sent(mut s.client, .Play) == [.PlayerInfoUpsert, .PlayerInfoUpsert]
+        s.freshen(false, true)
+        assert s.features.extras.entries.is_empty()
+
+        // 1.7 has no ids, so a new text needs a new entry.
+        let s = playing(5)
+        s.act(entry(1))
+        assert sent(mut s.client, .Play) == [.PlayerListItem]
+        s.act(.EditTabEntry { id: note(1), edit: gate.proto.tablist.Edit { display: .Some(.Some(gate.proto.text.Text.plain("y"))) } })
+        assert sent(mut s.client, .Play) == [.PlayerListItem, .PlayerListItem] && s.listed.len() == 1
+    }
+}
+
+test "lines, messages and sounds go where they belong" {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.Log.Null } {
+        let s = playing(770)
+        s.act(.Chat { line: "/spawn" })
+        s.act(.Chat { line: "hi" })
+        s.act(.ToServer { channel: "a:b", data: [1] })
+        assert sent(mut s.links[0].conn, .Play) == [.UnsignedPlayerCommand, .SessionPlayerChat, .PluginMessage]
+        s.act(.ToClient { channel: "a:b", data: [1] })
+        s.act(.PlaySound { sound: gate.proto.play.Sound { name: "a:b" } })
+        s.act(.StopSound { name: "", source: .None })
+        s.act(.HideTitle)
+        assert sent(mut s.client, .Play) == [.PluginMessage, .SoundEntity, .StopSound, .TitleClear]
+        // A few messages read say nothing yet, many do.
+        s.read_on(30)
+        assert sent(mut s.links[0].conn, .Play).is_empty()
+        s.read_on(30)
+        assert sent(mut s.links[0].conn, .Play) == [.ChatAcknowledgement]
+    }
+}
