@@ -1,0 +1,23 @@
+namespace gate.config
+
+test "Lite settings are read" {
+    let .Ok(s) = (try parse("config:\n  lite:\n    enabled: true\n    noRouteMessage: nope\n    routes:\n    - host: ['*.a.com', b.com]\n      backend: '$$1.svc:1'\n      strategy: least-connections\n      cachePingTTL: -1\n      realIP: true\n      noBackendMessage: ''\n      fallback: {motd: off, version: {name: x, protocol: -1}, players: {online: 2, max: 9}}\n    - {host: '*', backend: [a:1, b:2], cachePingTTL: 1m}\n")) else { assert false; return }
+    let c = s.proxy
+    assert c.routes.len() == 2 && c.no_route_message.is_some() && c.no_backend_message.is_none()
+    let r = c.routes[0]
+    assert r.hosts.len() == 2 && r.backends[0] == "$$1.svc:1" && r.strategy is .LeastConnections
+    assert r.cache_ping_ms == 0 && r.tcp_shield && r.no_backend_message.is_some()
+    if r.fallback is .Some(f) { assert f.protocol == -1 && f.online == 2 && f.max == 9 && f.version_name == "x" } else { assert false }
+    assert c.routes[1].cache_ping_ms == 60000 && c.routes[1].fallback.is_none()
+}
+
+test "limits are read and bad values refused" {
+    let .Ok(s) = (try parse("config:\n  quota: {connections: {ops: 0.5, burst: 7}, logins: {enabled: false}}\n  packetLimiter: {interval: 2s, packetsPerSecond: 0}\n  proxyProtocolTrustedProxies: [10.0.0.0/8, '::1']\n  bedrock: true\nconnect: {enabled: true}\napi: {enabled: false}\n")) else { assert false; return }
+    assert s.proxy.connection_quota.per_second == 0.5 && s.proxy.connection_quota.burst == 7 && s.proxy.connection_quota.enabled
+    assert !s.proxy.login_quota.enabled
+    assert s.proxy.packet_limit.interval_ms == 2000 && s.proxy.packet_limit.packets_per_second == 0
+    assert s.warnings.len() == 2
+    for bad in ["quota: {logins: {ops: 0}}", "proxyProtocolTrustedProxies: [10.0.0.0/99]", "lite: {enabled: true}", "lite: {enabled: true, routes: [{host: a}]}", "lite: {enabled: true, routes: [{host: a, backend: b, strategy: best}]}"] {
+        assert (try parse("config:\n  $bad\n")).is_err()
+    }
+}

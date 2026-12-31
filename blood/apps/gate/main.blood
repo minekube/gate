@@ -7,7 +7,10 @@ pub fn main() -> u8 {
         match (try load(path)) {
             .Ok(settings) => {
                 let level: std.log.Level = if settings.debug { .Debug } else { .Info }
-                provide { log.Stderr(log.Stderr.Config { min_level: level }) } { run(settings) }
+                provide { log.Stderr(log.Stderr.Config { min_level: level }) } {
+                    for w in settings.warnings { std.Log.warn(w) }
+                    run(settings)
+                }
             },
             .Err(e) => {
                 provide { log.Stderr(log.Stderr.Config {}) } { std.Log.error(e.why) }
@@ -25,7 +28,7 @@ priv fn load(path: str) -> gate.config.Settings needs { std.sys.Fs } fails { gat
     gate.config.parse(text)?
 }
 
-priv fn run(settings: gate.config.Settings) -> u8 needs { gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+priv fn run(settings: gate.config.Settings) -> u8 needs { gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
     // A session server of your own may well be on this machine and without TLS.
     let own = settings.session_server != gate.mojang.SESSION_SERVER
     let client = http.ClientReactorConfig { allow_http: own, allow_private_ips: own }

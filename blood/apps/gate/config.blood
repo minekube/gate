@@ -8,7 +8,13 @@ pub struct Settings {
     pub proxy: gate.proxy.Config = gate.proxy.Config {},
     pub session_server: str = gate.mojang.SESSION_SERVER,
     pub debug: bool = false,
+    /// What the file asks for but this port cannot do.
+    pub warnings: Vec<str> = [],
 }
+
+/// Settings of the Go version that are not ported. They matter only when switched on.
+priv const MISSING: [str; 8] = ["via", "bedrock", "query", "permissions", "requireBuiltinCommandPermissions", "announceForge", "offlineModeUsernameBlacklistOnlinePlayers", "offlineModeUsernameBlacklist"]
+priv const MISSING_ROOT: [str; 3] = ["connect", "api", "healthService"]
 
 /// Turns the text of a config file into settings. Missing keys keep their defaults.
 pub fn parse(text: str) -> Settings fails { BadConfig } {
@@ -67,6 +73,36 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
         if bits < 1024 || bits > 8192 { fail BadConfig { why: "config.auth.privateKeyBits must be 1024 to 8192" } }
         c.key_bits = bits.to_u32()
     }
+    c.prevent_proxies = r.bool_or("shouldPreventClientProxyConnections", c.prevent_proxies)?
+    if r.get("quota") is .Some(s) {
+        if s.get("connections") is .Some(q) { c.connection_quota = q.quota(c.connection_quota)? }
+        if s.get("logins") is .Some(q) { c.login_quota = q.quota(c.login_quota)? }
+    }
+    if r.get("packetLimiter") is .Some(s) {
+        c.packet_limit.interval_ms = s.duration_or("interval", c.packet_limit.interval_ms)?
+        c.packet_limit.packets_per_second = s.int_or("packetsPerSecond", c.packet_limit.packets_per_second)?
+        c.packet_limit.bytes_per_second = s.int_or("bytesPerSecond", c.packet_limit.bytes_per_second)?
+        if c.packet_limit.interval_ms == 0 { out.warnings.push("config.packetLimiter.interval is 0, which turns the limiter off") }
+    }
+    c.proxy_protocol = r.bool_or("proxyProtocol", c.proxy_protocol)?
+    c.proxy_protocol_backend = r.bool_or("proxyProtocolBackend", c.proxy_protocol_backend)?
+    if r.get("proxyProtocolTrustedProxies") is .Some(n) {
+        c.trusted_proxies = n.strings()?
+        for t in c.trusted_proxies {
+            if !gate.proxy.is_network(t) { fail BadConfig { why: "config.proxyProtocolTrustedProxies: \"$t\" is no address or network" } }
+        }
+    }
+    if r.get("lite") is .Some(s) {
+        if s.bool_or("enabled", false)? {
+            c.no_route_message = s.message("noRouteMessage")?
+            c.no_backend_message = s.message("noBackendMessage")?
+            if s.get("routes") is .Some(n) { for route in n.items()? { c.routes.push(route.route()?) } }
+            if c.routes.is_empty() { fail BadConfig { why: "config.lite.routes must have at least one route" } }
+        }
+    }
+    for key in MISSING { if r.wanted(key) { out.warnings.push("config.$key is not supported yet and has no effect") } }
+    let top = Node { doc, id: root, path: "" }
+    for key in MISSING_ROOT { if top.wanted(key) { out.warnings.push("$key is not supported yet and has no effect") } }
     out.debug = r.bool_or("debug", false)?
     for s in c.fallback { need_server(c, s, "try")? }
     for f in c.forced_hosts { for s in f.servers { need_server(c, s, "forcedHosts")? } }
@@ -101,11 +137,94 @@ priv fn Node.string(n: Node) -> str fails { BadConfig } {
 priv fn Node.strings(n: Node) -> Vec<str> fails { BadConfig } {
     if yaml.Doc.kind(n.doc, n.id) != .Seq { return [n.string()?] }
     let out: Vec<str> = []
+    for item in n.items()? { out.push(item.string()?) }
+    out
+}
+
+priv fn Node.items(n: Node) -> Vec<Node> from { n } fails { BadConfig } {
+    if yaml.Doc.kind(n.doc, n.id) != .Seq { fail n.bad("a list") }
+    let out: Vec<Node> = []
     for i in 0..yaml.Doc.child_count(n.doc, n.id) {
         let .Some(id) = yaml.Doc.at(n.doc, n.id, i) else { break }
-        out.push(Node { doc: n.doc, id, path: "${n.path}[$i]" }.string()?)
+        out.push(Node { doc: n.doc, id: yaml.Doc.resolve(n.doc, id) ?? id, path: "${n.path}[$i]" })
     }
     out
+}
+
+/// Whether a feature is switched on: `true`, a filled list, or a section with `enabled: true`.
+priv fn Node.wanted(n: Node, key: str) -> bool {
+    let .Some(v) = n.get(key) else { return false }
+    match yaml.Doc.kind(v.doc, v.id) {
+        .Seq => yaml.Doc.child_count(v.doc, v.id) > 0,
+        .Map => if v.get("enabled") is .Some(e) { yaml.Doc.as_bool(e.doc, e.id) == .Some(true) } else { false },
+        _ => yaml.Doc.as_bool(v.doc, v.id) == .Some(true),
+    }
+}
+
+/// A text for players, or `.None` when the key is missing. An empty string stays an empty text.
+priv fn Node.message(n: Node, key: str) -> Option<gate.proto.text.Text> fails { BadConfig } {
+    let .Some(v) = n.get(key) else { return .None }
+    .Some(gate.proto.text.Text.parse(v.string()?.trim()))
+}
+
+priv fn Node.quota(n: Node, or: gate.proxy.QuotaConfig) -> gate.proxy.QuotaConfig fails { BadConfig } {
+    let q = or.clone()
+    q.enabled = n.bool_or("enabled", or.enabled)?
+    if n.get("ops") is .Some(v) {
+        let ops: Option<f64> = try std.num.parse_f64(v.string()?)
+        let .Some(f) = ops else { fail v.bad("a number") }
+        q.per_second = f
+    }
+    let burst = n.int_or("burst", or.burst.to_i64())?
+    let max = n.int_or("maxEntries", or.max_entries.to_i64())?
+    if q.enabled && (!(q.per_second > 0.0) || burst < 1 || max < 1) { fail n.bad("made of ops above 0, and burst and maxEntries of at least 1") }
+    if q.enabled {
+        q.burst = burst.to_u64()
+        q.max_entries = max.to_u64()
+    }
+    q
+}
+
+priv fn Node.route(n: Node) -> gate.proxy.Route fails { BadConfig } {
+    let hosts: Vec<str> = if n.get("host") is .Some(v) { v.strings()? } else { [] }
+    let backends: Vec<str> = if n.get("backend") is .Some(v) { v.strings()? } else { [] }
+    if hosts.is_empty() || backends.is_empty() { fail n.bad("a route with a host and a backend") }
+    let r = gate.proxy.Route { hosts, backends }
+    let strategy = n.str_or("strategy", "")?
+    r.strategy = match strategy {
+        "" | "sequential" => .Sequential,
+        "random" => .Random,
+        "round-robin" => .RoundRobin,
+        "least-connections" => .LeastConnections,
+        "lowest-latency" => .LowestLatency,
+        _ => fail BadConfig { why: "${n.path}.strategy has no strategy \"$strategy\"" },
+    }
+    // `0` means the default here, and anything negative means no cache.
+    if n.get("cachePingTTL") is .Some(v) {
+        let ttl = v.string()?
+        if ttl.starts_with("-") { r.cache_ping_ms = 0 } else {
+            let ms = n.duration_or("cachePingTTL", 0)?
+            if ms > 0 { r.cache_ping_ms = ms }
+        }
+    }
+    r.no_backend_message = n.message("noBackendMessage")?
+    r.proxy_protocol = n.bool_or("proxyProtocol", false)?
+    r.tcp_shield = n.bool_or("tcpShieldRealIP", false)? || n.bool_or("realIP", false)?
+    r.rewrite_host = n.bool_or("modifyVirtualHost", false)?
+    if n.get("fallback") is .Some(f) {
+        let st = gate.proxy.Status { protocol: 0, version_name: "", motd: f.message("motd")? ?? gate.proto.text.Text.plain("") }
+        if f.get("version") is .Some(v) {
+            st.version_name = v.str_or("name", "")?
+            st.protocol = v.int_or("protocol", 0)?.to_i32()
+        }
+        if f.get("players") is .Some(p) {
+            st.online = p.int_or("online", 0)?
+            st.max = p.int_or("max", 0)?
+        }
+        st.favicon = f.str_or("favicon", "")?
+        r.fallback = .Some(st)
+    }
+    r
 }
 
 priv fn Node.entries(n: Node) -> Vec<(str, Node)> from { n } fails { BadConfig } {
