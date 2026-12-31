@@ -42,6 +42,9 @@ config:
     # Whether to log ping requests in the console.
     logPingRequests: false
     # Whether the proxy should present itself as Forge/FML-compatible server.
+    # The mod list comes from the first server that reports one, out of the
+    # servers a player joining through the same host would try. Answers are
+    # reused for 10 seconds.
     announceForge: false
   # Appended to the server brand a backend reports before the client sees it
   # (the proxy label on the debug screen, F3). Set it to "" to send the

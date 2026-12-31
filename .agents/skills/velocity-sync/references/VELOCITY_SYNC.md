@@ -433,6 +433,20 @@ log:
       forgeData/neoforgeData and falls back to the empty list on query failure. The existing
       Lite resolver is unchanged. No new upstream commit was ported; the verified point is unchanged.
 
+  - date: 2026-12-31
+    kind: review
+    upstream_range: e91d99da3b8f62f3e668799ea81037338589d08a..e1dd10a395fbdc6b5f0b9335472167bff90383ff
+    upstream_commit_count: 3
+    ported: none
+    summary: >-
+      Follow-up to the announceForge backend lookup of the 2026-11-14 entry. The dev/4.0.0 head is
+      still e1dd10a3, so there are no new commits to assess. Gate now takes the servers from the
+      forced hosts of the ping's host and falls back to Try, as upstream does. Deliberate
+      differences: each server gets one second instead of a share of ConnectionTimeout, and pings
+      share one lookup per server, forced host and protocol version whose result is kept for ten
+      seconds, so pings cannot be turned into backend connections. The verified sync point is
+      unchanged.
+
 ```
 
 ## The log
