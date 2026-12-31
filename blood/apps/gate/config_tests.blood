@@ -40,3 +40,12 @@ test "the write timeout can be switched off" {
         assert s.proxy.write_timeout_ms == want
     }
 }
+
+test "Forge and BungeeCord settings are read" {
+    let .Ok(plain) = (try parse("config: {}\n")) else { assert false; return }
+    assert plain.proxy.bungee_channel && !plain.proxy.announce_forge
+    let .Ok(old) = (try parse("config: {announceForge: true, bungeePluginChannelEnabled: false}\n")) else { assert false; return }
+    assert old.proxy.announce_forge && !old.proxy.bungee_channel && old.warnings.is_empty()
+    let .Ok(new) = (try parse("config: {status: {announceForge: true}}\n")) else { assert false; return }
+    assert new.proxy.announce_forge
+}
