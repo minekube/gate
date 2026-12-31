@@ -1,0 +1,11 @@
+/// The stock proxy: reads the config and wires the default layers.
+Package {
+    name: "gate"
+    version: "0.1.0"
+    src: "."
+    entry: "gate.main"
+    deps: [
+        Dep { name: "gate.proto" }
+        Dep { name: "gate.crypto", allow_ffi: true }
+    ]
+}
