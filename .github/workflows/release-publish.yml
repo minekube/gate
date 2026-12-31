@@ -542,9 +542,11 @@ jobs:
           # that did land is reported "Exists" on the next attempt - so this one
           # class is retried a bounded number of times, and everything else
           # (auth, digest mismatch, unreadable staged archive) fails closed on
-          # the first attempt. The budget and delay are env-tunable only so the
-          # contract test can exercise the bound without sleeping.
-          publish_attempts="${PUBLISH_ATTEMPTS:-5}"
+          # the first attempt. The registry needed more than 30 seconds for
+          # v0.87.5, so the attempts span about two minutes per image. The budget
+          # and delay are env-tunable only so the contract test can exercise the
+          # bound without sleeping.
+          publish_attempts="${PUBLISH_ATTEMPTS:-8}"
           publish_delay="${PUBLISH_RETRY_DELAY:-2}"
 
           is_read_after_write_race() {
@@ -579,6 +581,7 @@ jobs:
               sleep "$delay"
               attempt=$((attempt + 1))
               delay=$((delay * 2))
+              if [ "$delay" -gt 30 ]; then delay=30; fi
             done
           }
 
@@ -635,13 +638,31 @@ jobs:
             [ "$failed" -eq 0 ]
           }
 
-          failed=0
-          verify_published_image "$IMAGE" "$GATE_DIGEST" gate || failed=1
-          verify_published_image "${IMAGE}/jre" "$GATE_JRE_DIGEST" gate-jre || failed=1
-          if [ "$failed" -ne 0 ]; then
-            echo "::error::Published container images are incomplete; this release must not be consumed."
-            exit 1
-          fi
+          verify_published_images() {
+            local failed=0
+            verify_published_image "$IMAGE" "$GATE_DIGEST" gate || failed=1
+            verify_published_image "${IMAGE}/jre" "$GATE_JRE_DIGEST" gate-jre || failed=1
+            [ "$failed" -eq 0 ]
+          }
+
+          # The registry can serve the previous state for a while after it
+          # accepted a tag: v0.87.6 was complete, but failed here two seconds
+          # after the push. Look again for about two minutes before failing.
+          verify_attempts="${VERIFY_ATTEMPTS:-8}"
+          attempt=1
+          delay=2
+          until report="$(verify_published_images)"; do
+            if [ "$attempt" -ge "$verify_attempts" ]; then
+              echo "$report"
+              echo "::error::Published container images are incomplete; this release must not be consumed."
+              exit 1
+            fi
+            echo "Images not complete yet (look ${attempt}/${verify_attempts}); looking again in ${delay}s."
+            sleep "$delay"
+            attempt=$((attempt + 1))
+            delay=$((delay * 2))
+            if [ "$delay" -gt 30 ]; then delay=30; fi
+          done
           echo "Verified gate and gate/jre: ${IMAGE_TAG}, latest and ${RELEASE_TAG} resolve to the staged digests and both platform manifests are readable."
 
   publish-release:
