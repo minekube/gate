@@ -13,6 +13,8 @@ This is an early port. Blood itself is pre-alpha.
 - It knows the protocol of Java Edition 1.7.2 to 26.4.1.
 - It was tried with scripted clients and servers on 23 versions from 1.7 to 26.1, and with bots on
   real Paper servers from 1.8.8 to 26.1.2. No client newer than 26.1 was tried.
+- Bedrock Edition was tried with a scripted client through Geyserite, Geyserlite and Geyser, without real
+  Xbox accounts.
 - It was built and run on x86-64 Linux only.
 
 **Security:** login encryption and TLS use AWS-LC through thin wrappers that nobody audited. Some
@@ -59,12 +61,16 @@ config:
     velocitySecret: change-me
 ```
 
-The sections `bedrock` and `connect` are not ported. The proxy warns at start when one of them
-is switched on.
+The section `connect` is not ported. The proxy warns at start when it is switched on.
 
 With `via: {enabled: true}` players may join servers of other versions than their own. The proxy
 downloads [vialite](https://github.com/minekube/vialite) for that and runs it next to itself, always as
 a process of its own, also with `mode: embedded`. How well versions go together is up to vialite.
+
+With `bedrock: true` players of Bedrock Edition may join, too. The proxy downloads
+[Geyserite](https://github.com/minekube/geyserite) and runs it next to itself. Geyserlite, Geyser's own
+jar, or a Geyser that runs elsewhere with the same Floodgate key work as well. Geyserlite always is a
+process of its own, also with `mode: embedded`, and Floodgate keys must have 16 or 32 bytes.
 
 A `favicon` may be a data URL or the path of a PNG or JPEG file. Files above 64x64 pixels are made
 smaller.
@@ -81,6 +87,7 @@ The proxy refuses a config for the same mistakes as Gate. Three things differ: `
 | `gate.proto` | Packets, packet ids, text components |
 | `gate.crypto` | Login encryption |
 | `gate.mojang` | Asks Mojang's session server about players |
+| `gate.bedrock` | Bedrock players: Floodgate, the listener for Geyser, and running Geyser |
 | `gate.query`, `gate.api`, `gate.health` | Server query, Gate's API, gRPC health check |
 | `gate.via` | Runs vialite in front of the servers, to translate versions |
 | `gate.native` | Finds, downloads and runs native programs next to the proxy |
@@ -161,7 +168,7 @@ never tell who a player is. Traces contain names and addresses.
 
 ## Not ported
 
-- Bedrock players (Geyser and Floodgate) and Connect
+- Connect
 
 ## License
 

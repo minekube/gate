@@ -354,6 +354,89 @@ config:
           #favicon: server-icon.png
 
 # Gate HTTP API configuration. It takes gRPC, gRPC-Web and Connect calls.
+  # Lets players of Bedrock Edition (phones, consoles, Windows) join. They come through Geyser,
+  # which translates for them.
+  # Most servers only need `bedrock: true` in place of this section: the proxy then downloads
+  # Geyserite and runs it next to itself. Open UDP ports 19132 and 19133 and TCP port 19132 for it.
+  # Changes here need a restart.
+  bedrock:
+    # Default: false
+    enabled: false
+    # Where Geyser connects to. Use 0.0.0.0:25567 when it runs on another machine. That machine must
+    # be in proxyProtocolTrustedProxies, unless the list is empty and its address is a private one.
+    # Default: localhost:25567
+    #geyserListenAddr: localhost:25567
+    # The name on Java servers, where %s is the player's gamertag. It keeps Bedrock players apart
+    # from Java players. Whatever a Java name cannot have becomes an underscore.
+    # Default: "_%s"
+    #usernameFormat: "_%s"
+    # Keeps the dot of a usernameFormat such as ".%s". Paper takes such names, vanilla servers do not.
+    # Default: false
+    #preserveDotPrefix: false
+    # The key that Geyser and the proxy share. It is made when it is missing and managed is on.
+    # Default: floodgate.pem
+    #floodgateKeyPath: floodgate.pem
+
+    # Tells servers that run Floodgate with the same key who a Bedrock player is. It needs the
+    # forwarding mode none or velocity. Players who linked a Java account then play as that one.
+    #backendFloodgate:
+    #  enabled: false
+    #  allowedServers: [lobby]
+    #  # The id of players without a linked account, with velocity forwarding: "gate", or "floodgate"
+    #  # for the one Floodgate's API knows.
+    #  # Default: gate
+    #  unlinkedIdentity: gate
+
+    # Runs Geyser next to the proxy, restarts it when it crashes and stops it with the proxy.
+    # `managed: true` uses the defaults.
+    managed:
+      # Default: false
+      enabled: false
+      # Options: auto, geyserite, geyserlite, java
+      # geyserite is Geyser in Rust and needs the least memory. geyserlite is Geyser as a native
+      # program. java is Geyser's own jar and needs Java. auto takes geyserite, or geyserlite while
+      # only that lets the newest Bedrock Edition in.
+      # Default: auto
+      #engine: auto
+      geyserite:
+        # A program of your own, as a path or a name. The proxy then downloads none.
+        #binaryPath: /opt/geyserite
+        # Default: the newest release
+        #version: "0.5.1"
+        # For its config, keys and logs. Keep it between starts.
+        # Default: .geyserite
+        #dataDir: .geyserite
+        # The most memory it may use.
+        #memoryLimit: 512m
+        #extraArgs: []
+      geyserlite:
+        #binaryPath: /opt/geyserlite
+        # Default: v0.7.6
+        #version: v0.7.6
+        # Has the releases instead of GitHub.
+        #mirror: https://github.com/minekube/geyserlite/releases/download
+        # Never downloads anything.
+        # Default: false
+        #offline: false
+        #extraArgs: []
+      java:
+        # Default: the newest release
+        #jarUrl: https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/standalone
+        # For the jar and its config.
+        # Default: .geyser
+        #dataDir: .geyser
+        # Default: java
+        #javaPath: java
+        # Looks for a newer jar at every start.
+        # Default: true
+        #autoUpdate: true
+        # Options that start with -X or -D are for Java, others for Geyser.
+        #extraArgs: ["-Xmx1G"]
+      # Goes into Geyser's own config, see https://wiki.geysermc.org/geyser/understanding-the-config/
+      # With another port, the port after it is used, too, unless webrtc-port names one.
+      #configOverrides:
+      #  bedrock: {port: 19132, webrtc-port: 19133}
+
 # Metrics and traces for OpenTelemetry are set up with environment variables, see the README.
 api:
   # Whether to enable the API for Gate.
