@@ -180,10 +180,15 @@ type Config struct { // TODO use https://github.com/projectdiscovery/yamldoc-go 
 	// player arriving through Connect with the offline UUID of the requested name), so
 	// the reservation also applies on an online-mode proxy for names claimed without
 	// Mojang authentication.
-	OfflineModeUsernameBlacklist              []string                          `yaml:"offlineModeUsernameBlacklist,omitempty" json:"offlineModeUsernameBlacklist,omitempty"`
-	OfflineModeUsernameBlacklistScope         OfflineModeUsernameBlacklistScope `yaml:"offlineModeUsernameBlacklistScope,omitempty" json:"offlineModeUsernameBlacklistScope,omitempty"`
-	OfflineModeUsernameBlacklistReason        *configutil.TextComponent         `yaml:"offlineModeUsernameBlacklistReason,omitempty" json:"offlineModeUsernameBlacklistReason,omitempty"`
-	OfflineModeUsernameBlacklistOnlinePlayers bool                              `yaml:"offlineModeUsernameBlacklistOnlinePlayers,omitempty" json:"offlineModeUsernameBlacklistOnlinePlayers,omitempty"`
+	OfflineModeUsernameBlacklist       []string                          `yaml:"offlineModeUsernameBlacklist,omitempty" json:"offlineModeUsernameBlacklist,omitempty"`
+	OfflineModeUsernameBlacklistScope  OfflineModeUsernameBlacklistScope `yaml:"offlineModeUsernameBlacklistScope,omitempty" json:"offlineModeUsernameBlacklistScope,omitempty"`
+	OfflineModeUsernameBlacklistReason *configutil.TextComponent         `yaml:"offlineModeUsernameBlacklistReason,omitempty" json:"offlineModeUsernameBlacklistReason,omitempty"`
+	// OfflineModeUsernameBlacklistOnlinePlayers also reserves the name of every
+	// authenticated player while that player is online. It applies in addition to the
+	// list, with the same scope and reason. Authenticated are the players who logged in
+	// with Mojang and those whose identity Connect verified. A Bedrock player who joins
+	// through Gate's own Geyser counts as an offline mode login, as for the list.
+	OfflineModeUsernameBlacklistOnlinePlayers bool `yaml:"offlineModeUsernameBlacklistOnlinePlayers,omitempty" json:"offlineModeUsernameBlacklistOnlinePlayers,omitempty"`
 
 	Forwarding Forwarding `yaml:"forwarding,omitempty" json:"forwarding,omitempty"` // Player info forwarding settings.
 	Status     Status     `yaml:"status,omitempty" json:"status,omitempty"`         // Status response settings.
@@ -582,6 +587,10 @@ func warnLiteIgnoredSettings(c *Config, w func(string, ...any)) {
 	if c.AnnounceForgeEnabled() {
 		w("Lite mode ignores announceForge: status responses are proxied from the backend, " +
 			"which announces its own mods.")
+	}
+
+	if c.OfflineModeUsernameBlacklistOnlinePlayers {
+		w("Lite mode ignores offlineModeUsernameBlacklistOnlinePlayers: Lite forwards login unchanged, so Gate does not know which players are authenticated. Configure username protection on the backend or disable lite.enabled.")
 	}
 
 	if len(c.OfflineModeUsernameBlacklist) != 0 {

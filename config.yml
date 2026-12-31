@@ -10,13 +10,13 @@ config:
   # Reserve names on all offline-mode joins (default), or only sessions from Gate's
   # authenticated Connect tunnel. This is not inferred from a hostname or player address.
   offlineModeUsernameBlacklistScope: all
+  # Also reserve the name of every authenticated player (Mojang or Connect) while they are online,
+  # with the scope above. An offline-mode player who joined before them is not disconnected.
+  # Default: false
+  offlineModeUsernameBlacklistOnlinePlayers: false
   # Either simple legacy '§' text or a modern text component JSON object.
   offlineModeUsernameBlacklistReason: "§cThis username is reserved for its authenticated owner."
   # Registers servers with the proxy by giving the address of backend server a custom reference name.
-  # Also reserve the names of currently connected authenticated players
-  # against offline-mode logins.
-  offlineModeUsernameBlacklistOnlinePlayers: false
-
   servers:
     # Server name: server address
     server1: localhost:25566
