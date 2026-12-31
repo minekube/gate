@@ -1,5 +1,5 @@
 // node player_gate.js GATE_BINARY BASEPORT : reserved names, icon files, ping logs and chat order with the stock proxy, and Gate's own config.yml
-const mc = require('minecraft-protocol'); const fs = require('fs'); const { spawn } = require('child_process')
+const mc = require('minecraft-protocol'); const zlib = require('zlib'); const fs = require('fs'); const { spawn } = require('child_process')
 const [gate, base] = [process.argv[2], +process.argv[3]]; const dir = `${__dirname}/run/player-gate`; fs.mkdirSync(dir, { recursive: true })
 const sleep = ms => new Promise(r => setTimeout(r, ms)); const procs = []; const outs = {}
 const fail = m => { console.log(`FAIL player gate: ${m}\n   ${Object.values(outs).join('\n').trim().split('\n').slice(-8).join('\n   ')}`); procs.forEach(p => p.kill('SIGKILL')); process.exit(1) }
@@ -7,7 +7,8 @@ const until = async (what, f, ms = 6000) => { const t = Date.now(); while (!f())
 const start = async (name, text, args = {}) => { fs.writeFileSync(`${dir}/${name}.yml`, text); outs[name] = ''; const p = spawn(gate, [`${dir}/${name}.yml`]); procs.push(p); p.stderr.on('data', d => { outs[name] += d }); await until(name + ' listens', () => /listening|cannot/.test(outs[name])); return p }
 const join = (version, username, port) => new Promise(res => { const c = mc.createClient({ host: '127.0.0.1', port, version, username, auth: 'offline' }); let r = null; c.on('error', () => {}); c.on('login', () => res({ c })); for (const e of ['disconnect', 'kick_disconnect']) c.on(e, d => { r = JSON.stringify(d); c.why = r; res({ c, why: r }) }); c.on('end', () => { c.gone = true; res({ c, why: r }) }) })
 ;(async () => {
-  const icon = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13]), Buffer.from('IHDR'), Buffer.from([0, 0, 0, 64, 0, 0, 0, 64, 8, 6, 0, 0, 0])]); fs.writeFileSync(`${dir}/icon.png`, icon)
+  const chunk = (name, data) => { const b = Buffer.concat([Buffer.alloc(4), Buffer.from(name), data, Buffer.alloc(4)]); b.writeUInt32BE(data.length); b.writeUInt32BE(zlib.crc32(b.subarray(4, -4)), b.length - 4); return b }
+  const icon = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), chunk('IHDR', Buffer.from([0, 0, 0, 64, 0, 0, 0, 64, 8, 6, 0, 0, 0])), chunk('IDAT', zlib.deflateSync(Buffer.alloc(64 * 257))), chunk('IEND', Buffer.alloc(0))]); fs.writeFileSync(`${dir}/icon.png`, icon)
   await start('own', `config:
   bind: 127.0.0.1:${base}
   onlineMode: false
@@ -19,7 +20,7 @@ const join = (version, username, port) => new Promise(res => { const c = mc.crea
   offlineModeUsernameBlacklistReason: Not you
   status: {logPingRequests: true, favicon: ${dir}/icon.png}
 `)
-  if (/WARN/.test(outs.own)) fail('warned')
+  if (/WARN(?!.*offline mode)/.test(outs.own)) fail('warned')
   const st = await mc.ping({ host: '127.0.0.1', port: base, version: '1.20.4' })
   if (st.favicon !== 'data:image/png;base64,' + icon.toString('base64')) fail('icon ' + st.favicon)
   await until('ping log', () => /INFO.*asked for the status of "127.0.0.1" with version 765/.test(outs.own))

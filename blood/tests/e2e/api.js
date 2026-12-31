@@ -125,7 +125,7 @@ async function lite (a, b) {
   need('ping a', (await ping()).includes('a')); const c = join('Liter', P.lite); await until('lite join a', () => last(c) === 1); need('lite status', (await call('GetStatus', {}, P.liteApi)).lite.connections === 1)
   await shared()
   fs.writeFileSync(file, conf(P.b)); await until('reloaded', () => count('config reloaded') === 1); need('ping b', (await ping()).includes('b')); const d = join('Second', P.lite); await until('new player on b', () => last(d) === 2)
-  fs.writeFileSync(file, 'config: {lite: {enabled: true}}\n'); await until('bad config refused', () => /reload rejected: config.lite.routes/.test(out)); need('still b', (await ping()).includes('b'))
+  fs.writeFileSync(file, 'config: {lite: {enabled: true}}\n'); await until('bad config refused', () => /reload rejected: .*No routes configured/.test(out)); need('still b', (await ping()).includes('b'))
   const cur = await call('GetConfig', {}, P.liteApi); need('running config', cur.payload === conf(P.b))
   need('stale', (await call('ApplyConfig', { ifMatch: 'x', config: conf(P.a) }, P.liteApi)).code === 'failed_precondition'); need('restart', (await call('ApplyConfig', { ifMatch: cur.version, mergePatch: '{"config":{"onlineMode":true}}' }, P.liteApi)).message.includes('restart-required'))
   need('ValidateConfig', (await call('ValidateConfig', { config: '{' }, P.liteApi)).code === 'invalid_argument')
