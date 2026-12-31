@@ -1,0 +1,138 @@
+/// The resource packs a player was offered, by servers and by the proxy, and which of them answers
+/// what. Up to 1.20.2 a client has one pack and sees one question at a time. Later ones know every
+/// pack by its id.
+namespace gate.proxy
+
+/// A server connection that waits for an answer. It may be gone by the time there is one.
+@derive(Copy, Eq, Show)
+struct Asker { link: u64, attempt: u64 }
+
+@derive(Eq, Show)
+struct Offer {
+    pack: gate.proto.play.Pack,
+    /// The id the server knows the pack by.
+    id: gate.proto.wire.Uuid = gate.proto.wire.Uuid {},
+    /// `.None` for a pack of the proxy.
+    from: Option<Asker> = .None,
+    /// The server is gone, so nobody waits for this one.
+    stale: bool = false,
+}
+
+struct Packs {
+    /// Offers without a final answer, oldest first.
+    open: Vec<Offer> = [],
+    /// Up to 1.20.2: the first of `open` is on the client's screen, and was accepted.
+    shown: bool = false,
+    accepted: bool = false,
+    declined: bool = false,
+    applied: Vec<Offer> = [],
+    /// 1.20.2 forgets its pack on every switch, so the proxy offers it again.
+    lost: Option<gate.proto.play.Pack> = .None,
+}
+
+/// What the session has to do next.
+@derive(Eq, Show)
+enum PackStep {
+    Show { pack: gate.proto.play.Pack },
+    /// Something happened to a pack the player was asked about.
+    Report { pack: gate.proto.play.Pack, status: gate.proto.play.PackStatus },
+    Answer { to: Asker, answer: gate.proto.play.PackAnswer },
+    /// The answer belongs to the current server.
+    Pass,
+}
+
+priv fn by_id(protocol: i32) -> bool { protocol >= gate.proto.ids.V1_20_3 }
+
+fn Packs.has_hash(p: Packs, hash: str) -> bool {
+    if hash.is_empty() { return false }
+    for o in p.applied { if o.pack.hash.eq_ignore_ascii_case(hash) { return true } }
+    false
+}
+
+/// The position of the oldest open offer an answer about `id` means.
+priv fn Packs.asked(p: Packs, id: gate.proto.wire.Uuid, protocol: i32) -> Option<u64> {
+    if !by_id(protocol) { return if p.shown { .Some(0) } else { .None } }
+    for i in 0..p.open.len() { if p.open[i].pack.id == id { return .Some(i) } }
+    .None
+}
+
+priv fn Offer.answer(o: Offer, status: gate.proto.play.PackStatus, mut out: Vec<PackStep>) {
+    out.push(PackStep.Report { pack: o.pack.clone(), status })
+    if o.from is .Some(to) { out.push(PackStep.Answer { to, answer: gate.proto.play.PackAnswer { id: o.id, hash: o.pack.hash.clone(), status } }) }
+}
+
+fn Packs.offer(mut p: Packs, move offer: Offer, protocol: i32) -> Vec<PackStep> {
+    let out: Vec<PackStep> = []
+    let id = offer.pack.id
+    if by_id(protocol) {
+        // The question of a server the player left may have closed unanswered.
+        p.open.retain { o => !(o.stale && o.pack.id == id) }
+        if p.asked(id, protocol) is .None { out.push(PackStep.Show { pack: offer.pack.clone() }) }
+        p.open.push(move offer)
+        return out
+    }
+    p.open.push(move offer)
+    p.next(protocol, mut out)
+    out
+}
+
+/// Up to 1.20.2: puts the next question on the screen. After a "no" only packs that may insist do.
+priv fn Packs.next(mut p: Packs, protocol: i32, mut out: Vec<PackStep>) {
+    while !p.shown && !p.open.is_empty() {
+        if p.declined && !(p.open[0].pack.required && protocol >= gate.proto.ids.V1_17) {
+            p.open[0].answer(.Declined, mut out)
+            let _ = try p.open.remove(0)
+            continue
+        }
+        p.shown = true
+        p.accepted = false
+        out.push(PackStep.Show { pack: p.open[0].pack.clone() })
+    }
+}
+
+fn Packs.answer(mut p: Packs, a: gate.proto.play.PackAnswer, protocol: i32) -> Vec<PackStep> {
+    let out: Vec<PackStep> = []
+    let .Some(i) = p.asked(a.id, protocol) else {
+        if !by_id(protocol) { return out }
+        // Clients also answer again for packs they already have.
+        let own = false
+        for o in p.applied { if o.pack.id == a.id && o.from is .None { own = true } }
+        if a.status == .Discarded { p.applied.retain { o => o.pack.id != a.id } }
+        if !own { out.push(PackStep.Pass) }
+        return out
+    }
+    if a.status == .Accepted {
+        if !by_id(protocol) && p.accepted { return out }
+        p.accepted = true
+        p.declined = false
+    }
+    if a.status == .Declined { p.declined = true }
+    p.open[i].answer(a.status, mut out)
+    if !a.status.is_final() { return out }
+    let done = p.open[i].clone()
+    let _ = try p.open.remove(i)
+    if a.status == .Loaded || a.status == .Discarded { p.applied.retain { o => by_id(protocol) && o.pack.id != done.pack.id } }
+    if a.status == .Loaded { p.applied.push(move done) }
+    if !by_id(protocol) {
+        p.shown = false
+        p.next(protocol, mut out)
+    } else if p.asked(a.id, protocol) is .Some(n) {
+        out.push(PackStep.Show { pack: p.open[n].pack.clone() })
+    }
+    out
+}
+
+/// A server took back one pack, or all of them.
+fn Packs.remove(mut p: Packs, id: Option<gate.proto.wire.Uuid>) {
+    if id is .Some(one) {
+        p.open.retain { o => o.pack.id != one }
+        p.applied.retain { o => o.pack.id != one }
+    } else {
+        p.open = []
+        p.applied = []
+    }
+}
+
+fn Packs.left(mut p: Packs, from: Asker) {
+    for i in 0..p.open.len() { if p.open[i].from is .Some(f) { if f == from { p.open[i].stale = true } } }
+}
