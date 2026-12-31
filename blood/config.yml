@@ -7,6 +7,9 @@ config:
   # Reserve authenticated account names on offline-mode login paths. Matching is
   # case-insensitive; authenticated online-mode joins with these names remain allowed.
   offlineModeUsernameBlacklist: []
+  # Options: all, connect. With connect, only players who come through Connect cannot use these names.
+  # Default: all
+  offlineModeUsernameBlacklistScope: all
   # Also reserve the name of every authenticated player while they are online. An offline-mode player who joined before them is not disconnected.
   # Default: false
   offlineModeUsernameBlacklistOnlinePlayers: false
@@ -435,6 +438,49 @@ config:
       # With another port, the port after it is used, too, unless webrtc-port names one.
       #configOverrides:
       #  bedrock: {port: 19132, webrtc-port: 19133}
+
+# Connect is a network that brings players to servers without an open port or a public address.
+# The proxy registers itself there and opens a tunnel for each player. See https://connect.minekube.com/
+connect:
+  # Default: false
+  enabled: false
+  # The name of your endpoint, which nobody else may have. Without one, each start makes up another.
+  # Several proxies may share a name and a token to share the players.
+  #name: your-endpoint-name
+  # Whether players in offline mode may join.
+  # Default: false
+  allowOfflineModePlayers: false
+  # Whether to refuse players the network vouches for, and take only those who log in to the proxy itself.
+  # Default: false
+  enforcePassthrough: false
+  # Where the proxy hears about players.
+  # Default: wss://watch-connect.minekube.net
+  #watchServiceAddr: wss://watch-connect.minekube.net
+  # The file with the token of your endpoint, which is made at the first start. Keep it secret.
+  # The environment variable CONNECT_TOKEN goes before it.
+  # Default: connect.json
+  #tokenFilePath: connect.json
+  # Whose signed statements about Bedrock players to trust. With `require`, no Bedrock player joins without one.
+  #bedrockPrincipal:
+  #  mode: require # Options: off, require
+  #  issuer: ""
+  #  trustDomain: ""
+  #  audience: ""
+  #  keys: {} # The id of a key: an Ed25519 public key in unpadded base64url
+  # A small network of your own, which runs in this proxy when `connect` is enabled. Other proxies watch
+  # `ws://ADDR/watch` and become servers of this one, named after their endpoint. It has no TLS and
+  # asks for no token, so let only your own proxies reach it.
+  service:
+    # Default: false
+    enabled: false
+    # Default: localhost:8443
+    addr: localhost:8443
+    # Where the other proxies find the tunnels. Empty takes `addr`.
+    # Default: ws://localhost:8080/tunnel
+    publicTunnelServiceAddr: ws://localhost:8443/tunnel
+    # Whether an endpoint takes the place of a server with the same name.
+    # Default: false
+    overrideRegistration: false
 
 # Gate HTTP API configuration. It takes gRPC, gRPC-Web and Connect calls.
 # Metrics and traces for OpenTelemetry are set up with environment variables, see the README.

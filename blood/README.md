@@ -15,6 +15,8 @@ This is an early port. Blood itself is pre-alpha.
   real Paper servers from 1.8.8 to 26.1.2. No client newer than 26.1 was tried.
 - Bedrock Edition was tried with a scripted client through Geyserite, Geyserlite and Geyser, without real
   Xbox accounts.
+- Connect was tried with scripted networks and with the server and client of Connect's Go module, never
+  with the real network.
 - It was built and run on x86-64 Linux only.
 
 **Security:** login encryption and TLS use AWS-LC through thin wrappers that nobody audited. Some
@@ -61,8 +63,6 @@ config:
     velocitySecret: change-me
 ```
 
-The section `connect` is not ported. The proxy warns at start when it is switched on.
-
 With `via: {enabled: true}` players may join servers of other versions than their own. The proxy
 downloads [vialite](https://github.com/minekube/vialite) for that and runs it next to itself, always as
 a process of its own, also with `mode: embedded`. How well versions go together is up to vialite.
@@ -71,6 +71,11 @@ With `bedrock: true` players of Bedrock Edition may join, too. The proxy downloa
 [Geyserite](https://github.com/minekube/geyserite) and runs it next to itself. Geyserlite, Geyser's own
 jar, or a Geyser that runs elsewhere with the same Floodgate key work as well. Geyserlite always is a
 process of its own, also with `mode: embedded`, and Floodgate keys must have 16 or 32 bytes.
+
+With `connect: {enabled: true}` players come through tunnels that the proxy opens to the
+[Connect](https://connect.minekube.com/) network, so it needs no open port. The proxy then registers
+itself there. `connect.service` runs a small network of your own instead: other proxies watch this one
+and become its servers.
 
 A `favicon` may be a data URL or the path of a PNG or JPEG file. Files above 64x64 pixels are made
 smaller.
@@ -91,6 +96,7 @@ The proxy refuses a config for the same mistakes as Gate. Three things differ: `
 | `gate.query`, `gate.api`, `gate.health` | Server query, Gate's API, gRPC health check |
 | `gate.via` | Runs vialite in front of the servers, to translate versions |
 | `gate.native` | Finds, downloads and runs native programs next to the proxy |
+| `gate.connect` | Players through the tunnels of a Connect network, or such a network of your own |
 
 `apps/gate` puts them together into the stock proxy. `apps/lobby` is an example of your own: about
 90 lines with a greeting, a boss bar, commands, resource packs, transfers and a cookie. It listens on
@@ -165,10 +171,6 @@ never tell who a player is. Traces contain names and addresses.
 - **End-to-end tests:** `tests/e2e/run.sh` plays whole sessions with bots, also on real Paper servers.
   It needs Node.js.
 - **Benchmarks:** `tests/bench/run.sh` puts the same load on several builds. It needs Go.
-
-## Not ported
-
-- Connect
 
 ## License
 

@@ -248,16 +248,6 @@ fn Node.items(n: Node) -> Vec<Node> from { n } fails { BadConfig } {
     out
 }
 
-/// Whether a feature is switched on: `true`, a filled list, or a section with `enabled: true`.
-fn Node.wanted(n: Node, key: str) -> bool {
-    let .Some(v) = n.get(key) else { return false }
-    match yaml.Doc.kind(v.doc, v.id) {
-        .Seq => yaml.Doc.child_count(v.doc, v.id) > 0,
-        .Map => if v.get("enabled") is .Some(e) { yaml.Doc.as_bool(e.doc, e.id) == .Some(true) } else { false },
-        _ => yaml.Doc.as_bool(v.doc, v.id) == .Some(true),
-    }
-}
-
 /// A text for players, or `.None` when the key is missing. An empty string stays an empty text.
 /// It is JSON or has `§` codes. A JSON config may hold the component itself.
 fn Node.message(n: Node, key: str) -> Option<gate.proto.text.Text> fails { BadConfig } {
