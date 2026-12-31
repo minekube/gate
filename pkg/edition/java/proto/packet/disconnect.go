@@ -40,7 +40,10 @@ var _ proto.Packet = (*Disconnect)(nil)
 
 // NewDisconnect creates a new Disconnect packet.
 func NewDisconnect(reason component.Component, protocol proto.Protocol, stat states.State) *Disconnect {
-	if stat == states.LoginState {
+	// The login state keeps sending JSON after 1.20.2. Older clients keep their own
+	// protocol, so that the codec does not send them hex colors, which they ignore
+	// before 1.16.
+	if stat == states.LoginState && protocol.Greater(version.Minecraft_1_20_2) {
 		protocol = version.Minecraft_1_20_2.Protocol
 	}
 	if reason == nil {
