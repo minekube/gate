@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.87.4](https://github.com/minekube/gate/compare/v0.87.3...v0.87.4) (2026-12-31)
+
+
+### Bug Fixes
+
+* **resourcepack:** fix deadlock in legacy resource pack handler ([7e64c92](https://github.com/minekube/gate/commit/7e64c921d77ea10b42060bb27d348a4f16a87f1f))
+
 ## [0.87.3](https://github.com/minekube/gate/compare/v0.87.2...v0.87.3) (2026-12-30)
 
 
