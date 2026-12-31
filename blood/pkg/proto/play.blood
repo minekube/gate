@@ -122,7 +122,7 @@ pub struct PackAnswer { pub id: gate.proto.wire.Uuid = gate.proto.wire.Uuid {}, 
 
 pub fn PackAnswer.decode(mut r: gate.proto.wire.Reader, protocol: i32) -> PackAnswer fails { gate.proto.wire.Error } {
     let id = if protocol >= gate.proto.ids.V1_20_3 { r.uuid()? } else { gate.proto.wire.Uuid {} }
-    let hash = if protocol <= gate.proto.ids.V1_9_4 { r.str(gate.proto.wire.MAX_STRING)? } else { "" }
+    let hash = if protocol <= gate.proto.ids.V1_9_3 { r.str(gate.proto.wire.MAX_STRING)? } else { "" }
     let n = r.varint()?
     if n < 0 || n >= 8 { fail .BadLength }
     PackAnswer { id, hash: move hash, status: STATUSES[n.to_u64()] }
@@ -130,7 +130,7 @@ pub fn PackAnswer.decode(mut r: gate.proto.wire.Reader, protocol: i32) -> PackAn
 
 pub fn PackAnswer.encode(a: PackAnswer, mut out: std.bytes.Bytes, protocol: i32) {
     if protocol >= gate.proto.ids.V1_20_3 { gate.proto.wire.put_uuid(mut out, a.id) }
-    if protocol <= gate.proto.ids.V1_9_4 { gate.proto.wire.put_str(mut out, a.hash) }
+    if protocol <= gate.proto.ids.V1_9_3 { gate.proto.wire.put_str(mut out, a.hash) }
     for i in 0..STATUSES.len() { if STATUSES[i] == a.status { gate.proto.wire.put_varint(mut out, i.to_i32()) } }
 }
 
