@@ -219,7 +219,7 @@ func liveReloadConfig() *config.Config {
 
 // TestGateApplyLiveConfigRejectsBedrockChangesAsRestartRequired pins the
 // documented truth in .web/docs/guide/config/reload.md: the config file watcher
-// applies only Lite routes in an already-enabled Lite config, so a bedrock
+// applies only Lite routes and messages in an already-enabled Lite config, so a bedrock
 // change - notably the backendFloodgate trust switch a support case hinged on -
 // is rejected as restart-required and the running proxy keeps the old value.
 func TestGateApplyLiveConfigRejectsBedrockChangesAsRestartRequired(t *testing.T) {
@@ -284,4 +284,25 @@ func TestGateApplyLiveConfigRejectsBedrockChangesAsRestartRequired(t *testing.T)
 				"the running bedrock config must stay at the last applied value")
 		})
 	}
+}
+
+func TestGateApplyLiveConfigAppliesLiteDisconnectMessages(t *testing.T) {
+	initial := liveReloadConfig()
+	g, err := New(Options{Config: initial})
+	require.NoError(t, err)
+
+	candidate := *initial
+	candidate.Config.Lite.NoRouteMessage = &configutil.TextComponent{Content: "no route"}
+	candidate.Config.Lite.NoBackendMessage = &configutil.TextComponent{Content: "offline"}
+	result := g.ApplyLiveConfig(&candidate)
+	require.True(t, result.Applied, result.Code)
+
+	candidate.Config.Lite.NoRouteMessage.Content = "mutated"
+	published := g.Java().Config().Lite
+	require.Equal(t, "no route", published.NoRouteMessage.Content)
+	require.Equal(t, "offline", published.NoBackendMessage.Content)
+
+	removed := *initial
+	require.True(t, g.ApplyLiveConfig(&removed).Applied)
+	require.Nil(t, g.Java().Config().Lite.NoRouteMessage)
 }

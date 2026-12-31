@@ -166,7 +166,8 @@ type LiveConfigResult struct {
 }
 
 // ApplyLiveConfig validates and atomically publishes the narrow set of source-proven
-// live-safe changes: routes in an already-enabled Java Lite configuration. All other
+// live-safe changes: routes and disconnect messages in an already-enabled Java Lite
+// configuration. All other
 // settings are rejected before any runtime component is changed.
 func (g *Gate) ApplyLiveConfig(candidate *config.Config) LiveConfigResult {
 	g.reloadMu.Lock()
@@ -227,17 +228,16 @@ func (g *Gate) applyLiveConfigLocked(candidate *config.Config) LiveConfigResult 
 	if _, errs := candidate.Validate(); len(errs) != 0 {
 		return LiveConfigResult{Code: "invalid"}
 	}
-	if !onlyLiveLiteRoutesChanged(current, candidate) {
+	if !onlyLiveLiteChanged(current, candidate) {
 		return LiveConfigResult{Code: "unsupported"}
 	}
-	routes, err := cloneLiveLiteRoutes(candidate.Config.Lite.Routes)
+	lite, err := cloneLiveLite(candidate.Config.Lite)
 	if err != nil {
 		return LiveConfigResult{Code: "prepare_failed"}
 	}
 	published := *current
 	published.Config = current.Config
-	published.Config.Lite = current.Config.Lite
-	published.Config.Lite.Routes = routes
+	published.Config.Lite = lite
 	if err := g.javaProxy.ApplyLiveConfig(&published.Config); err != nil {
 		return LiveConfigResult{Code: "prepare_failed"}
 	}
@@ -257,31 +257,27 @@ func configVersion(cfg *config.Config) (string, error) {
 	return fmt.Sprintf("%x", sha256.Sum256(encoded)), nil
 }
 
-func cloneLiveLiteRoutes(routes []jconfiglite.Route) ([]jconfiglite.Route, error) {
-	encoded, err := json.Marshal(routes)
+func cloneLiveLite(lite jconfiglite.Config) (jconfiglite.Config, error) {
+	encoded, err := json.Marshal(lite)
 	if err != nil {
-		return nil, err
+		return jconfiglite.Config{}, err
 	}
-	var cloned []jconfiglite.Route
+	var cloned jconfiglite.Config
 	if err := json.Unmarshal(encoded, &cloned); err != nil {
-		return nil, err
+		return jconfiglite.Config{}, err
 	}
 	return cloned, nil
 }
 
-func onlyLiveLiteRoutesChanged(current, candidate *config.Config) bool {
+func onlyLiveLiteChanged(current, candidate *config.Config) bool {
 	if current == nil || candidate == nil || !current.Config.Lite.Enabled || !candidate.Config.Lite.Enabled {
 		return false
 	}
-	currentWithoutRoutes := *current
-	candidateWithoutRoutes := *candidate
-	currentJava := current.Config
-	candidateJava := candidate.Config
-	currentJava.Lite.Routes = nil
-	candidateJava.Lite.Routes = nil
-	currentWithoutRoutes.Config = currentJava
-	candidateWithoutRoutes.Config = candidateJava
-	return configsEqual(&currentWithoutRoutes, &candidateWithoutRoutes)
+	currentRest := *current
+	candidateRest := *candidate
+	currentRest.Config.Lite = current.Config.Lite.WithoutLiveSettings()
+	candidateRest.Config.Lite = candidate.Config.Lite.WithoutLiveSettings()
+	return configsEqual(&currentRest, &candidateRest)
 }
 
 func configsEqual(a, b *config.Config) bool {
@@ -366,7 +362,7 @@ type LoadConfigFunc func() (*config.Config, error)
 
 // WithAutoConfigReload is a StartOption for Start
 // that watches the config file and applies supported live changes when a file
-// change is detected. Currently, only Lite routes in an already-enabled Lite
+// change is detected. Currently, only Lite routes and messages in an already-enabled Lite
 // configuration are applied; invalid or unsupported candidates are rejected.
 //
 // This setting is disabled by default.
