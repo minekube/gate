@@ -59,8 +59,13 @@ config:
     velocitySecret: change-me
 ```
 
-The sections `via`, `bedrock` and `connect` are not ported. The proxy warns at start when one of them
+The sections `bedrock` and `connect` are not ported. The proxy warns at start when one of them
 is switched on.
+
+With `via: {enabled: true}` players may join servers of other versions than their own. The proxy
+downloads [vialite](https://github.com/minekube/vialite) for that and runs it next to itself, always as
+a process of its own, also with `mode: embedded`. How well versions go together is up to vialite.
+
 A `favicon` may be a data URL or the path of a PNG or JPEG file. Files above 64x64 pixels are made
 smaller.
 
@@ -77,6 +82,8 @@ The proxy refuses a config for the same mistakes as Gate. Three things differ: `
 | `gate.crypto` | Login encryption |
 | `gate.mojang` | Asks Mojang's session server about players |
 | `gate.query`, `gate.api`, `gate.health` | Server query, Gate's API, gRPC health check |
+| `gate.via` | Runs vialite in front of the servers, to translate versions |
+| `gate.native` | Finds, downloads and runs native programs next to the proxy |
 
 `apps/gate` puts them together into the stock proxy. `apps/lobby` is an example of your own: about
 90 lines with a greeting, a boss bar, commands, resource packs, transfers and a cookie. It listens on
@@ -133,7 +140,7 @@ at shutdown.
 
 ## Not ported
 
-- Bedrock players (Geyser and Floodgate), Connect, and Via version translation
+- Bedrock players (Geyser and Floodgate) and Connect
 - Gate's telemetry
 
 ## License

@@ -157,6 +157,38 @@ config:
     # The secret used if the mode is bungeeguard.
     # Can also be set via environment variable: GATE_BUNGEEGUARD_SECRET
     #bungeeGuardSecret: secret_here
+  # Lets players join servers of other versions than their own. The native program vialite stands
+  # between the proxy and its servers and translates, from 1.7 to its newest version. The proxy
+  # downloads it at the first start, runs it, and starts it again when it ends.
+  # It has no effect in Lite mode. Changes here need a restart.
+  via:
+    # Default: false
+    enabled: false
+    # Options: subprocess, embedded. embedded runs as a subprocess, too, and libraryPath is not used.
+    # Default: subprocess
+    #mode: subprocess
+    # The IP address and port where vialite waits for the proxy. With port 0, each server gets a free
+    # one from 30000 to 31999, or from the environment variable GATE_LOOPBACK_PORT_RANGE.
+    # Another port allows only one server.
+    # Default: 127.0.0.1:0
+    #bind: 127.0.0.1:0
+    # A program of your own. Without it the proxy looks for $VIALITE_BINARY and for vialite in $PATH
+    # before it downloads one.
+    #binaryPath: /opt/vialite/vialite
+    # Default: the newest release
+    #version: v0.3.15
+    # Has the releases instead of GitHub.
+    #mirror: https://github.com/minekube/vialite/releases/download
+    # Never downloads anything.
+    # Default: false
+    #offline: false
+    # Servers added through the API have a vialite process each, of about 200 MB. This limits how many
+    # may be added. Adding more fails.
+    # Default: 0 (any number)
+    #maxDynamicBackends: 2
+    # The most memory for each of these processes in MB, from 16 on.
+    # Default: 0 (no limit)
+    #dynamicBackendMemoryMB: 128
   # Proxy protocol (HA-Proxy) determines whether Gate should support proxy protocol for players.
   # Do not enable this if you don't know what it is.
   proxyProtocol: false
