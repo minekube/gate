@@ -260,12 +260,16 @@ fn Session.complete_line(mut s: Session, fixed: Fixed, body: [u8]) -> bool needs
     let r = gate.proto.wire.Reader.new(body)
     let q = gate.proto.commands.Request.decode(mut r, p)?
     s.asked = ""
-    if q.block || !q.text.starts_with("/") { return false }
+    if q.block { return false }
+    if !q.text.starts_with("/") {
+        s.asked = q.text.clone()
+        return false
+    }
     if completions(fixed.config, s.player, q.text[1..q.text.len()].clone()) is .Some(words) {
         s.client.send(.TabCompleteResponse, q.answer(p, words))
         return true
     }
-    if p < gate.proto.ids.V1_13 && !q.text.contains(" ") { s.asked = q.text.clone() }
+    if p < gate.proto.ids.V1_13 { s.asked = q.text.clone() }
     false
 }
 
@@ -273,11 +277,15 @@ fn Session.complete_line(mut s: Session, fixed: Fixed, body: [u8]) -> bool needs
 fn Session.offer_commands(mut s: Session, fixed: Fixed, body: [u8]) needs { Events, gate.crypto.Sys } fails { gate.proto.wire.Error } {
     let words = gate.proto.commands.words(body)?
     let q = gate.proto.commands.Request { text: std.mem.replace<str>(mut s.asked, "") }
+    Events.suggestions(s.player, q.text, mut words)
+    // Only the first word can be a command.
+    let first = q.text.starts_with("/") && !q.text.contains(" ")
     for k in known(fixed.config) {
+        if !first { break }
         let word = "/${k.command.name}"
         if word.starts_with(q.text.lower()) && !words.contains(word) && may_use(fixed.config, s.player, k.command) { words.push(move word) }
     }
-    std.slice.sort<str>(mut words)
+    if first { std.slice.sort<str>(mut words) }
     s.client.send(.TabCompleteResponse, q.answer(s.client.protocol, words))
 }
 
@@ -289,11 +297,15 @@ fn Session.announce(mut s: Session, fixed: Fixed, packet: [u8], body: [u8]) need
             if may_use(fixed.config, s.player, k.command) { commands.push(gate.proto.commands.Command { name: k.command.name.clone(), args: k.command.args.clone() }) }
         }
     }
-    if commands.is_empty() {
+    let hidden: Vec<str> = gate.proto.commands.names(body) catch { _ => [] }
+    let shown = hidden.clone()
+    Events.server_commands(s.player, mut shown)
+    hidden.retain { h => !shown.contains(h) }
+    if commands.is_empty() && hidden.is_empty() {
         s.client.write(packet)
         return
     }
-    match (try gate.proto.commands.add(body, s.client.protocol, commands)) {
+    match (try gate.proto.commands.add(body, s.client.protocol, commands, hidden)) {
         .Ok(tree) => s.client.send(.AvailableCommands, tree),
         .Err(e) => {
             std.Log.info("passed on a command tree of ${s.player.server} without the proxy's commands: $e")

@@ -13,11 +13,35 @@ priv const MAX_REQUEST: u64 = 2048
 /// A command to add to a tree. The last argument takes the rest of the line, the others one word.
 pub struct Command { pub name: str, pub args: Vec<str> = [] }
 
+/// The names of the commands in the tree `body`, as far as `add` can tell.
+pub fn names(body: [u8]) -> Vec<str> fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(body)
+    let count = r.varint()?
+    if count < 1 || r.u8()? & (TYPE | REDIRECT) != ROOT { fail .BadLength }
+    let children = numbers(mut r)?
+    let out: Vec<str> = []
+    for i in 1..count {
+        let .Some(name) = literal(mut r)? else { break }
+        if children.contains(i) { out.push(name.clone()) }
+    }
+    out
+}
+
+/// The name of the next node, or `.None` when it is an argument, whose length depends on its type.
+priv fn literal(mut r: gate.proto.wire.Reader) -> Option<str> fails { gate.proto.wire.Error } {
+    let flags = r.u8()?
+    if flags & TYPE != LITERAL { return .None }
+    let _ = numbers(mut r)?
+    if flags & REDIRECT != 0 { let _ = r.varint()? }
+    .Some(r.str(gate.proto.wire.MAX_STRING)?)
+}
+
 /// The tree in `body` with `commands` added. They replace the server's commands of the same name.
+/// Those in `hidden` are left out.
 ///
 /// The rest of the tree is copied as it is, so argument types nobody here knows stay intact. That
 /// works because servers write the root first and its children right after it.
-pub fn add(body: [u8], protocol: i32, commands: Vec<Command>) -> std.bytes.Bytes fails { gate.proto.wire.Error } {
+pub fn add(body: [u8], protocol: i32, commands: Vec<Command>, hidden: Vec<str>) -> std.bytes.Bytes fails { gate.proto.wire.Error } {
     // The last byte is the number of the root node.
     if body.is_empty() || body[body.len() - 1] != 0 { fail .BadLength }
     let r = gate.proto.wire.Reader.new(body)
@@ -26,13 +50,8 @@ pub fn add(body: [u8], protocol: i32, commands: Vec<Command>) -> std.bytes.Bytes
     let children = numbers(mut r)?
     let rest = r.position()
     for i in 1..count {
-        let flags = r.u8()?
-        // The length of an argument depends on its type.
-        if flags & TYPE != LITERAL { break }
-        let _ = numbers(mut r)?
-        if flags & REDIRECT != 0 { let _ = r.varint()? }
-        let name = r.str(gate.proto.wire.MAX_STRING)?
-        for c in commands { if c.name == name { children.retain { child => child != i } } }
+        let .Some(name) = literal(mut r)? else { break }
+        if hidden.contains(name) || commands.any({ c => c.name == name }) { children.retain { child => child != i } }
     }
     let nodes = std.bytes.Bytes.new()
     let next = count

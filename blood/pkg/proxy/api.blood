@@ -192,6 +192,10 @@ pub shareable service Events default gate.proxy.Events.Default {
     fn run(_player: Player, _command: str, _args: str) -> Chat { Chat.Forward }
     /// Words that may end `args`. Those that do not fit what is typed so far are left out.
     fn complete(_player: Player, _command: str, _args: str) -> Vec<str> { [] }
+    /// Before 1.13: edits the words the server offers for `typed`.
+    fn suggestions(_player: Player, _typed: str, mut _words: Vec<str>) {}
+    /// From 1.13 on: the server's commands the player's client learns. Take out what to hide.
+    fn server_commands(_player: Player, mut _names: Vec<str>) {}
     /// `.None` leaves the answer to `Config.permissions`.
     fn permission(_player: Player, _node: str) -> Option<bool> { .None }
     /// A server wants to send the player to another address. `false` keeps them here.

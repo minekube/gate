@@ -49,6 +49,8 @@ priv struct Link {
     /// The player has not accepted this server's code of conduct yet.
     conduct: bool = false,
     seen: u64 = 0,
+    /// When dialing began, then when the connection was there. See `Session.note_link`.
+    since: u64 = 0,
     /// Nothing is read while the client is still on its way to the configuration state.
     held: bool = false,
     /// Set when `held` ends: packets that arrived before may still wait in `conn`.
