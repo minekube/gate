@@ -38,8 +38,9 @@ struct Forge {
     success: Option<Vec<u8>> = .None,
     /// What that server asked. The client is given the position as the id.
     asked: Vec<Question> = [],
-    /// The client's answers, repeated to every later server. The client cannot be asked again.
-    answers: Vec<Option<Vec<u8>>> = [],
+    /// What followed the id in the client's answers, empty for a question it left open. Repeated to
+    /// every later server, as the client cannot be asked again.
+    answers: Vec<Vec<u8>> = [],
     /// A status answer that waits for the mods of one of the servers `left`.
     status: Option<Status> = .None,
     /// The client's ping, if it did not wait for that answer.
@@ -58,7 +59,7 @@ priv struct Question { link: u64, attempt: u64, id: i32, at: u64, open: bool = t
 struct ForgeLink {
     /// The server started the old handshake.
     hello: bool = false,
-    answers: Vec<Option<Vec<u8>>> = [],
+    answers: Vec<Vec<u8>> = [],
     repeated: u64 = 0,
 }
 
@@ -176,21 +177,22 @@ fn Session.forge_ask(mut s: Session, i: u64, id: i32, channel: str, data: [u8]) 
         b.push_bytes(data)
         s.client.send(.LoginPluginMessage, b)
         s.forge.asked.push(Question { link: i, attempt: s.links[i].attempt, id, at: s.links[i].forge.answers.len() })
-        s.links[i].forge.answers.push(.None)
+        s.links[i].forge.answers.push([])
         return true
     }
     let at = s.links[i].forge.repeated
     if at >= s.forge.answers.len() { return false }
     s.links[i].forge.repeated += 1
-    s.forge_reply(i, id, s.forge.answers[at].clone())
+    let answer = s.forge.answers[at].clone()
+    // Forge also asks what it wants no answer to.
+    if !answer.is_empty() { s.forge_reply(i, id, answer) }
     true
 }
 
-priv fn Session.forge_reply(mut s: Session, i: u64, id: i32, answer: Option<Vec<u8>>) needs { gate.crypto.Sys } {
+priv fn Session.forge_reply(mut s: Session, i: u64, id: i32, answer: Vec<u8>) needs { gate.crypto.Sys } {
     let b = std.bytes.Bytes.new()
     gate.proto.wire.put_varint(mut b, id)
-    gate.proto.wire.put_bool(mut b, answer.is_some())
-    if answer is .Some(data) { b.push_bytes(data.view_of()) }
+    b.push_bytes(answer.view_of())
     s.links[i].conn.send(.LoginPluginResponse, b)
 }
 
@@ -198,8 +200,7 @@ priv fn Session.forge_reply(mut s: Session, i: u64, id: i32, answer: Option<Vec<
 fn Session.forge_answer(mut s: Session, mut r: gate.proto.wire.Reader) needs { gate.crypto.Sys } fails { gate.proto.wire.Error } {
     let n = r.varint()?
     if n < 0 || n.to_u64() >= s.forge.asked.len() { return }
-    let known = r.bool()?
-    let answer: Option<Vec<u8>> = if known { .Some(r.rest()) } else { .None }
+    let answer = r.rest()
     let k = n.to_u64()
     let i = s.forge.asked[k].link
     if !s.forge.asked[k].open || s.links[i].attempt != s.forge.asked[k].attempt || s.links[i].stage != .Login { return }

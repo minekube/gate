@@ -117,10 +117,11 @@ const vanilla = version => world('vanilla client', version, 'legacy', '', async 
   t.need(!c.ev.join().includes('fml') && c.ev.filter(e => e.startsWith('respawn')).length === 1, 'plain switch ' + c.ev)
 })
 const modern = (version, mark, mode) => world('login questions', version, mode, '', async t => {
-  let ask = []
+  let ask = []; const open = []
   const login = (extra, reject) => async c => {
     const got = []
     if (mode === 'velocity') await c.ask(77, 'velocity:player_info', b())
+    c.ask(4, WRAP, b(4, 1, 2)).then(() => { open.push(1) })
     for (const id of [5, 6, 900, ...(extra ? [901] : [])]) got.push(await c.ask(id, WRAP, b(id & 255, 1, 2)))
     got.push(await c.ask(33, 'other:thing', b(1)))
     ask.push(got.map(g => g.data ? g.data.toString('hex') : '-').join())
@@ -133,16 +134,16 @@ const modern = (version, mark, mode) => world('login questions', version, mode, 
   const id = { '1.13.2': 17, '1.16.5': 16, '1.18.2': 18, '1.20.1': 16 }[version]
   const wrapped = s => { c.tree = null; s.last.writeRaw(Buffer.concat([b(id, 3, 0, 1, 1, 1, 1, 2), str('x'), b(6, 0), str('y'), type, b(0)])) }
   c.removeAllListeners('login_plugin_request'); let k = 0; const ids = []
-  c.on('login_plugin_request', p => { c.ev.push('ask'); ids.push(p.messageId); c.write('login_plugin_response', { messageId: p.messageId, data: b(0xaa, p.data[0], ++k) }) })
+  c.on('login_plugin_request', p => { c.ev.push('ask'); ids.push(p.messageId); if (p.data[0] !== 4) c.write('login_plugin_response', { messageId: p.messageId, data: b(0xaa, p.data[0], ++k) }) })
   await t.until('join b', () => c.ev.includes('join b'))
-  t.need(c.ev.join() === 'ask,ask,ask,ask,ask,ask,success,join b', 'questions before the login success: ' + c.ev)
-  t.need(new Set(ids).size === 6, 'own ids ' + ids)
+  t.need(c.ev.join() === 'ask,ask,ask,ask,ask,ask,ask,ask,success,join b', 'questions before the login success: ' + c.ev)
+  t.need(new Set(ids).size === 8, 'own ids ' + ids)
   t.need(ask.join(' ') === 'aa0501,aa0602,aa8403,- aa0504,aa0605,aa8406,-', 'answers ' + ask.join(' '))
   t.need(mode === 'velocity' ? m.hosts[0] === `127.0.0.1\0${mark}\0` : m.hosts[0].includes(`"\\u0001${mark}"`), 'marker in ' + JSON.stringify(m.hosts[0]))
   wrapped(m); await t.until('unwrapped command tree', () => c.tree?.some(n => n.extraNodeData?.parser === 'brigadier:string' && n.extraNodeData.properties === 'GREEDY_PHRASE' && n.extraNodeData.name === 'y'))
   ask = []; c.ev.length = 0; c.chat('/server c'); await t.until('switch', () => c.ev.includes('join c') && n.in === 1)
   t.need(ask.join() === 'aa0504,aa0605,aa8406,-,-', 'answers repeated ' + ask)
-  t.need(!c.ev.includes('ask'), 'client not asked again')
+  t.need(!c.ev.includes('ask') && !open.length, 'client not asked again, nor a question answered that it left open')
   c.chat('/server d'); await t.until('vanilla', () => v.in === 1 && c.ev.includes('join d'))
   ask = []; c.chat('/server b'); await t.until('back', () => m.in === 2); t.need(ask.join() === 'aa0504,aa0605,aa8406,-', 'and once more ' + ask)
 })
