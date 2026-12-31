@@ -100,10 +100,11 @@ fn Session.lite_connected(mut s: Session, fixed: Fixed) needs { Hub, gate.crypto
     let r = s.lite.route.clone()
     let h = s.lite.handshake.clone()
     let (name, _) = split_address(s.lite.backend)
-    if r.rewrite_host && !s.player.host.is_empty() && s.player.host != name.lower() {
+    let asked = bare_host(h.host)
+    if r.rewrite_host && asked.lower() != name.lower() {
         // Only the name itself: what clients append may repeat it and stays as sent.
-        let at = h.host.lower().find(s.player.host) ?? 0
-        h.host = "${h.host[0..at]}$name${h.host[at + s.player.host.len()..h.host.len()]}"
+        let at = h.host.find(asked) ?? 0
+        h.host = "${h.host[0..at]}$name${h.host[at + asked.len()..h.host.len()]}"
     }
     if r.tcp_shield && is_tcp_shield(h.host) {
         h.host = tcp_shield(h.host, s.player.address, s.port, std.sys.Clock.wall().ns / 1_000_000_000)

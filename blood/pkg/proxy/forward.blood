@@ -13,8 +13,11 @@ priv fn forge_marker(host: str) -> str {
     ""
 }
 
-/// The host name alone: lower case, without what Forge, TCPShield or 26.4 clients append.
-priv fn clean_host(host: str) -> str {
+/// The host name alone in lower case.
+priv fn clean_host(host: str) -> str { bare_host(host).lower() }
+
+/// `host` without what Forge, TCPShield or 26.4 clients append.
+priv fn bare_host(host: str) -> str {
     let end = host.len() - forge_marker(host).len()
     for i in 0..end {
         if host.byte(i) == '?' || (host.byte(i) == '/' && host[i..end].starts_with("///")) {
@@ -25,7 +28,7 @@ priv fn clean_host(host: str) -> str {
     let start = 0u64
     while end > start && host.byte(end - 1) == '.' { end -= 1 }
     while start < end && host.byte(start) == '.' { start += 1 }
-    host[start..end].lower()
+    host[start..end].clone()
 }
 
 /// The host to put in the handshake with a server.

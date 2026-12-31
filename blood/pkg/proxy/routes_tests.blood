@@ -75,3 +75,9 @@ test "strategies" {
     b.remember("k", .Some("x"), 100, 1)
     assert b.recall("k", 50) == .Some(.Some("x")) && b.recall("k", 100) is .None && b.recall("z", 1) is .None
 }
+
+test "a host is stripped without changing its letters" {
+    // Lower case letters can be longer, so positions in one text do not fit the other.
+    assert bare_host(".\u{130}x.Test.\0FML2\0") == "\u{130}x.Test"
+    assert bare_host("A///1.2.3.4") == "A" && bare_host("A?_o=A") == "A" && clean_host("A?_o=A") == "a"
+}
