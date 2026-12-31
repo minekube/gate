@@ -1,0 +1,10 @@
+/// The proxy library. Provide your own `Events`, `Auth` or `Forward` layer to change what it does.
+Package {
+    name: "gate.proxy"
+    version: "0.1.0"
+    src: "."
+    deps: [
+        Dep { name: "gate.proto" }
+        Dep { name: "gate.crypto", allow_ffi: true }
+    ]
+}

@@ -1,0 +1,121 @@
+/// A Minecraft proxy to build your own from.
+///
+/// Implement `Events` to decide who may join, where they go and what the server list shows, then
+/// call `run`. Every hook has a default, so a layer names only what it changes:
+///
+///     layer Lobby: gate.proxy.Events {
+///         fn choose_server(p: gate.proxy.Player, _c: gate.proxy.Config) -> Option<str> { .Some("lobby") }
+///     }
+///
+/// Hooks run on the event loop that serves the player, so they must not block.
+namespace gate.proxy
+
+pub struct Server { pub name: str, pub address: str }
+
+@derive(Copy, Eq, Show)
+pub enum Forwarding { Off, Legacy, BungeeGuard, Velocity }
+
+pub struct Config {
+    pub bind: str = "0.0.0.0:25565",
+    pub online_mode: bool = true,
+    /// Lets a new login replace an online player of the same name instead of being refused.
+    pub kick_existing: bool = false,
+    pub servers: Vec<Server> = [],
+    /// The servers to put a new player on, first reachable one wins.
+    pub fallback: Vec<str> = [],
+    /// Fallback lists for players who joined through a certain host name (lower case).
+    pub forced_hosts: Vec<ForcedHost> = [],
+    pub failover: bool = true,
+    pub forwarding: Forwarding = Forwarding.Legacy,
+    pub forwarding_secret: str = "",
+    pub motd: gate.proto.text.Text = gate.proto.text.Text.parse("§bA Gate Proxy\n§bVisit ➞ §fgithub.com/minekube/gate"),
+    pub favicon: str = "",
+    pub version_name: str = "",
+    pub max_players: i64 = 1000,
+    /// Packets of at least this many bytes are compressed for clients. `-1` turns it off.
+    pub compression_threshold: i32 = 256,
+    pub compression_level: u8 = 6,
+    pub connect_timeout_ms: u64 = 5000,
+    pub read_timeout_ms: u64 = 30000,
+    pub accept_transfers: bool = false,
+    pub brand_suffix: str = " (Gate)",
+    pub key_bits: u32 = 1024,
+    pub shutdown_reason: gate.proto.text.Text = gate.proto.text.Text.parse("§cGate proxy is shutting down...\nPlease reconnect in a moment!"),
+    /// Event loops. `0` takes one per CPU.
+    pub workers: u64 = 0,
+}
+
+pub struct ForcedHost { pub host: str, pub servers: Vec<str> }
+
+pub fn Config.server(c: Config, name: str) -> Option<view Server> from { c } {
+    for s in c.servers {
+        if s.name.eq_ignore_ascii_case(name) { return .Some(s) }
+    }
+    .None
+}
+
+/// Who a player is. Mojang fills it in online mode, the offline rule otherwise.
+pub struct Profile {
+    pub id: gate.proto.wire.Uuid,
+    pub name: str,
+    pub properties: Vec<gate.proto.login.Property> = [],
+}
+
+pub struct Player {
+    pub profile: Profile,
+    pub protocol: i32,
+    /// The host name the player typed, without Forge markers.
+    pub host: str,
+    pub address: str,
+    pub online: bool = false,
+    /// The server the player is on, or empty.
+    pub server: str = "",
+}
+
+pub struct Status {
+    pub protocol: i32,
+    pub version_name: str,
+    pub online: i64,
+    pub max: i64,
+    pub motd: gate.proto.text.Text,
+    pub favicon: str = "",
+}
+
+pub enum Verdict { Allow, Deny { reason: gate.proto.text.Text } }
+
+/// What happens to a player whose server kicked them or went away.
+pub enum Kicked { Disconnect { reason: gate.proto.text.Text }, Redirect { server: str }, Stay { message: gate.proto.text.Text } }
+
+/// What to do with a chat line or a command.
+pub enum Chat { Forward, Drop, Reply { message: gate.proto.text.Text }, Connect { server: str } }
+
+/// The hooks a proxy author replaces.
+pub shareable service Events default gate.proxy.Events.Default {
+    /// Edits the server list entry. `host` is the name the client asked for.
+    fn ping(mut _status: Status, _host: str) {}
+    /// Runs once the player is authenticated, before they reach any server.
+    fn login(_player: Player) -> Verdict { Verdict.Allow }
+    /// The server a new player starts on. `.None` uses the configured fallback list.
+    fn choose_server(_player: Player) -> Option<str> { .None }
+    /// Runs before every connection to a server, including switches.
+    fn before_connect(_player: Player, _server: str) -> Verdict { Verdict.Allow }
+    fn connected(_player: Player, _previous: str) {}
+    fn kicked(_player: Player, _server: str, reason: gate.proto.text.Text, next: Option<str>) -> Kicked {
+        if next is .Some(server) { return Kicked.Redirect { server: server.clone() } }
+        Kicked.Disconnect { reason: reason.clone() }
+    }
+    fn chat(_player: Player, _message: str) -> Chat { Chat.Forward }
+    /// `line` has no leading slash.
+    fn command(_player: Player, _line: str) -> Chat { Chat.Forward }
+    fn disconnected(_player: Player) {}
+}
+
+pub layer gate.proxy.Events.Default: Events {}
+
+@derive(Copy, Eq, Show)
+pub enum AuthError { NotJoined, Unavailable }
+
+/// Checks a login with the session server. Runs off the event loop, so it may block.
+pub shareable service Auth {
+    fn has_joined(name: str, server_id: str, address: str) -> Profile fails { AuthError }
+}
