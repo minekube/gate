@@ -1381,8 +1381,9 @@ fn Session.tick(mut s: Session, fixed: Fixed, now: u64) needs { Events, Hub, gat
     }
     for i in 0..s.links.len() {
         if s.links[i].stage == .Idle { continue }
-        // The time is meant for the server, so it does not run while the player reads a question.
-        if s.links[i].deadline != 0 && s.asking(i) { s.links[i].deadline = now + fixed.config.connect_timeout_ms * MS }
+        // The time is meant for the server, so it does not run while the player reads a question. Up to
+        // a second may pass from here to the answer.
+        if s.links[i].deadline != 0 && s.asking(i) { s.links[i].deadline = now + fixed.config.connect_timeout_ms * MS + 1000 * MS }
         if s.links[i].deadline != 0 && now > s.links[i].deadline {
             s.first_failed("timeout")
             s.link_lost(fixed, i, red("The server took too long to answer."))
