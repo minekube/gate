@@ -25,6 +25,8 @@ priv struct Loop {
     turn: u64 = 0,
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
     paused: bool = false,
+    /// New sockets to servers, which get their options in `serve`.
+    dialed: Vec<u64> = [],
 }
 
 /// Runs one loop until the proxy stops and its players are gone.
@@ -74,6 +76,8 @@ fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: g
         }
         if stop_by != 0 && (l.open == 0 || now >= stop_by) { break }
 
+        for token in l.dialed { if net.fds[token] is .Some(fd) { keep_alive(fd) } }
+        l.dialed.clear()
         let _ = std.sys.Poll.wait(mut net.poller, mut events, .Some(tick - now))?
         l.free.append_copy(l.freed)
         l.freed.clear()
@@ -346,6 +350,7 @@ priv fn Loop.try_settle(mut l: Loop, slot: u64, fixed: Fixed, mut net: Sockets) 
             if dial is .Some(addr) {
                 again = true
                 l.sessions[slot].links[i].target = .Some(addr)
+                l.dialed.push(base + 1 + i)
                 match (try std.sys.Net.connect_start(addr)) {
                     .Ok(started) => match move started {
                         .Connected(fd) => {

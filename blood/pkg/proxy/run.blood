@@ -27,6 +27,7 @@ pub fn run(config: Config)
         let bound = std.sys.Net.local_port(fd) catch { e => { std.sys.Net.close_quiet(move fd); fail RunError.Io { error: e } } }
         // Every loop has to share the port the first one got.
         if port == 0 { addr = addr.with_port(bound) }
+        keep_alive(fd)
         listeners.push_linear(move fd)
     }
     let key = gate.crypto.KeyPair.generate(config.key_bits) catch { _ => fail RunError.Crypto }
