@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.87.5](https://github.com/minekube/gate/compare/v0.87.4...v0.87.5) (2026-12-31)
+
+
+### Bug Fixes
+
+* close late backend connections after player teardown ([ad9e619](https://github.com/minekube/gate/commit/ad9e61956ac2caf533faf588dc19f5b776777c6e))
+* ignore Forge handshake messages before a backend is connected ([c646586](https://github.com/minekube/gate/commit/c646586953e5526597909d69c2aa08fc97527fc2))
+* preserve legacy Forge mod-list payload when forwarding ([a113d19](https://github.com/minekube/gate/commit/a113d1917ad460d362f24a9f60f48548a18c2cd5))
+* unblock Legacy Forge handshake during initial connection ([76747f2](https://github.com/minekube/gate/commit/76747f24b8df080a67edbd983f3fda7d5c6910c5))
+* write 1.7 byte array lengths as a short ([de96867](https://github.com/minekube/gate/commit/de968679342a47ade7d5f022f9c1c12f958d45f5))
+
 ## [0.87.4](https://github.com/minekube/gate/compare/v0.87.3...v0.87.4) (2026-12-31)
 
 
