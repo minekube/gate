@@ -2,6 +2,9 @@
 /// looking inside. The server does the login itself.
 namespace gate.proxy
 
+/// No host name is longer. A long text would keep the pattern matching busy.
+priv const MAX_HOST: u64 = 255
+
 @derive(Copy, Eq, Show)
 pub enum Strategy { Sequential, Random, RoundRobin, LeastConnections, LowestLatency }
 
@@ -93,6 +96,7 @@ struct Found { route: u64, host: str, backends: Vec<str> }
 
 /// The first route with a pattern for `host`.
 fn find_route(routes: Vec<Route>, host: str) -> Option<Found> {
+    if host.len() > MAX_HOST { return .None }
     for i in 0..routes.len() {
         for pattern in routes[i].hosts {
             if wildcards(host, pattern) is .Some(groups) {

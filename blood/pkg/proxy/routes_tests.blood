@@ -43,6 +43,7 @@ test "backends take what the wildcards matched" {
     let .Some(f) = find_route(routes, "hub.example.com") else { assert false; return }
     assert f.route == 1 && f.backends[0] == "hub.svc:2" && f.host == "*.example.com"
     assert find_route(routes, "nobody.org") is .None
+    assert find_route(routes, "${"a".repeat(300)}.example.com") is .None
 }
 
 test "TCPShield host names" {
