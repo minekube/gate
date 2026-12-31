@@ -266,3 +266,41 @@ func TestForgeStatusCacheExpiry(t *testing.T) {
 	require.Equal(t, modInfoA, got)
 	require.EqualValues(t, 2, backend.conns.Load())
 }
+
+func TestForgeStatusForcedHosts(t *testing.T) {
+	a, b := newForgeStatusBackend(t, forgeStatusA), newForgeStatusBackend(t, forgeStatusB)
+	p := newForgeStatusProxy(t, func(c *config.Config) {
+		c.Try = []string{"a"}
+		c.ForcedHosts = config.ForcedHosts{
+			"b.example.com":     {"b"},
+			"other.example.com": {"b"},
+			"empty.example.com": {},
+		}
+	}, a, b)
+
+	for host, want := range map[string]string{
+		"b.example.com":                modInfoB,
+		"B.Example.com":                modInfoB,
+		"b.example.com\x00FML\x00":     modInfoB, // Forge client marker
+		"other.example.com":            modInfoB,
+		"empty.example.com":            modInfoA,
+		"not-configured.example.com":   modInfoA,
+		"also-unconfigured.example.co": modInfoA,
+	} {
+		_, got := forgeStatusPing(t, p, event.Nop, host, forgeProtocol)
+		require.Equal(t, want, got, "host %q", host)
+	}
+	// A backend may answer by host, so forced hosts do not share an answer.
+	b.mu.Lock()
+	require.ElementsMatch(t, []string{"b.example.com", "other.example.com"}, b.hosts)
+	b.mu.Unlock()
+	a.mu.Lock()
+	require.Equal(t, []string{"127.0.0.1"}, a.hosts)
+	a.mu.Unlock()
+
+	// Neither do protocol versions.
+	forgeStatusPing(t, p, event.Nop, "localhost", 5)
+	a.mu.Lock()
+	require.Equal(t, []int{340, 5}, a.protocol)
+	a.mu.Unlock()
+}
