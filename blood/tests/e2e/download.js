@@ -6,21 +6,21 @@ const program = '#!/bin/sh\necho "made-up vialite $1"\nexec sleep 60\n'; const s
 const file = `vialite-linux-${process.arch === 'arm64' ? 'arm64' : 'amd64'}`
 const mirror = (port, tag, bytes) => { const got = []; http.createServer((q, r) => { got.push(q.url); const body = q.url === '/latest' ? tag && JSON.stringify({ tag_name: tag }) : q.url.endsWith('/checksums.txt') ? `${sum}  ${file}\n` : q.url.endsWith('/' + file) ? bytes : ''; r.writeHead(body ? 200 : 404); r.end(body || '') }).listen(port, H); return got }
 const good = mirror(base, 'v9.9.9', program), bad = mirror(base + 1, 'v9.9.9', program + '#'), mute = mirror(base + 2, '', program)
-const sleep = ms => new Promise(r => setTimeout(r, ms)); let port = base + 10
+const sleep = ms => new Promise(r => setTimeout(r, ms)); let port = base + 10; const ran = 'made-up vialite --config'
 const all = []; process.on('exit', () => { for (const p of all) p.kill('SIGKILL') })
-// Starts the proxy and answers its log, once all of `want` is in it or it ended.
+// Starts the proxy and answers its log, once all of `want` is in it. Waits for the end when the program is not to run.
 async function run (name, via, want, cache = name, env = {}) {
   const config = `${dir}/${name}.yml`; fs.writeFileSync(config, `config:\n  bind: ${H}:${port++}\n  onlineMode: false\n  servers: {a: ${H}:1}\n  try: [a]\n  via: {enabled: true, ${via}}\n`)
   const p = spawn(gate, [config], { env: { HOME: dir, PATH: '/usr/bin:/bin', TMPDIR: dir, XDG_CACHE_HOME: `${dir}/${cache}`, ...env } }); let out = '', code = null; all.push(p)
   for (const s of [p.stdout, p.stderr]) s.on('data', d => { out += d }); p.on('exit', c => { code = c })
-  for (let i = 0; i < 400 && code === null && !want.every(w => out.includes(w)); i++) await sleep(20)
+  for (let i = 0; i < 400 && code === null && !(want.includes(ran) && want.every(w => out.includes(w))); i++) await sleep(20)
   const ended = code; p.kill(); for (let i = 0; i < 200 && code === null; i++) await sleep(20)
   if (!want.every(w => out.includes(w)) || code === null) { console.log(`FAIL download ${name}: ended ${ended}\n   ${out.trim().split('\n').join('\n   ')}`); process.exit(1) }
   return ended
 }
 const need = (what, ok, more = '') => { if (!ok) { console.log(`FAIL download ${what} ${JSON.stringify(more)}`); process.exit(1) } }
 (async () => {
-  await sleep(300); const ran = 'made-up vialite --config'; const saved = c => `${dir}/${c}/vialite/v9.9.9/${sum}/${file}`; const binary = got => got.filter(u => u.endsWith('/' + file)).length
+  await sleep(300); const saved = c => `${dir}/${c}/vialite/v9.9.9/${sum}/${file}`; const binary = got => got.filter(u => u.endsWith('/' + file)).length
   await Promise.all([
     (async () => {
       const m = `mirror: 'http://${H}:${base}'`; await run('latest', m, [ran]); need('one download', binary(good) === 1 && good.includes(`/v9.9.9/${file}`), good)

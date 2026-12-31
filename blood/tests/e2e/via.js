@@ -43,11 +43,15 @@ function join (v, name, from) {
   return b
 }
 async function play (v, i) {
-  const name = 'V' + v.replaceAll('.', '_'); const from = `127.0.0.${10 + i}`; const b = join(v, name, from)
+  const name = 'V' + v.replaceAll('.', '_'); const from = `127.0.0.${10 + i}`; let b = join(v, name, from)
   const ok = async (what, f) => { await until(`${v} ${what} (${b.gone})`, () => b.gone || f()); need(`${v} ${what}`, !b.gone, b.gone) }
   // The ground of these flat worlds is below 0, where clients before 1.18 see nothing.
   const stands = () => /^1\.(8|12|16)\./.test(v) || b.entity?.onGround && b.blockAt(b.entity.position.offset(0, -0.5, 0))?.name !== 'air'
   const entered = s => new RegExp(`${name} ?\\[/${from}:\\d+\\] logged in`).test(con(s))
+  // Paper at times forgets a keep-alive it sent just before the player enters, and drops the player for the answer.
+  const forgot = () => con(1).includes(`Disconnecting ${name} for sending keepalive response`)
+  await until(`${v} on a`, () => b.gone || b.joins > 0 && entered(1)); await sleep(300)
+  if (b.gone && forgot()) { console.log(`   ${v} joins again: Paper forgot its keep-alive`); b = join(v, name, from) }
   await ok('on a, with its own address', () => b.joins > 0 && entered(1)); await ok('stands on a', stands)
   b.chat('hello from ' + name); await ok('chat', () => con(1).includes('hello from ' + name) && b.lines.some(l => l.includes('hello from ' + name)))
   const n = b.joins; b.chat('/server b'); await ok('on b', () => entered(2) && (b.joins > n || b.lines.length)); await sleep(700); await ok('stands on b', stands)
