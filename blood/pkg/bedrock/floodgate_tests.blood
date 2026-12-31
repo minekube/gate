@@ -1,0 +1,65 @@
+namespace gate.bedrock
+
+priv fn key() -> Key { Key.new([0x13u8; 16]) ?? Key { raw: [] } }
+
+priv fn host(fields: [str]) -> str fails { std.crypto.AeadError } {
+    let plain = ""
+    for i in 0..fields.len() {
+        if i > 0 { plain.push("\0") }
+        plain.push(fields[i])
+    }
+    "play.example.org\0${key().encrypt([7u8; 12], plain)?}"
+}
+
+test "the data of a player comes out of the host name" {
+    let h = host(["1", "Steve Fox", "281474976710655", "2", "en_US", "1", "3", "192.0.2.7", "null", "1", "sub", "code"])?
+    let (typed, b) = key().read_host("$h:25565")?
+    assert typed == "play.example.org"
+    assert b.name == "Steve Fox" && b.xuid == 281474976710655 && b.device == 2 && b.language == "en_US"
+    assert b.ui == 1 && b.input == 3 && b.behind_proxy && b.linked == "null"
+    assert "play.example.org\0${b.sealed}" == h
+    // A server with the same key reads what is passed on.
+    assert key().read_host("lobby\0${b.sealed}")?.1 == b
+}
+
+test "data with the wrong key or shape is refused" {
+    let h = host(["1", "Steve", "5", "2", "en_US", "1", "1", "192.0.2.7", "", "0", "", ""])?
+    let .Some(other) = Key.new([0x14u8; 16]) else { return }
+    assert (try other.read_host(h)) is .Err(Refusal.Unreadable)
+    assert (try key().read_host("play.example.org")) is .Err(Refusal.Missing)
+    assert (try key().read_host("a\0b\0c")) is .Err(Refusal.Missing)
+    assert (try key().read_host("a\0^Floodgate^>AAAA")) is .Err(Refusal.Unreadable)
+    assert (try key().read_host(host(["1", "Steve", "0", "2", "", "1", "1", "", "", "0", "", ""])?)) is .Err(Refusal.BadFields)
+    assert (try key().read_host(host(["1", "Steve", "5"])?)) is .Err(Refusal.BadFields)
+    assert Key.new([1u8; 15]) is .None
+}
+
+test "ids come from the Xbox user id" {
+    let b = gate.proxy.Bedrock { xuid: 2535432196048835, name: "Fox" }
+    assert b.floodgate_id().dashed() == "00000000-0000-0000-0009-01f64f65c7c3"
+    assert b.gate_id().dashed() == "875d5dd1-5145-5874-a7d5-39177814b2ac"
+}
+
+test "a link counts only for the player it was made for" {
+    let b = gate.proxy.Bedrock { xuid: 5, name: "Fox", linked: "JavaFox;069a79f4-44e9-4726-a5be-fca90e38aaf5;00000000-0000-0000-0000-000000000005" }
+    assert linked_account(b) is .Some(p) && p.name == "JavaFox"
+    b.xuid = 6
+    assert linked_account(b) is .None
+    b.linked = "null"
+    assert linked_account(b) is .None
+}
+
+test "gamertags become Java names" {
+    assert java_name(".LLG icedRyan", false) == "_LLG_icedRyan"
+    assert java_name("[BE]Player", false) == "_BE_Player"
+    assert java_name(".玩家 One", false) == "____One"
+    assert java_name(".abcdefghijklmnop", false) == "_abcdefghijklmno"
+    assert java_name("", false) == "_"
+    assert java_name(".Fox.y", true) == ".Fox_y"
+    assert java_name(".", true) == "_"
+}
+
+test "ports are cut off the typed host" {
+    assert without_port("example.org") == "example.org" && without_port("example.org:19132") == "example.org"
+    assert without_port("[2001:db8::1]:19132") == "2001:db8::1" && without_port("2001:db8::1") == "2001:db8::1"
+}

@@ -1,0 +1,35 @@
+/// What the proxy knows about players of Bedrock Edition. `gate.bedrock` lets them in.
+namespace gate.proxy
+
+/// A player of Bedrock Edition, as Geyser describes them.
+@derive(Eq, Show)
+pub struct Bedrock {
+    /// The Xbox user id.
+    pub xuid: i64,
+    /// The gamertag, which may have spaces and any letters.
+    pub name: str,
+    /// Floodgate's number of the system: `1` Android, `2` iOS, `7` Windows and so on.
+    pub device: i64 = 0,
+    pub language: str = "",
+    /// `0` classic, `1` pocket.
+    pub ui: i64 = 0,
+    /// `1` mouse, `2` touch, `3` gamepad, `4` motion controller.
+    pub input: i64 = 0,
+    pub behind_proxy: bool = false,
+    /// The linked Java account as `name;java id;bedrock id`. Empty or `null` when there is none.
+    pub linked: str = "",
+    /// All of this, encrypted with the Floodgate key, for servers that run Floodgate.
+    pub sealed: str = "",
+}
+
+/// The id Floodgate gives this player.
+pub fn Bedrock.floodgate_id(b: Bedrock) -> gate.proto.wire.Uuid { gate.proto.wire.Uuid { hi: 0, lo: b.xuid.to_u64() } }
+
+/// The id Gate and Connect give this player: a version 5 id made of the Xbox user id.
+pub fn Bedrock.gate_id(b: Bedrock) -> gate.proto.wire.Uuid {
+    let d: Vec<u8> = std.crypto.sha1("FloodgateXUID:${b.xuid}").to_vec()
+    d[6] = (d[6] & 0x0f) | 0x50
+    d[8] = (d[8] & 0x3f) | 0x80
+    let r = gate.proto.wire.Reader.new(d.view_of())
+    r.uuid() ?? gate.proto.wire.Uuid {}
+}

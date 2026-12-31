@@ -1,0 +1,10 @@
+/// Lets players of Bedrock Edition join through Geyser, which translates their protocol.
+Package {
+    name: "gate.bedrock"
+    version: "0.1.0"
+    src: "."
+    deps: [
+        Dep { name: "gate.proto" }
+        Dep { name: "gate.proxy", allow_ffi: true }
+    ]
+}

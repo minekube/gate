@@ -1,0 +1,102 @@
+/// The Floodgate format: how Geyser tells who a Bedrock player is. It adds encrypted text to the
+/// host name of the handshake, and only those who have the key can write or read it.
+namespace gate.bedrock
+
+/// What every encrypted text starts with. The last character is the format's version.
+priv const HEADER: str = "^Floodgate^>"
+priv const FIELDS: u64 = 12
+
+/// Why a player's data was refused. None of these tells anything about the player.
+@derive(Copy, Eq, Show)
+pub enum Refusal {
+    /// The host name does not carry data.
+    Missing,
+    /// It is damaged, or was made with another key.
+    Unreadable,
+    BadFields,
+}
+
+/// The secret that Geyser, the proxy and servers with Floodgate share: 16 or 32 bytes.
+pub struct Key { priv raw: Vec<u8> }
+
+pub fn Key.new(raw: [u8]) -> Option<Key> { if raw.len() == 16 || raw.len() == 32 { .Some(Key { raw: raw.to_vec() }) } else { .None } }
+
+/// For whoever takes the place of Geyser, such as a test. Every text needs its own `nonce` of 12 random bytes.
+pub fn Key.encrypt(k: Key, nonce: [u8], plain: [u8]) -> str fails { std.crypto.AeadError } {
+    let sealed = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_seal(k.raw.view_of(), nonce, "", plain, mut sealed)?
+    "$HEADER${std.enc.base64_str(nonce, .Standard)}!${std.enc.base64_str(sealed.view_of(), .Standard)}"
+}
+
+pub fn Key.decrypt(k: Key, text: str) -> Vec<u8> fails { Refusal } {
+    if !text.starts_with(HEADER) { fail .Unreadable }
+    let cut = text.find("!") catch { _ => fail Refusal.Unreadable }
+    let nonce = std.enc.base64_decode_vec(text[HEADER.len()..cut], .Standard) catch { _ => fail Refusal.Unreadable }
+    let sealed = std.enc.base64_decode_vec(text[cut + 1..text.len()], .Standard) catch { _ => fail Refusal.Unreadable }
+    let out = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_open(k.raw.view_of(), nonce.view_of(), "", sealed.view_of(), mut out) catch { _ => fail Refusal.Unreadable }
+    (move out).into_vec()
+}
+
+/// Splits the host name of Geyser's handshake into the one the player typed and who they are.
+pub fn Key.read_host(k: Key, host: str) -> (str, gate.proxy.Bedrock) fails { Refusal } {
+    let parts = host.split("\0")
+    if parts.len() != 2 || parts[0].is_empty() { fail .Missing }
+    // A port may follow.
+    let sealed = parts[1][0..parts[1].find(":") ?? parts[1].len()]
+    let raw = k.decrypt(sealed)?
+    let plain = std.text.from_utf8(raw) catch { std.Malformed { .. } => fail .BadFields }
+    let b = read_fields(plain)?
+    b.sealed = sealed.clone()
+    (without_port(parts[0]), b)
+}
+
+priv fn read_fields(plain: str) -> gate.proxy.Bedrock fails { Refusal } {
+    let f = plain.split("\0")
+    if f.len() != FIELDS || f[1].is_empty() { fail .BadFields }
+    let xuid = std.num.parse_i64(f[2]) catch { _ => fail Refusal.BadFields }
+    if xuid == 0 { fail .BadFields }
+    let device = number(f[3])?
+    gate.proxy.Bedrock {
+        xuid,
+        name: f[1].clone(),
+        device: if device < 0 || device > 15 { 0 } else { device },
+        language: f[4].clone(),
+        ui: number(f[5])?,
+        input: number(f[6])?,
+        // The address in between is the one of the PROXY header, too.
+        linked: f[8].clone(),
+        behind_proxy: f[9] == "1",
+    }
+}
+
+priv fn number(s: str) -> i64 fails { Refusal } { std.num.parse_i64(s) catch { _ => fail Refusal.BadFields } }
+
+/// `host` of `host:port`, where the host may be an IPv6 address in brackets.
+priv fn without_port(s: str) -> str {
+    let cut = s.rfind(":") ?? s.len()
+    let host = if cut < s.len() && (s[0..cut].ends_with("]") || !s[0..cut].contains(":")) { s[0..cut] } else { s[0..s.len()] }
+    if host.starts_with("[") && host.ends_with("]") { host[1..host.len() - 1].clone() } else { host.clone() }
+}
+
+/// The Java account a player linked, if `b` names one and it was linked to this very player.
+pub fn linked_account(b: gate.proxy.Bedrock) -> Option<gate.proxy.Profile> {
+    let parts = b.linked.split(";")
+    if parts.len() != 3 || parts[0].is_empty() { return .None }
+    let java: Option<gate.proto.wire.Uuid> = try gate.proto.wire.Uuid.parse(parts[1])
+    let bedrock: Option<gate.proto.wire.Uuid> = try gate.proto.wire.Uuid.parse(parts[2])
+    if bedrock? != b.floodgate_id() { return .None }
+    .Some(gate.proxy.Profile { id: java?, name: parts[0].clone() })
+}
+
+/// Turns a gamertag into a name Java servers take: 16 letters, digits and underscores.
+/// Everything else becomes an underscore, except a leading dot if `keep_dot` is set.
+pub fn java_name(gamertag: str, keep_dot: bool) -> str {
+    let out = ""
+    for c in gamertag.chars() {
+        if out.len() == 16 { break }
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        out.push_byte(if plain || (c == '.' && keep_dot && out.is_empty()) { c.to_u8() } else { '_' })
+    }
+    if out.is_empty() || out == "." { "_" } else { out }
+}
