@@ -1,28 +1,80 @@
 package proxy
 
 import (
-	"context"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
-	"strings"
 	"time"
 
+	"github.com/jellydator/ttlcache/v3"
 	"go.minekube.com/gate/pkg/edition/java/forge/modinfo"
 	"go.minekube.com/gate/pkg/edition/java/internal/protoutil"
-	"go.minekube.com/gate/pkg/edition/java/lite"
 	"go.minekube.com/gate/pkg/edition/java/ping"
 	"go.minekube.com/gate/pkg/edition/java/proto/codec"
 	"go.minekube.com/gate/pkg/edition/java/proto/packet"
 	"go.minekube.com/gate/pkg/edition/java/proto/state"
 	"go.minekube.com/gate/pkg/gate/proto"
 	"go.minekube.com/gate/pkg/util/netutil"
+	"golang.org/x/sync/singleflight"
+)
+
+const (
+	// forgeStatusTimeout bounds one backend lookup from dial to answer.
+	forgeStatusTimeout = time.Second
+	// forgeStatusBudget is how long a ping may spend on backends before it stops
+	// asking further ones, so hanging backends cannot stall the server list.
+	forgeStatusBudget = 2 * time.Second
+	// forgeStatusTTL is how long an answer, or the lack of one, is reused.
+	// It matches the default ping cache of Lite routes.
+	forgeStatusTTL = 10 * time.Second
+	// forgeStatusCapacity bounds the number of cached answers.
+	forgeStatusCapacity = 1024
 )
 
 type forgeStatusMetadata struct {
 	ModInfo      *modinfo.ModInfo `json:"modinfo"`
 	ForgeData    json.RawMessage  `json:"forgeData"`
 	NeoForgeData json.RawMessage  `json:"neoforgeData"`
+}
+
+// forgeStatusKey holds everything a backend can base its answer on, so pings
+// only share an answer to the same question. No part is free client input:
+// protocol is a supported version, and the client's host is not passed on.
+type forgeStatusKey struct {
+	addr     string
+	protocol proto.Protocol
+}
+
+// forgeStatusCache shares backend lookups between pings. Without it every ping
+// from the internet would open a connection to a backend.
+type forgeStatusCache struct {
+	items *ttlcache.Cache[forgeStatusKey, *forgeStatusMetadata] // nil value: no mod metadata
+	group singleflight.Group
+}
+
+func newForgeStatusCache(ttl time.Duration) *forgeStatusCache {
+	return &forgeStatusCache{items: ttlcache.New(
+		ttlcache.WithTTL[forgeStatusKey, *forgeStatusMetadata](ttl),
+		ttlcache.WithCapacity[forgeStatusKey, *forgeStatusMetadata](forgeStatusCapacity),
+		ttlcache.WithDisableTouchOnHit[forgeStatusKey, *forgeStatusMetadata](),
+	)}
+}
+
+// load returns the cached answer for key or runs query once for all callers
+// waiting for it.
+func (c *forgeStatusCache) load(key forgeStatusKey, query func() *forgeStatusMetadata) *forgeStatusMetadata {
+	loader := ttlcache.LoaderFunc[forgeStatusKey, *forgeStatusMetadata](
+		func(items *ttlcache.Cache[forgeStatusKey, *forgeStatusMetadata], key forgeStatusKey) *ttlcache.Item[forgeStatusKey, *forgeStatusMetadata] {
+			// Another lookup may have finished after this caller missed.
+			if item := items.Get(key, ttlcache.WithLoader[forgeStatusKey, *forgeStatusMetadata](nil)); item != nil {
+				return item
+			}
+			return items.Set(key, query(), ttlcache.DefaultTTL)
+		})
+	return c.items.Get(key, ttlcache.WithLoader[forgeStatusKey, *forgeStatusMetadata](
+		ttlcache.NewSuppressedLoader(loader, &c.group))).Value()
 }
 
 // populateForgeStatus enriches Gate's local advertisement before PingEvent.
@@ -33,8 +85,11 @@ func (h *statusSessionHandler) populateForgeStatus(local *ping.ServerPing) {
 	if !cfg.AnnounceForgeEnabled() {
 		return
 	}
-	var servers []RegisteredServer
+	start := time.Now()
 	for _, name := range cfg.Try {
+		if time.Since(start) >= forgeStatusBudget {
+			return
+		}
 		server := h.proxy.Server(name)
 		if server == nil {
 			continue
@@ -47,42 +102,36 @@ func (h *statusSessionHandler) populateForgeStatus(local *ping.ServerPing) {
 		if _, custom := server.(ServerDialer); custom {
 			continue
 		}
-		servers = append(servers, server)
-	}
-	if len(servers) == 0 {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(h.inbound.Context(), time.Duration(cfg.ConnectionTimeout))
-	defer cancel()
-	host := ""
-	if virtualHost := h.inbound.VirtualHost(); virtualHost != nil {
-		host = strings.ToLower(netutil.HostStr(lite.ClearVirtualHost(virtualHost.String())))
-	}
-	for _, server := range servers {
-		if ctx.Err() != nil {
-			return
-		}
-		metadata, err := h.queryForgeStatus(ctx, server.ServerInfo().Addr(), host, local.Version.Protocol, cfg.ProxyProtocolBackend)
-		if err != nil {
-			h.log.V(1).Info("could not query backend mod list", "server", server.ServerInfo().Name(), "error", err)
-			continue
-		}
-		if metadata.ModInfo == nil && !hasStatusMetadata(metadata.ForgeData) && !hasStatusMetadata(metadata.NeoForgeData) {
+		addr := server.ServerInfo().Addr()
+		key := forgeStatusKey{addr: addr.String(), protocol: local.Version.Protocol}
+		metadata := h.proxy.forgeStatus.load(key, func() *forgeStatusMetadata {
+			metadata, err := h.queryForgeStatus(addr, key.protocol, cfg.ProxyProtocolBackend)
+			if err != nil {
+				h.log.V(1).Info("could not query backend mod list", "server", name, "error", err)
+				return nil
+			}
+			if metadata.ModInfo == nil && !hasStatusMetadata(metadata.ForgeData) && !hasStatusMetadata(metadata.NeoForgeData) {
+				return nil
+			}
+			return metadata
+		})
+		if metadata == nil {
 			continue
 		}
 		if metadata.ModInfo != nil {
-			if metadata.ModInfo.Mods == nil {
-				metadata.ModInfo.Mods = []modinfo.Mod{}
+			// PingEvent subscribers may edit the ping, so do not hand out the
+			// shared answer. The list must be an array even when empty.
+			local.ModInfo = &modinfo.ModInfo{
+				Type: metadata.ModInfo.Type,
+				Mods: append([]modinfo.Mod{}, metadata.ModInfo.Mods...),
 			}
-			local.ModInfo = metadata.ModInfo
 		}
 		for key, data := range map[string]json.RawMessage{"forgeData": metadata.ForgeData, "neoforgeData": metadata.NeoForgeData} {
 			if hasStatusMetadata(data) {
 				if local.Extra == nil {
 					local.Extra = make(map[string]json.RawMessage)
 				}
-				local.Extra[key] = data
+				local.Extra[key] = bytes.Clone(data)
 			}
 		}
 		return
@@ -93,33 +142,28 @@ func hasStatusMetadata(data json.RawMessage) bool {
 	return len(data) != 0 && string(data) != "null"
 }
 
-func (h *statusSessionHandler) queryForgeStatus(ctx context.Context, addr net.Addr, host string, protocol proto.Protocol, proxyHeader bool) (*forgeStatusMetadata, error) {
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "tcp", addr.String())
+// queryForgeStatus asks one backend for its status. Its result is shared, so it
+// is bounded by its own timeout and not by the ping that happened to start it.
+func (h *statusSessionHandler) queryForgeStatus(addr net.Addr, protocol proto.Protocol, proxyHeader bool) (*forgeStatusMetadata, error) {
+	deadline := time.Now().Add(forgeStatusTimeout)
+	dialer := net.Dialer{Deadline: deadline}
+	conn, err := dialer.Dial("tcp", addr.String())
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
-	// DialContext only bounds dialing. Bound writes/reads as well, and wake
-	// blocked I/O if the inbound context is canceled before its deadline.
-	deadline, _ := ctx.Deadline()
 	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
 	if proxyHeader {
 		if _, err := protoutil.ProxyHeader(h.inbound.RemoteAddr(), conn.RemoteAddr()).WriteTo(conn); err != nil {
 			return nil, err
 		}
 	}
-	if host == "" {
-		host = netutil.Host(addr)
-	}
 	enc := codec.NewEncoder(conn, proto.ServerBound, h.log.V(2))
 	enc.SetProtocol(protocol)
 	if _, err := enc.WritePacket(&packet.Handshake{
-		ProtocolVersion: int(protocol), ServerAddress: host,
+		ProtocolVersion: int(protocol), ServerAddress: netutil.Host(addr),
 		Port: int(netutil.Port(addr)), NextStatus: 1,
 	}); err != nil {
 		return nil, err
@@ -132,7 +176,8 @@ func (h *statusSessionHandler) queryForgeStatus(ctx context.Context, addr net.Ad
 	dec.SetProtocol(protocol)
 	dec.SetState(state.Status)
 	pc, err := dec.Decode()
-	if err != nil {
+	// Some Forge mods append data to the response, which Lite tolerates as well.
+	if err != nil && !errors.Is(err, proto.ErrDecoderLeftBytes) {
 		return nil, err
 	}
 	response, ok := pc.Packet.(*packet.StatusResponse)
