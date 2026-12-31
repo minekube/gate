@@ -88,6 +88,7 @@ type Proxy struct {
 	lite                   *lite.Lite // lite mode functionality
 	via                    *viaManagedRunner
 	connectionObservations connectiontelemetry.Observer
+	forgeStatus            *forgeStatusCache // backend mod lists for announceForge
 }
 
 // telemetryWireConn keeps the byte counter on the accepted transport while a
@@ -163,6 +164,7 @@ func New(options Options) (p *Proxy, err error) {
 		authenticator:    authn,
 		lite:             lite.NewLite(), // create lite mode functionality for this proxy instance
 		via:              newViaManagedRunner(options.Config),
+		forgeStatus:      newForgeStatusCache(forgeStatusTTL),
 	}
 	p.currentCfg.Store(&runtimeConfigSnapshot{cfg: options.Config})
 

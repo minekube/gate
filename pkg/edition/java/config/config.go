@@ -194,8 +194,8 @@ type Config struct { // TODO use https://github.com/projectdiscovery/yamldoc-go 
 	// Extensions can override the result per session with a
 	// ServerBrandRewriteEvent handler.
 	BrandSuffix *string `yaml:"brandSuffix,omitempty" json:"brandSuffix,omitempty"`
-	// AnnounceForge is retained for existing Go integrations and root-level
-	// configurations. The shipped configuration uses Status.AnnounceForge.
+	// AnnounceForge is the older name of Status.AnnounceForge and keeps working.
+	// Either one enables it.
 	AnnounceForge bool `yaml:"announceForge,omitempty" json:"announceForge,omitempty"`
 
 	Servers                              map[string]string `yaml:"servers,omitempty" json:"servers,omitempty"` // name:address
@@ -203,8 +203,7 @@ type Config struct { // TODO use https://github.com/projectdiscovery/yamldoc-go 
 	ForcedHosts                          ForcedHosts       `yaml:"forcedHosts,omitempty" json:"forcedHosts,omitempty"`
 	FailoverOnUnexpectedServerDisconnect bool              `yaml:"failoverOnUnexpectedServerDisconnect,omitempty" json:"failoverOnUnexpectedServerDisconnect,omitempty"`
 
-	// ConnectionTimeout also bounds backend status lookups for AnnounceForge.
-	// It bounds joining a backend server: the dial, the backend
+	// ConnectionTimeout bounds joining a backend server: the dial, the backend
 	// login and a server switch all run under it. It is a join budget, not a
 	// write budget - see WriteTimeout.
 	ConnectionTimeout configutil.Duration `yaml:"connectionTimeout,omitempty" json:"connectionTimeout,omitempty"`
@@ -271,7 +270,9 @@ type (
 		Motd            *configutil.Component `yaml:"motd"`
 		Favicon         favicon.Favicon       `yaml:"favicon"`
 		LogPingRequests bool                  `yaml:"logPingRequests"`
-		// Advertise Forge support and query mod metadata from servers in Try.
+		// AnnounceForge presents the proxy as a Forge server in the server list,
+		// with the mod list of the first server that has one among those a player
+		// joining through the same host would try. Off by default.
 		AnnounceForge bool `yaml:"announceForge,omitempty" json:"announceForge,omitempty"`
 		// VersionName overrides the version string a client shows for this
 		// server in its server list. Empty uses "Gate <min>-<max>" built from

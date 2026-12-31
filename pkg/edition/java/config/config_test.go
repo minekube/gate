@@ -837,3 +837,16 @@ func TestViaConfigDynamicBackendBoundsValidate(t *testing.T) {
 		})
 	}
 }
+
+// TestAnnounceForgeNames keeps both places of the option working: the shipped
+// config has it below status, older configs at the root.
+func TestAnnounceForgeNames(t *testing.T) {
+	require.False(t, DefaultConfig.AnnounceForgeEnabled())
+	for _, text := range []string{"status:\n  announceForge: true\n", "announceForge: true\n", "announceForge: true\nstatus:\n  announceForge: false\n"} {
+		var node yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(text), &node))
+		var cfg Config
+		require.NoError(t, configutil.DecodeYAMLStrict(&node, &cfg))
+		require.True(t, cfg.AnnounceForgeEnabled(), text)
+	}
+}
