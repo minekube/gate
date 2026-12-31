@@ -37,7 +37,7 @@ pub fn Settings.read(version: str) -> Settings needs { std.sys.Env, std.sys.Fs }
     if s.traces.is_some() && !propagators.is_empty() && !propagators.split(",").any({ p => known.any { k => k == p.trim() } }) {
         fail BadSettings { why: "invalid configuration: unsupported propagators. Supported options: b3,baggage,tracecontext,ottrace" }
     }
-    let host: str = std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? ""
+    let host: str = std.sys.Env.hostname() ?? ""
     let own = otel.Resource.new([otel.Attribute.str("service.name", "gate"), otel.Attribute.str("service.version", version), otel.Attribute.str("host.name", host.trim())])
     let asked = otel.resource_from_env()
     // What the package says when nobody named the service.
