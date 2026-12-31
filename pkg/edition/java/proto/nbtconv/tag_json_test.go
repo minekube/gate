@@ -1,0 +1,70 @@
+package nbtconv
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/Tnze/go-mc/nbt"
+	"github.com/stretchr/testify/require"
+)
+
+func TestBinaryTagToJSON(t *testing.T) {
+	tests := map[string]struct{ snbt, want string }{
+		"empty text":             {`{text:"",extra:[{text:"A"}]}`, `{"text":"","extra":[{"text":"A"}]}`},
+		"wrapped texts":          {`{text:"",extra:[{"":"A"},{color:"gray",text:"B"}]}`, `{"text":"","extra":[{"text":"A"},{"color":"gray","text":"B"}]}`},
+		"named text wins":        {`{"":"A",text:"B"}`, `{"text":"B"}`},
+		"line breaks":            {"{text:\"A\n\nB\n\"}", `{"text":"A\n\nB\n"}`},
+		"special characters":     {`{text:"\"a\" \\ {b: 'c', d}"}`, `{"text":"\"a\" \\ {b: 'c', d}"}`},
+		"texts like other types": {`{extra:["true","1b","null","~","1"]}`, `{"extra":["true","1b","null","~","1"]}`},
+		"numbers":                {`{a:-1b,b:-300s,c:-70000,d:-5000000000L,e:0.1f,f:0.25d}`, `{"a":-1,"b":-300,"c":-70000,"d":-5000000000,"e":0.1,"f":0.25}`},
+		"arrays":                 {`{a:[B;1b,-2b],b:[I;1,-2],c:[L;1L,-2L],d:[]}`, `{"a":[1,-2],"b":[1,-2],"c":[1,-2],"d":[]}`},
+		"style booleans":         {`{bold:1b,extra:[{italic:0b,text:"A"}]}`, `{"bold":true,"extra":[{"italic":false,"text":"A"}]}`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			tag, err := SnbtToBinaryTag(tt.snbt)
+			require.NoError(t, err)
+			got, err := BinaryTagToJSON(&tag)
+			require.NoError(t, err)
+			require.JSONEq(t, tt.want, string(got))
+		})
+	}
+}
+
+func TestBinaryTagToJSON_RootString(t *testing.T) {
+	got, err := BinaryTagToJSON(&nbt.RawMessage{Type: nbt.TagString, Data: []byte("\x00\x0dServer closed")})
+	require.NoError(t, err)
+	require.Equal(t, `"Server closed"`, string(got))
+}
+
+func TestBinaryTagToJSON_RoundTrip(t *testing.T) {
+	const want = `{"text":"C:\\dir\\ \"q\"\n\n😀 é","extra":[{"text":""},{"text":"\\"}]}`
+	tag, err := JsonToBinaryTag(json.RawMessage(want))
+	require.NoError(t, err)
+	got, err := BinaryTagToJSON(&tag)
+	require.NoError(t, err)
+	require.JSONEq(t, want, string(got))
+}
+
+func TestBinaryTagToJSON_Malformed(t *testing.T) {
+	deep := strings.Repeat("\x09\x00\x00\x00\x01", maxNBTDepth+2) // lists in lists
+	tests := map[string]nbt.RawMessage{
+		"no data":               {Type: nbt.TagCompound},
+		"unknown type":          {Type: 99},
+		"text shorter than set": {Type: nbt.TagString, Data: []byte("\x00\x05ab")},
+		"huge list":             {Type: nbt.TagList, Data: []byte("\x01\x7f\xff\xff\xff\x01")},
+		"list of ends":          {Type: nbt.TagList, Data: []byte("\x00\x7f\xff\xff\xff")},
+		"too deep":              {Type: nbt.TagList, Data: []byte(deep)},
+	}
+	for name, tag := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := BinaryTagToJSON(&tag)
+			require.Error(t, err)
+		})
+	}
+	// Java reads a negative length as an empty array.
+	got, err := BinaryTagToJSON(&nbt.RawMessage{Type: nbt.TagIntArray, Data: []byte("\xff\xff\xff\xff")})
+	require.NoError(t, err)
+	require.Equal(t, `[]`, string(got))
+}
