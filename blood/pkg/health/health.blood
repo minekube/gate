@@ -5,18 +5,27 @@ pub fn serve(bind: str) needs { std.sys.Net, std.Log, std.tasks.Tasks } fails { 
     provide { Health } { gate.rpc.serve(bind)? }
 }
 
-/// A proxy that answers at all is healthy.
+/// A proxy that answers at all is healthy, so a watched status never changes.
 priv layer Health: gate.rpc.Methods {
     fn list() -> Vec<gate.rpc.Method> {
-        [gate.rpc.Method {
-            path: "/grpc.health.v1.Health/Check",
-            request: [gate.rpc.Field { number: 1, name: "service", kind: .Text }],
-            reply: [gate.rpc.Field { number: 1, name: "status", kind: .Name { of: ["UNKNOWN", "SERVING", "NOT_SERVING", "SERVICE_UNKNOWN"] } }],
-        }]
+        let request: Vec<gate.rpc.Field> = [gate.rpc.Field { number: 1, name: "service", kind: .Text }]
+        let reply: Vec<gate.rpc.Field> = [gate.rpc.Field { number: 1, name: "status", kind: .Name { of: ["UNKNOWN", "SERVING", "NOT_SERVING", "SERVICE_UNKNOWN"] } }]
+        [
+            gate.rpc.Method { path: CHECK, request: request.clone(), reply: reply.clone() },
+            gate.rpc.Method { path: LIST, request: [], reply: [gate.rpc.Field { number: 1, name: "statuses", kind: .Map { fields: reply.clone() } }] },
+            gate.rpc.Method { path: WATCH, request, reply, stream: true },
+        ]
     }
-    fn call(_path: str, request: std.json.Value) -> str fails { gate.rpc.Refused } {
+    fn call(path: str, request: std.json.Value) -> str fails { gate.rpc.Refused } {
         // Only the server as a whole has a name here, the empty one.
-        if !gate.rpc.text(request, "service")?.is_empty() { fail gate.rpc.Refused { code: .NotFound, message: "unknown service" } }
-        r#"{"status":"SERVING"}"#
+        let known = gate.rpc.text(request, "service")?.is_empty()
+        if path == LIST { return r#"{"statuses":{"":{"status":"SERVING"}}}"# }
+        if known { return r#"{"status":"SERVING"}"# }
+        if path == WATCH { return r#"{"status":"SERVICE_UNKNOWN"}"# }
+        fail gate.rpc.Refused { code: .NotFound, message: "unknown service" }
     }
 }
+
+priv const CHECK: str = "/grpc.health.v1.Health/Check"
+priv const LIST: str = "/grpc.health.v1.Health/List"
+priv const WATCH: str = "/grpc.health.v1.Health/Watch"

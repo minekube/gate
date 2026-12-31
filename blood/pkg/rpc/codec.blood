@@ -11,6 +11,8 @@ pub enum Kind {
     /// An enum: the names of 0, 1, 2 and so on.
     Name { of: Vec<str> },
     Message { fields: Vec<Field> },
+    /// Messages by a text key, which JSON has as an object. Only for replies.
+    Map { fields: Vec<Field> },
 }
 
 pub struct Field { pub number: i32, pub name: str, pub kind: Kind, pub many: bool = false }
@@ -69,7 +71,7 @@ priv fn decode_value(kind: Kind, raw: Raw, mut w: std.json.Writer) fails { Refus
         .Number | .Name { .. } => w.i64(raw.value.to_i64()),
         .Bool => w.bool(raw.value != 0),
         .Bytes => w.str(std.enc.base64_str(raw.bytes.view_of(), .Standard)),
-        .Message { fields } => decode(fields, raw.bytes.view_of(), mut w)?,
+        .Message { fields } | .Map { fields } => decode(fields, raw.bytes.view_of(), mut w)?,
     }
 }
 
@@ -93,6 +95,14 @@ priv fn encode_value(f: Field, v: std.json.Value, mut out: std.bytes.Bytes) {
             let b = std.bytes.Bytes.new()
             encode(fields, v, mut b)
             sized(f, b.view_of(), mut out)
+        },
+        .Map { fields } => if v is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let b = std.bytes.Bytes.new()
+                sized(Field { number: 1, name: "key", kind: .Text }, keys[i], mut b)
+                encode_value(Field { number: 2, name: "value", kind: .Message { fields: fields.clone() } }, values[i], mut b)
+                sized(f, b.view_of(), mut out)
+            }
         },
         .Number => number(f, (v.as_i64() ?? 0).to_i32(), mut out),
         .Bool => number(f, if v.as_bool() ?? false { 1 } else { 0 }, mut out),
