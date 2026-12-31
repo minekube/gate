@@ -289,11 +289,17 @@ func phaseHandle(
 	backendConn netmc.MinecraftConn,
 	msg *plugin.Message,
 ) bool {
+	// The client can send plugin messages while the backend is still being dialed.
+	// Wrapping a nil connection would hide it from the phase's own nil check.
+	var backend phase.BackendConn
+	if backendConn != nil {
+		backend = &backendConnAdapter{backendConn}
+	}
 	return player.phase().Handle(
 		player,
 		player,
 		&keepAliveAdapter{player},
-		&backendConnAdapter{backendConn},
+		backend,
 		msg,
 	)
 }
