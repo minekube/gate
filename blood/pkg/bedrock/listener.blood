@@ -47,7 +47,7 @@ priv fn work(listener: std.os.Fd, c: Config, key: Key) needs { gate.crypto.Sys, 
             .Err(e) => {
                 if e is .Bad { why } {
                     std.Log.info("refused a Bedrock player: $why")
-                    send(fd, refusal("Failed to read bedrock hostname"))
+                    part(fd, refusal("Failed to read bedrock hostname"))
                 }
                 std.sys.Net.close_quiet(move fd)
             },
@@ -145,6 +145,16 @@ priv fn read(fd: std.os.Fd, mut rx: std.bytes.Bytes) needs { std.sys.Net, std.ta
     rx.push_bytes(more.view_of())
 }
 
-priv fn send(fd: std.os.Fd, data: Vec<u8>) needs { std.sys.Net, std.tasks.Tasks } {
-    with_timeout(PATIENCE) { let _ = try std.sys.Net.send(fd, data.view_of()) } catch { _ => {} }
+/// Sends the last there is to say, and gives the other end a second to take it. Closing at once would
+/// throw it away when there is something left to read.
+priv fn part(fd: std.os.Fd, data: Vec<u8>) needs { std.sys.Net, std.tasks.Tasks } {
+    with_timeout(std.time.seconds(1)) {
+        if (try std.sys.Net.send(fd, data.view_of())).is_ok() && (try std.sys.Net.shutdown_write(fd)).is_ok() {
+            let rest = std.bytes.Bytes.new()
+            while (try std.sys.Net.recv_upto(fd, mut rest, 65536)) is .Ok(n) {
+                if n == 0 { break }
+                rest.clear()
+            }
+        }
+    } catch { _ => {} }
 }
