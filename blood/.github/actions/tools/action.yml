@@ -17,10 +17,20 @@ runs:
     - if: runner.os == 'macOS'
       shell: bash
       run: brew install llvm coreutils && echo "$(brew --prefix)/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"
-    - shell: bash
+    - if: runner.os != 'Windows'
+      shell: bash
       run: |
         curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
         echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+    - if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        cd "$RUNNER_TEMP"
+        file=blood-0.0.28-windows-x86_64.zip
+        curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v0.0.28/$file"
+        curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/SHA256SUMS.txt | grep "$file" | sha256sum -c
+        mkdir blood && /c/Windows/System32/tar.exe -xf "$file" -C blood
+        cygpath -w "$(dirname "$(find "$PWD/blood" -name blood.exe | head -1)")" >> "$GITHUB_PATH"
     - shell: bash
       working-directory: tests/e2e
       run: npm ci

@@ -1,5 +1,5 @@
-# A tag like v0.1.0 makes a release: programs for Linux and macOS, and an image for Docker. Started by
-# hand it only builds and tests them.
+# A tag like v0.1.0 makes a release: programs for Linux, macOS and Windows, and an image for Docker.
+# Started by hand it only builds and tests them.
 name: release
 on:
   push:
@@ -66,9 +66,29 @@ jobs:
           name: gate_darwin_arm64
           path: gate_darwin_arm64
 
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/tools
+      - run: blood test
+      # In PowerShell, because Blood unpacks libraries with the tar of Windows.
+      - run: blood build gate.main -o gate_windows_amd64.exe
+      - run: blood build lobby.main -o lobby.exe
+      - run: ./gate_windows_amd64.exe --version
+      # Without the suites ext, which builds in Bash, and download, whose made-up program is a shell script.
+      - shell: bash
+        run: tests/e2e/run.sh gate_windows_amd64.exe lobby.exe versions online lite commands forge bungee api player stock stop cli patience telemetry connect floodgate abuse
+      - uses: actions/upload-artifact@v5
+        with:
+          name: gate_windows_amd64
+          path: gate_windows_amd64.exe
+
   publish:
     if: github.ref_type == 'tag'
-    needs: [linux, macos]
+    needs: [linux, macos, windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5

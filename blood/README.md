@@ -21,7 +21,8 @@ This is an early port. Blood itself is pre-alpha.
   Xbox accounts.
 - Connect was tried with scripted networks and with the server and client of Connect's Go module, never
   with the real network.
-- The tests run on Linux with x86-64 and ARM processors and on macOS. There is no program for Windows.
+- The tests run on Linux with x86-64 and ARM processors, on macOS and on Windows. On Windows the proxy
+  uses one processor core, `bind` must be an IPv4 address, and servers see port 0 for every player.
 
 **Security:** login encryption and TLS use AWS-LC through thin wrappers that nobody audited. Some
 other parts, such as the 26.4 key exchange, hashes and Velocity signatures, use Blood's `std.crypto`,
