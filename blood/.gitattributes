@@ -1,1 +1,4 @@
 * text=auto eol=lf
+# GitHub does not know Blood and would count only the test scripts.
+/tests/** linguist-vendored
+/tools/** linguist-vendored
