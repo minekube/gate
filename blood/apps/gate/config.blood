@@ -13,7 +13,7 @@ pub struct Settings {
 }
 
 /// Settings of the Go version that are not ported. They matter only when switched on.
-priv const MISSING: [str; 6] = ["via", "bedrock", "query", "announceForge", "offlineModeUsernameBlacklistOnlinePlayers", "offlineModeUsernameBlacklist"]
+priv const MISSING: [str; 5] = ["via", "bedrock", "query", "offlineModeUsernameBlacklistOnlinePlayers", "offlineModeUsernameBlacklist"]
 priv const MISSING_ROOT: [str; 3] = ["connect", "api", "healthService"]
 
 /// Turns the text of a config file into settings. Missing keys keep their defaults.
@@ -40,6 +40,8 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
         if s.get("deny") is .Some(n) { c.permissions.deny = n.grants()? }
     }
     c.brand_suffix = r.str_or("brandSuffix", c.brand_suffix)?
+    // The older place of the key in `status`.
+    c.announce_forge = r.bool_or("announceForge", c.announce_forge)?
     c.connect_timeout_ms = r.duration_or("connectionTimeout", c.connect_timeout_ms)?
     c.read_timeout_ms = r.duration_or("readTimeout", c.read_timeout_ms)?
     if r.get("writeTimeout") is .Some(n) {
@@ -59,6 +61,7 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
         c.max_players = s.int_or("showMaxPlayers", c.max_players)?
         c.favicon = s.str_or("favicon", c.favicon)?
         c.version_name = s.str_or("versionName", c.version_name)?
+        c.announce_forge = s.bool_or("announceForge", false)? || c.announce_forge
     }
     if r.get("compression") is .Some(s) {
         c.compression_threshold = s.int_or("threshold", c.compression_threshold.to_i64())?.to_i32()
@@ -111,6 +114,7 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
             c.no_backend_message = s.message("noBackendMessage")?
             if s.get("routes") is .Some(n) { for route in n.items()? { c.routes.push(route.route()?) } }
             if c.routes.is_empty() { fail BadConfig { why: "config.lite.routes must have at least one route" } }
+            if c.announce_forge { out.warnings.push("Lite passes on the server's own status, so announceForge has no effect") }
         }
     }
     for key in MISSING { if r.wanted(key) { out.warnings.push("config.$key is not supported yet and has no effect") } }

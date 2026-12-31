@@ -43,6 +43,8 @@ pub struct Config {
     pub write_timeout_ms: u64 = 10000,
     pub accept_transfers: bool = false,
     pub brand_suffix: str = " (Gate)",
+    /// Shows Forge clients the mods of the server they would join, so they see a modded server.
+    pub announce_forge: bool = false,
     pub key_bits: u32 = 1024,
     /// Refuses 1.19 to 1.19.2 clients that send no chat signing key.
     pub force_key: bool = true,
@@ -102,6 +104,8 @@ pub struct Player {
     pub online: bool = false,
     /// The server the player is on, or empty.
     pub server: str = "",
+    /// What a Forge client up to 1.12.2 told its first server.
+    pub mods: Vec<Mod> = [],
 }
 
 @derive(Eq)
@@ -113,6 +117,8 @@ pub struct Status {
     pub max: i64 = -1,
     pub motd: gate.proto.text.Text,
     pub favicon: str = "",
+    /// More members for the answer, as raw JSON: `"forgeData":{},"modinfo":{}`.
+    pub extra: str = "",
 }
 
 pub enum Verdict { Allow, Deny { reason: gate.proto.text.Text } }

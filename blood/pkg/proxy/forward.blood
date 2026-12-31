@@ -46,6 +46,7 @@ priv fn handshake_host(config: Config, server: Server, player: Player, raw_host:
                 break
             }
             if part == "FML" {
+                put_property(mut a, "forgeClient", "true", "")
                 put_property(mut a, "extraData", "\u{1}FML\0", "")
                 break
             }

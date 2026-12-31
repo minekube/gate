@@ -1,0 +1,52 @@
+namespace gate.proxy
+
+priv fn body(b: std.bytes.Bytes) -> gate.proto.wire.Reader { gate.proto.wire.Reader.new(b.view_of()) }
+
+test "the host tells which Forge a client runs" {
+    assert loader_of("a.com\0FML\0", 340) == .Legacy && loader_of("a.com\0FML\0", 47) == .Legacy
+    assert loader_of("a.com", 5) == .Unknown && loader_of("a.com", 340) == .None
+    assert loader_of("a.com\0FML2\0", 754) == .Modern && loader_of("a.com\0FML3\0", 763) == .Modern
+    assert loader_of("a.com\0FML3", 763) == .None
+    // These ask nothing during the login.
+    assert loader_of("a.com\0FORGE", 764) == .None && loader_of("FML3.com", 763) == .None
+}
+
+test "mod lists are read, broken ones refused" {
+    let one: [u8; 11] = [2, 1, 3, 'f', 'm', 'l', 3, '1', '.', '0', 9]
+    let mods: Vec<Mod> = read_mods(one)?
+    assert mods == [Mod { id: "fml", version: "1.0" }]
+    let hello: [u8; 2] = [1, 2]
+    assert read_mods(hello)?.is_empty()
+    let cut: [u8; 4] = [2, 1, 3, 'f']
+    assert (try read_mods(cut)).is_err()
+    let nameless: [u8; 5] = [2, 1, 0, 1, '1']
+    assert (try read_mods(nameless)).is_err()
+}
+
+test "1.7 plugin messages carry a length that Forge can stretch" {
+    let data: Vec<u8> = []
+    for _ in 0..40000u64 { data.push(7) }
+    let b = std.bytes.Bytes.new()
+    b.push_u16_be(0x8000 | (40000u64 & 0x7fff).to_u16())
+    b.push_byte(1)
+    b.push_bytes(data.view_of())
+    let long = body(b)
+    assert message_data(mut long, 5)? == data
+    let short: [u8; 2] = [1, 2]
+    for p in [5i32, 47] {
+        let r = body(plugin_message("FML|HS", short, p))
+        assert r.str(20)? == "FML|HS"
+        assert message_data(mut r, p)? == short.to_vec()
+        assert r.left() == 0
+    }
+}
+
+test "mods are picked out of a status answer" {
+    assert mods_in(r#"{"description":"x"}"#) == .None && mods_in(r#"{"forgeData":null}"#) == .None && mods_in("[") == .None
+    assert mods_in(r#"{"a":1,"modinfo":{"type":"FML","modList":[{"modid":"a","version":"1"}]}}"#) == .Some(r#""modinfo":{"type":"FML","modList":[{"modid":"a","version":"1"}]}"#)
+    assert mods_in(r#"{"modinfo":{"type":"FML","modList":null}}"#) == .Some(NO_MODS)
+    assert mods_in(r#"{"forgeData":{"d":"x"}}"#) == .Some("$NO_MODS,${r#""forgeData":{"d":"x"}"#}")
+    let st = Status { protocol: 5, version_name: "v", motd: gate.proto.text.Text.plain("m"), extra: NO_MODS }
+    let doc = std.json.Doc.parse(st.json())?
+    assert doc.root().get("modinfo").is_some() && doc.root().get("version").is_some()
+}

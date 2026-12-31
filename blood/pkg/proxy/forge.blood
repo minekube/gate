@@ -1,0 +1,324 @@
+/// Modded clients: Forge's handshake up to 1.12.2, its login questions from 1.13 to 1.20.1, and the
+/// mod list in the status answer. From 1.20.2 on mods talk while configuring, which needs no help.
+namespace gate.proxy
+
+priv const FML_HANDSHAKE: str = "FML|HS"
+priv const FML_LOGIN: str = "fml:loginwrapper"
+priv const SERVER_HELLO: u8 = 0
+priv const CLIENT_HELLO: u8 = 1
+priv const FML_MODS: u8 = 2
+/// Makes a client start its handshake over.
+priv const RESET: [u8; 2] = [0xfe, 0]
+priv const MAX_MODS: i32 = 1024
+priv const NO_MODS: str = r#""modinfo":{"type":"FML","modList":[]}"#
+/// How long one server and all of them together may take to tell their mods, and how long that is kept.
+priv const MODS_TIMEOUT: u64 = 1_000_000_000
+priv const MODS_BUDGET: u64 = 2_000_000_000
+priv const MODS_TTL: u64 = 10_000_000_000
+
+@derive(Eq, Show)
+pub struct Mod { pub id: str, pub version: str }
+
+@derive(Copy, Eq, Show)
+enum Loader {
+    None,
+    /// 1.7 clients do not say whether they are modded.
+    Unknown,
+    /// 1.8 to 1.12.2: the handshake is made of plugin messages before the join packet.
+    Legacy,
+    /// 1.13 to 1.20.1: the server asks its questions while the client logs in.
+    Modern,
+}
+
+struct Forge {
+    loader: Loader = Loader.None,
+    /// The client is past the start of a handshake, or joined a server without one.
+    engaged: bool = false,
+    /// The login success a `Modern` client gets once its first server let it in.
+    success: Option<Vec<u8>> = .None,
+    /// What that server asked. The client is given the position as the id.
+    asked: Vec<Question> = [],
+    /// The client's answers, repeated to every later server. The client cannot be asked again.
+    answers: Vec<Option<Vec<u8>>> = [],
+    /// A status answer that waits for the mods of one of the servers `left`.
+    status: Option<Status> = .None,
+    /// The client's ping, if it did not wait for that answer.
+    ping: Vec<u8> = [],
+    left: Vec<str> = [],
+    host: str = "",
+    key: str = "",
+    until: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Question { link: u64, attempt: u64, id: i32, at: u64, open: bool = true }
+
+/// The Forge side of a connection to a server.
+struct ForgeLink {
+    /// The server started the old handshake.
+    hello: bool = false,
+    answers: Vec<Option<Vec<u8>>> = [],
+    repeated: u64 = 0,
+}
+
+fn loader_of(host: str, protocol: i32) -> Loader {
+    if protocol < gate.proto.ids.V1_13 && host.ends_with("\0FML\0") { return .Legacy }
+    if protocol <= gate.proto.ids.V1_7_6 { return .Unknown }
+    if protocol >= gate.proto.ids.V1_13 && protocol < gate.proto.ids.V1_20_2 && (host.contains("\0FML2\0") || host.contains("\0FML3\0")) { return .Modern }
+    .None
+}
+
+// Plugin messages
+
+/// What follows the channel. 1.7 puts the length in front, which Forge stretches to three bytes.
+fn message_data(mut r: gate.proto.wire.Reader, protocol: i32) -> Vec<u8> fails { gate.proto.wire.Error } {
+    if protocol >= gate.proto.ids.V1_8 { return r.rest() }
+    let n = r.u16()?.to_u64()
+    if n & 0x8000 != 0 { n = (n & 0x7fff) | (r.u8()?.to_u64() << 15) }
+    r.take(n)?
+}
+
+/// A plugin message of less than 32 KiB.
+fn plugin_message(channel: str, data: [u8], protocol: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_str(mut b, channel)
+    if protocol < gate.proto.ids.V1_8 { b.push_u16_be(data.len().to_u16()) }
+    b.push_bytes(data)
+    b
+}
+
+// Up to 1.12.2
+
+/// Link `i` sends a handshake message, which goes on to the client. A client that already had a
+/// handshake has to forget it first.
+fn Session.forge_from_server(mut s: Session, i: u64, mut r: gate.proto.wire.Reader) needs { gate.crypto.Sys } fails { gate.proto.wire.Error } {
+    let data = message_data(mut r, s.client.protocol)?
+    if data.is_empty() || data[0] != SERVER_HELLO { return }
+    s.links[i].forge.hello = true
+    if s.forge.engaged {
+        s.forge.engaged = false
+        s.client.send(.PluginMessage, plugin_message(FML_HANDSHAKE, RESET, s.client.protocol))
+    }
+}
+
+/// Passes a client's message to the server it is about to join, which waits for it with the join
+/// packet. Answers whether the message is dealt with.
+fn Session.forge_from_client(mut s: Session, channel: str, mut r: gate.proto.wire.Reader, out: Vec<u8>) -> bool needs { gate.crypto.Sys } fails { gate.proto.wire.Error } {
+    if s.forge.loader != .Legacy && s.forge.loader != .Unknown { return false }
+    let handshake = channel == FML_HANDSHAKE
+    if handshake {
+        let data = message_data(mut r, s.client.protocol)?
+        if !s.forge.engaged {
+            // Before its hello these can only be answers to the last server.
+            if data.is_empty() || data[0] != CLIENT_HELLO { return true }
+            s.forge.engaged = true
+        }
+        if s.player.mods.is_empty() { s.player.mods = read_mods(data.view_of()) catch { _ => [] } }
+    }
+    for i in 0..s.links.len() {
+        // A player who is still on a server keeps talking to that one otherwise.
+        if s.links[i].stage == .Transition && (s.current is .None || (handshake && s.links[i].forge.hello)) {
+            s.links[i].conn.send(.PluginMessage, std.bytes.Bytes.from_vec(out.clone()))
+            return true
+        }
+    }
+    false
+}
+
+/// The mods in a client's handshake message, if it holds the list.
+priv fn read_mods(data: [u8]) -> Vec<Mod> fails { gate.proto.wire.Error } {
+    let out: Vec<Mod> = []
+    let r = gate.proto.wire.Reader.new(data)
+    if r.left() == 0 || r.u8()? != FML_MODS { return out }
+    let n = r.varint()?
+    if n < 0 || n > MAX_MODS { fail .BadLength }
+    for _ in 0..n {
+        let m = Mod { id: r.str(128)?, version: r.str(128)? }
+        if m.id.is_empty() || m.version.is_empty() { fail .BadLength }
+        out.push(move m)
+    }
+    out
+}
+
+/// Whether the client is stuck in the handshake with link `i`, so that it can go nowhere else.
+fn Session.forge_stuck(s: Session, i: u64) -> bool { s.links[i].forge.hello && !s.links[i].joined }
+
+/// The player has joined, with or without a handshake. The next one begins with a reset.
+fn Session.forge_joined(mut s: Session) {
+    if s.forge.loader == .Legacy || s.forge.loader == .Unknown { s.forge.engaged = true }
+}
+
+/// Old Forge clients want the join packet as it is, then a respawn elsewhere and one back.
+fn Session.forge_switch(mut s: Session, join: [u8], respawn: std.bytes.Bytes) needs { gate.crypto.Sys } {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(join)
+    s.client.send(.JoinGame, b)
+    let other = respawn.view_of().to_vec()
+    let home = other[0] | other[1] | other[2] | other[3] == 0
+    for i in 0..4u64 { other[i] = if home { 0xff } else { 0 } }
+    s.client.send(.Respawn, std.bytes.Bytes.from_vec(move other))
+    s.client.send(.Respawn, respawn)
+}
+
+// 1.13 to 1.20.1
+
+/// Link `i` asks the client something. Answers whether a reply is sent or on its way.
+fn Session.forge_ask(mut s: Session, i: u64, id: i32, channel: str, data: [u8]) -> bool needs { gate.crypto.Sys } {
+    if channel != FML_LOGIN { return false }
+    if s.forge.success.is_some() {
+        let b = std.bytes.Bytes.new()
+        gate.proto.wire.put_len(mut b, s.forge.asked.len())
+        gate.proto.wire.put_str(mut b, channel)
+        b.push_bytes(data)
+        s.client.send(.LoginPluginMessage, b)
+        s.forge.asked.push(Question { link: i, attempt: s.links[i].attempt, id, at: s.links[i].forge.answers.len() })
+        s.links[i].forge.answers.push(.None)
+        return true
+    }
+    let at = s.links[i].forge.repeated
+    if at >= s.forge.answers.len() { return false }
+    s.links[i].forge.repeated += 1
+    s.forge_reply(i, id, s.forge.answers[at].clone())
+    true
+}
+
+priv fn Session.forge_reply(mut s: Session, i: u64, id: i32, answer: Option<Vec<u8>>) needs { gate.crypto.Sys } {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut b, id)
+    gate.proto.wire.put_bool(mut b, answer.is_some())
+    if answer is .Some(data) { b.push_bytes(data.view_of()) }
+    s.links[i].conn.send(.LoginPluginResponse, b)
+}
+
+/// The client answers a question of the server that lets it in.
+fn Session.forge_answer(mut s: Session, mut r: gate.proto.wire.Reader) needs { gate.crypto.Sys } fails { gate.proto.wire.Error } {
+    let n = r.varint()?
+    if n < 0 || n.to_u64() >= s.forge.asked.len() { return }
+    let known = r.bool()?
+    let answer: Option<Vec<u8>> = if known { .Some(r.rest()) } else { .None }
+    let k = n.to_u64()
+    let i = s.forge.asked[k].link
+    if !s.forge.asked[k].open || s.links[i].attempt != s.forge.asked[k].attempt || s.links[i].stage != .Login { return }
+    s.forge.asked[k].open = false
+    s.links[i].forge.answers[s.forge.asked[k].at] = answer.clone()
+    s.forge_reply(i, s.forge.asked[k].id, answer)
+}
+
+/// Link `i` let the player in, but did not send the join packet yet.
+fn Session.forge_accepted(mut s: Session, i: u64) needs { gate.crypto.Sys } {
+    let success = std.mem.replace<Option<Vec<u8>>>(mut s.forge.success, .None)
+    if success is .Some(body) {
+        s.client.send(.ServerLoginSuccess, std.bytes.Bytes.from_vec(body.clone()))
+        s.client.enter(.Play)
+        s.forge.answers = s.links[i].forge.answers.clone()
+        s.forge.asked = []
+    } else if s.current is .None && (s.forge.loader == .Legacy || s.forge.loader == .Unknown) {
+        s.flush_messages(i)
+    }
+}
+
+// Status
+
+/// Answers a ping once one of the servers the player would join has told its mods.
+fn Session.forge_ping(mut s: Session, fixed: Fixed, move st: Status) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock } {
+    s.forge.status = .Some(move st)
+    s.forge.left = fixed.config.fallback.clone()
+    for f in fixed.config.forced_hosts {
+        if f.host == s.player.host {
+            s.forge.left = f.servers.clone()
+            // Only a configured name may get here, or clients could fill the memory of answers.
+            s.forge.host = f.host.clone()
+            break
+        }
+    }
+    s.forge.until = std.sys.Clock.now() + MODS_BUDGET
+    s.forge_next(fixed)
+}
+
+priv fn Session.forge_next(mut s: Session, fixed: Fixed) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    while !s.forge.left.is_empty() && now < s.forge.until {
+        let name = s.forge.left[0].clone()
+        s.forge.left.retain { n => n != name }
+        let .Some(server) = fixed.config.server(name) else { continue }
+        s.forge.key = "mods|${server.address}|${s.forge.host}|${s.client.protocol}"
+        if Hub.recall(s.forge.key, now) is .Some(known) {
+            if known is .Some(m) {
+                s.forge_tell(m)
+                return
+            }
+            continue
+        }
+        s.dial(fixed, 0, server.name, server.address)
+        s.links[0].deadline = now + MODS_TIMEOUT
+        return
+    }
+    s.forge_tell(NO_MODS)
+}
+
+/// Sends the answer that waited for the mods.
+priv fn Session.forge_tell(mut s: Session, mods: str) needs { Events, gate.crypto.Sys } {
+    let waiting = std.mem.replace<Option<Status>>(mut s.forge.status, .None)
+    if waiting is .Some(ready) {
+        let st = ready.clone()
+        st.extra = mods.clone()
+        s.answer_ping(move st)
+        if !s.forge.ping.is_empty() {
+            s.client.write(s.forge.ping.view_of())
+            s.client.closing = true
+        }
+    }
+}
+
+/// The server can be asked for its status.
+fn Session.forge_status_connected(mut s: Session) needs { gate.crypto.Sys } {
+    let (name, port) = split_address(s.links[0].address)
+    let h = gate.proto.login.Handshake {
+        protocol: s.client.protocol,
+        host: if s.forge.host.is_empty() { move name } else { s.forge.host.clone() },
+        port,
+        next: 1,
+    }
+    let b = std.bytes.Bytes.new()
+    h.encode(mut b)
+    s.links[0].conn.send(.Handshake, b)
+    s.links[0].stage = .Login
+    s.links[0].conn.enter(.Status)
+    s.links[0].conn.send(.StatusRequest, std.bytes.Bytes.new())
+}
+
+fn Session.forge_status(mut s: Session, fixed: Fixed, body: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock } fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(body)
+    s.forge_learned(fixed, mods_in(r.str(gate.proto.wire.MAX_STRING * 4)?))
+}
+
+/// Keeps what the server in use told, `.None` for no mods or no answer, and goes on.
+fn Session.forge_learned(mut s: Session, fixed: Fixed, mods: Option<str>) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock } {
+    s.drop_link(0)
+    let now = std.sys.Clock.now()
+    Hub.remember(s.forge.key, mods, now + MODS_TTL, now)
+    if mods is .Some(m) { s.forge_tell(m) } else { s.forge_next(fixed) }
+}
+
+/// The parts of a status answer that Forge clients read, as members of a JSON object.
+priv fn mods_in(status: str) -> Option<str> {
+    let doc = std.json.Doc.parse(status) catch { _ => return .None }
+    let root = doc.root()
+    let info = NO_MODS.clone()
+    let found = false
+    if root.get("modinfo") is .Some(m) {
+        if m.is_object() {
+            found = true
+            // Old clients need the list to be there.
+            if m.get("modList") is .Some(l) { if l.is_array() { info = "\"modinfo\":${m.encode()}" } }
+        }
+    }
+    for key in ["forgeData", "neoforgeData"] {
+        if root.get(key) is .Some(d) {
+            if d.is_null() { continue }
+            found = true
+            info = "$info,\"$key\":${d.encode()}"
+        }
+    }
+    if found { .Some(info) } else { .None }
+}
