@@ -991,7 +991,6 @@ priv fn Session.switch_world(mut s: Session, i: u64, packet: [u8], body: [u8]) n
     if s.current is .Some(old) && old != i { s.drop_link(old) }
     s.current = .Some(i)
     s.links[i].stage = .Play
-    s.links[i].deadline = 0
     if !s.settings.is_empty() { s.links[i].conn.send(.ClientSettings, std.bytes.Bytes.from_vec(s.settings.clone())) }
     s.flush_messages(i)
 }
@@ -1000,6 +999,7 @@ priv fn Session.switch_world(mut s: Session, i: u64, packet: [u8], body: [u8]) n
 priv fn Session.arrived(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hub, gate.crypto.Sys, std.Log } {
     let p = s.client.protocol
     s.links[i].joined = true
+    s.links[i].deadline = 0
     s.forge_joined()
     if fixed.config.bungee_channel { s.bungee_offer(i) }
     s.joined = true

@@ -24,7 +24,8 @@ const play = username => new Promise(resolve => {
   const t = Date.now(), c = mc.createClient({ host: '127.0.0.1', port: base, version, username, auth: 'offline', hideErrors: true }), done = r => { c.end(); resolve([r, Date.now() - t]) }
   c.on('add_resource_pack', async () => { c.write('resource_pack_receive', { uuid, result: 3 }); await sleep(4000); c.write('resource_pack_receive', { uuid, result: 0 }) })
   const write = c.write.bind(c); c.write = (name, d) => name === 'accept_code_of_conduct' ? setTimeout(() => write(name, d), 4000) : write(name, d) // it accepts at once by itself
-  c.on('login', () => done('joined')); c.on('disconnect', () => done('kicked')); c.on('end', () => done('ended')); c.on('error', () => {})
+  c.on('login', () => { const at = Date.now() - t; setTimeout(() => { c.end(); resolve(['joined', at]) }, 3000) }); // still there after the limit
+  c.on('disconnect', () => done('kicked')); c.on('end', () => done('ended')); c.on('error', () => {})
 })
 ;(async () => {
   while (!/listening/.test(out)) await sleep(20)
