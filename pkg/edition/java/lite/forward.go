@@ -24,6 +24,7 @@ import (
 	"go.minekube.com/gate/pkg/edition/java/proto/util"
 	"go.minekube.com/gate/pkg/gate/proto"
 	connectiontelemetry "go.minekube.com/gate/pkg/telemetry/connection"
+	"go.minekube.com/gate/pkg/util/configutil"
 	"go.minekube.com/gate/pkg/util/errs"
 	"go.minekube.com/gate/pkg/util/netutil"
 	"golang.org/x/sync/singleflight"
@@ -54,19 +55,16 @@ func Forward(
 		if observed {
 			observation.Observe(client.Context(), connectiontelemetry.BackendStage, connectiontelemetry.BackendFailed)
 		}
-		// A player connection that matches no route is silently dropped, so log it at
-		// the default verbosity: it is always an operator-actionable misconfiguration,
-		// unlike the status pings that findRoute marks as debug-only.
+		// A player connection that matches no route is dropped, silently unless a
+		// message is configured, so log it at the default verbosity: it is always an
+		// operator-actionable misconfiguration, unlike the status pings that findRoute
+		// marks as debug-only.
 		log.Info("failed to find route", "error", err)
-		reason := cfg.NoRouteMessage
-		if reason == nil {
-			reason = config.DefaultConfig.NoRouteMessage
+		reason := cfg.ResolveNoRouteMessage()
+		if route != nil { // matched a route that has no backend to try
+			reason = cfg.ResolveNoBackendMessage(route)
 		}
-		_ = client.WritePacket(packet.NewDisconnect(
-			reason.T(),
-			client.Protocol(),
-			client.State().State,
-		))
+		disconnect(client, reason)
 		return
 	}
 
@@ -82,19 +80,7 @@ func Forward(
 		if observed {
 			observation.Observe(client.Context(), connectiontelemetry.BackendStage, connectiontelemetry.BackendFailed)
 		}
-		errs.V(log, err).Info("failed to connect to any backend", "error", err)
-		reason := route.NoBackendMessage
-		if reason == nil {
-			reason = cfg.NoBackendMessage
-		}
-		if reason == nil {
-			reason = config.DefaultConfig.NoBackendMessage
-		}
-		_ = client.WritePacket(packet.NewDisconnect(
-			reason.T(),
-			client.Protocol(),
-			client.State().State,
-		))
+		disconnect(client, cfg.ResolveNoBackendMessage(route))
 		return
 	}
 	defer func() { _ = dst.Close() }()
@@ -117,6 +103,15 @@ func Forward(
 		observation.Observe(client.Context(), connectiontelemetry.Play, connectiontelemetry.Success)
 	}
 	pipe(log, src, dst)
+}
+
+// disconnect closes the client with the reason, or silently if it is nil.
+func disconnect(client netmc.MinecraftConn, reason *configutil.TextComponent) {
+	if reason == nil {
+		_ = client.Close()
+		return
+	}
+	_ = netmc.CloseWith(client, packet.NewDisconnect(reason.T(), client.Protocol(), client.State().State))
 }
 
 // errAllBackendsFailed is returned when all backends failed to dial.

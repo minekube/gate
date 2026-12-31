@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"time"
 
-	"go.minekube.com/common/minecraft/component"
 	"go.minekube.com/gate/pkg/edition/java/forge/modinfo"
 	"go.minekube.com/gate/pkg/edition/java/ping"
 	"go.minekube.com/gate/pkg/gate/proto"
@@ -21,29 +20,30 @@ import (
 var DefaultConfig = Config{
 	Enabled: false,
 	Routes:  []Route{},
-	NoRouteMessage: (*configutil.TextComponent)(&component.Text{
-		Content: "Could not find a route to connect to.",
-	}),
-	NoBackendMessage: (*configutil.TextComponent)(&component.Text{
-		Content: "Could not connect to a backend server.",
-	}),
 }
 
 type (
 	// Config is the configuration for Lite mode.
 	Config struct {
-		Enabled          bool                      `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-		Routes           []Route                   `yaml:"routes,omitempty" json:"routes,omitempty"`
-		NoRouteMessage   *configutil.TextComponent `yaml:"noRouteMessage,omitempty" json:"noRouteMessage,omitempty"`     // Disconnect message when no route is found for the host.
-		NoBackendMessage *configutil.TextComponent `yaml:"noBackendMessage,omitempty" json:"noBackendMessage,omitempty"` // Default message when all backends for a route fail. Can be overridden on a per-route basis.
+		Enabled bool    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+		Routes  []Route `yaml:"routes,omitempty" json:"routes,omitempty"`
+		// NoRouteMessage is shown to a joining player when no route matches the host.
+		// nil or empty closes the connection without a message.
+		NoRouteMessage *configutil.TextComponent `yaml:"noRouteMessage,omitempty" json:"noRouteMessage,omitempty"`
+		// NoBackendMessage is shown to a joining player when no backend of the matched
+		// route can be reached. nil or empty closes the connection without a message.
+		// See Route.NoBackendMessage for the per-route override.
+		NoBackendMessage *configutil.TextComponent `yaml:"noBackendMessage,omitempty" json:"noBackendMessage,omitempty"`
 	}
 	Route struct {
-		Host             configutil.SingleOrMulti[string] `json:"host,omitempty" yaml:"host,omitempty"`
-		Backend          configutil.SingleOrMulti[string] `json:"backend,omitempty" yaml:"backend,omitempty"`
-		CachePingTTL     configutil.Duration              `json:"cachePingTTL,omitempty" yaml:"cachePingTTL,omitempty"`         // 0 = default, < 0 = disabled
-		Fallback         *Status                          `json:"fallback,omitempty" yaml:"fallback,omitempty"`                 // nil = disabled
-		NoBackendMessage *configutil.TextComponent        `yaml:"noBackendMessage,omitempty" json:"noBackendMessage,omitempty"` // The disconnect message when all backends for this route fail. Overrides the global noBackendMessage.
-		ProxyProtocol    bool                             `json:"proxyProtocol,omitempty" yaml:"proxyProtocol,omitempty"`
+		Host         configutil.SingleOrMulti[string] `json:"host,omitempty" yaml:"host,omitempty"`
+		Backend      configutil.SingleOrMulti[string] `json:"backend,omitempty" yaml:"backend,omitempty"`
+		CachePingTTL configutil.Duration              `json:"cachePingTTL,omitempty" yaml:"cachePingTTL,omitempty"` // 0 = default, < 0 = disabled
+		Fallback     *Status                          `json:"fallback,omitempty" yaml:"fallback,omitempty"`         // nil = disabled
+		// NoBackendMessage overrides Config.NoBackendMessage for this route.
+		// nil inherits it, empty closes the connection without a message.
+		NoBackendMessage *configutil.TextComponent `json:"noBackendMessage,omitempty" yaml:"noBackendMessage,omitempty"`
+		ProxyProtocol    bool                      `json:"proxyProtocol,omitempty" yaml:"proxyProtocol,omitempty"`
 		// Deprecated: use TCPShieldRealIP instead.
 		RealIP            bool     `json:"realIP,omitempty" yaml:"realIP,omitempty"`
 		TCPShieldRealIP   bool     `json:"tcpShieldRealIP,omitempty" yaml:"tcpShieldRealIP,omitempty"`
@@ -111,6 +111,30 @@ var allowedStrategies = []Strategy{
 	StrategyRoundRobin,
 	StrategyLeastConnections,
 	StrategyLowestLatency,
+}
+
+// ResolveNoBackendMessage returns the message for a player whose matched route has
+// no reachable backend, or nil if the connection should be closed without one.
+func (c *Config) ResolveNoBackendMessage(route *Route) *configutil.TextComponent {
+	if route != nil && route.NoBackendMessage != nil {
+		return messageOrNil(route.NoBackendMessage)
+	}
+	return messageOrNil(c.NoBackendMessage)
+}
+
+// ResolveNoRouteMessage returns the message for a player whose host matches no
+// route, or nil if the connection should be closed without one.
+func (c *Config) ResolveNoRouteMessage() *configutil.TextComponent {
+	return messageOrNil(c.NoRouteMessage)
+}
+
+// messageOrNil maps an explicitly empty message to nil, so that "" turns a
+// message off instead of showing a blank disconnect screen.
+func messageOrNil(message *configutil.TextComponent) *configutil.TextComponent {
+	if message == nil || message.Content == "" && len(message.Extra) == 0 {
+		return nil
+	}
+	return message
 }
 
 func (c Config) Validate() (warns []error, errs []error) {
