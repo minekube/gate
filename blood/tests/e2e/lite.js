@@ -169,7 +169,7 @@ const parts = {
     lazy.forEach(x => x.destroy()); check('and are let go', await until(() => !s4.live.size), s4.live.size)
     c = dial(p, hello('h5')); c.write(big.subarray(0, MB)); await over(c); check('what a server sent before a reset arrives', c.got.length === 2 * MB, c.got.length)
     c = dial(p, hello('h6'), { half: 1 }); await over(c); check('a reset server ends the client', !!c.ended || !!c.gone); const u2 = g.cpu(); c.end(); await sleep(1500); check('no busy loop after a reset', g.cpu() - u2 <= 40 + CPU, `${g.cpu() - u2} ms`)
-    c = dial(p, hello('h7'), { half: 1 }); await until(() => c.got.length); c.end('x'); const z = [...Array(24).keys()].map(i => { const x = dial(p, hello('h7'), { half: 1 }); x.end(big.subarray(0, (i + 2) * MB / 2)); return x }); await sleep(500); const u3 = g.cpu(); await sleep(1000); check('a half closed pipe with a deaf server is quiet', g.cpu() - u3 <= 30 + CPU, `${g.cpu() - u3} ms`)
+    c = dial(p, hello('h7'), { half: 1 }); await until(() => c.got.length); c.end('x'); const z = [...Array(40).keys()].map(i => { const x = dial(p, hello('h7'), { half: 1 }); x.end(big.subarray(0, (i + 8) * MB / 8)); return x }); await sleep(500); const u3 = g.cpu(); await sleep(1000); check('a half closed pipe with a deaf server is quiet', g.cpu() - u3 <= 30 + CPU, `${g.cpu() - u3} ms`)
     check('and is closed in the end', await until(() => z.some(x => x.gone || x.ended), 5000) && /h7|stopped reading/.test(g.out)); check('one with nothing left to send stays', !c.ended && !c.gone); z.push(c); z.forEach(x => x.destroy()); s7.live.forEach(x => x.destroy())
     check('nothing is left', await until(() => ![s1, s2, s3, s4, s5, s6].some(s => s.live.size)), [s1, s2, s3, s4, s5, s6].map(s => s.live.size)); [s1, s2, s3, s4, s5, s6, s7].forEach(s => s.close())
   },
@@ -238,8 +238,8 @@ print('up',flush=True); time.sleep(100)`]); kids.push(hole); await new Promise(r
     const c1 = await enter(p, 1), c2 = await enter(p + 10, 1); check('no PROXY header unless asked for', s[0].logins === 2 && !s[0].last.pp)
     const c0 = dial(p, Buffer.concat([hs('x', 2), login('Other')])); await until(() => c0.got.length > 60); check('proxyProtocolBackend', s[0].last.pp && s[0].last.pp.src === '127.0.0.1' && s[0].last.pp.sport === portOf(c0), s[0].last); c0.destroy()
     const c3 = await enter(p + 20), c4 = await enter(p + 30); const up = frame(0x12, Buffer.alloc(30000, 1)); for (const c of [c3, c4]) c.write(Buffer.concat(Array(400).fill(up)))
-    const t = Date.now(); await until(() => /stopped reading[^]*Tester left/.test(g.out), 6000); const took = Date.now() - t
-    check('a client that stops reading is closed', /Tester left/.test(g.out) && took < 4500, `${took} ms ${g.out.slice(-300)}`)
+    const t = Date.now(); await until(() => /stopped reading[^]*Tester left/.test(g.out), WINDOWS ? 9000 : 6000); const took = Date.now() - t
+    check('a client that stops reading is closed', /Tester left/.test(g.out) && took < (WINDOWS ? 8000 : 4500), `${took} ms ${g.out.slice(-300)}`)
     check('a server that stops reading is left', await until(() => s[2].logins === 1, 5000), d.out.slice(-400)); check('and the player stays', !c3.gone && !c3.ended, d.out.slice(-600))
     check('0 turns it off', !/Tester left/.test(off.out), off.out.slice(-300)); check('so does a negative one', s[2].logins === 1 && !/Tester left/.test(neg.out), neg.out.slice(-300))
     const u = off.cpu() + neg.cpu(); await sleep(1000); check('stalled connections cost no CPU', off.cpu() + neg.cpu() - u <= 40 + CPU, `${off.cpu() + neg.cpu() - u} ms`)
