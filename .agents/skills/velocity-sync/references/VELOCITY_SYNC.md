@@ -446,6 +446,16 @@ log:
       share one lookup per server, forced host and protocol version whose result is kept for ten
       seconds, so pings cannot be turned into backend connections. The verified sync point is
       unchanged.
+  - date: 2026-12-31
+    kind: review
+    upstream_range: e91d99da3b8f62f3e668799ea81037338589d08a..e1dd10a395fbdc6b5f0b9335472167bff90383ff
+    upstream_commit_count: 3
+    ported: none
+    summary: >-
+      Comparison for offlineModeUsernameBlacklistOnlinePlayers, which adds a check to
+      registerConnection. The dev/4.0.0 head is still e1dd10a3, so there are no new commits to
+      assess. Upstream has no such option. The check is Gate-specific, off by default, and leaves
+      the duplicate login rules unchanged while it is off. The verified sync point is unchanged.
 
 ```
 
