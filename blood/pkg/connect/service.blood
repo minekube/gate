@@ -54,6 +54,10 @@ fn serve(c: Service) needs { gate.proxy.Players, std.sys.Net, std.sys.Poll, std.
     let fresh = std.sync.Channel.new<Tunnel>(0)
     defer std.sync.Channel.close_drain(move fresh) { move t => t.close() }
     std.Log.info("Connect service started", [.Str("addr", c.bind)])
+    let host = addr.ip().text()
+    if !host.starts_with("127.") && host != "::1" {
+        std.Log.warn("anyone who reaches the Connect service can register an endpoint: let only your own servers reach it", [.Str("addr", c.bind)])
+    }
     scope {
         let desk = fork { attend(c, listener, fresh, opened)? }
         pump(mut poller, fresh)
