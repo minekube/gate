@@ -51,9 +51,9 @@ func (h *legacy117Handler) PendingResourcePacks() []*Info {
 	return h.l.PendingResourcePacks()
 }
 
-// HasOutstandingPacks reports whether the player still has to answer a request, or to load a pack.
-func (h *legacy117Handler) HasOutstandingPacks() bool {
-	return h.l.HasOutstandingPacks()
+// IsOutstanding reports whether pack is queued and still without a final answer of the player.
+func (h *legacy117Handler) IsOutstanding(pack *Info) bool {
+	return h.l.IsOutstanding(pack)
 }
 
 // ClearAppliedResourcePacks clears the recorded applied pack.

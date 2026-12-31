@@ -9,6 +9,7 @@ import (
 	"go.minekube.com/gate/pkg/edition/java/proto/packet"
 	"go.minekube.com/gate/pkg/util/uuid"
 	"golang.org/x/exp/maps"
+	"slices"
 	"sync"
 )
 
@@ -75,10 +76,10 @@ func (m *modernHandler) PendingResourcePacks() []*Info {
 	return maps.Values(m.pendingPacks)
 }
 
-func (m *modernHandler) HasOutstandingPacks() bool {
+func (m *modernHandler) IsOutstanding(pack *Info) bool {
 	m.RLock()
 	defer m.RUnlock()
-	return m.outstandingPacks.Size() != 0
+	return slices.Contains(m.outstandingPacks.Get(pack.ID), pack)
 }
 
 func (m *modernHandler) ClearAppliedResourcePacks() {
