@@ -184,7 +184,8 @@ func (d *Decoder) readPayload() (payload []byte, n int, err error) {
 	if d.compression { // Decoder expects compressed payload
 		// buf contains: claimedUncompressedSize + (compressed packet id & data)
 		buf := bytes.NewBuffer(payload)
-		claimedUncompressedSize, n, err := util.ReadVarIntReturnN(buf)
+		// n stays the size of the whole frame, which is what was read from the connection.
+		claimedUncompressedSize, _, err := util.ReadVarIntReturnN(buf)
 		if err != nil {
 			return nil, n, fmt.Errorf("error reading claimed uncompressed size varint: %w", err)
 		}
