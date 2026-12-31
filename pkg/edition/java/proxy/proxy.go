@@ -1010,7 +1010,8 @@ func supersedableRegistration(existing *connectedPlayer, stallBudget time.Durati
 
 // serverConnectStallBudget bounds how long a registration may sit with a server
 // connect in flight and no current server before a duplicate login treats it as
-// stale. Every server connect is bounded by the connection timeout, so twice
+// stale. Every server connect is bounded by the connection timeout, apart from the
+// time in which the player answers a question of the backend, so twice
 // that budget means the bound did not act - the connect is wedged rather than
 // slow. Returns 0 (rule disabled) when no connection timeout is configured.
 func (p *Proxy) serverConnectStallBudget() time.Duration {
@@ -1037,7 +1038,17 @@ func stalledInFlightConnect(existing *connectedPlayer, stallBudget time.Duration
 	if existing.connInFlight == nil || existing.connInFlightStart.IsZero() {
 		return false
 	}
-	return time.Since(existing.connInFlightStart) > stallBudget
+	start := existing.connInFlightStart
+	if budget := existing.connInFlight.joinBudget.Load(); budget != nil {
+		since, ok := budget.runningSince()
+		if !ok {
+			return false // the player reads a question of the backend
+		}
+		if since.After(start) {
+			start = since
+		}
+	}
+	return time.Since(start) > stallBudget
 }
 
 // Attempts to register the connection with the proxy.
@@ -1246,8 +1257,11 @@ func BroadcastMessage(sinks []MessageSink, msg component.Component) {
 // deadline instead of re-deriving one, so a second conversion of the configured
 // duration cannot creep back in - and so the join budget stays independent of
 // the per-flush write budget (writeTimeout).
+//
+// The deadline does not run while the player answers a question of the backend, see
+// joinBudget.
 func withConnectionTimeout(parent context.Context, cfg *config.Config) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(parent, time.Duration(cfg.ConnectionTimeout))
+	return newJoinBudget(parent, time.Duration(cfg.ConnectionTimeout))
 }
 
 type (

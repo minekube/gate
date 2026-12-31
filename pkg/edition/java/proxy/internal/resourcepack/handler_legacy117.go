@@ -51,6 +51,11 @@ func (h *legacy117Handler) PendingResourcePacks() []*Info {
 	return h.l.PendingResourcePacks()
 }
 
+// HasOutstandingPacks reports whether the player still has to answer a request, or to load a pack.
+func (h *legacy117Handler) HasOutstandingPacks() bool {
+	return h.l.HasOutstandingPacks()
+}
+
 // ClearAppliedResourcePacks clears the recorded applied pack.
 func (h *legacy117Handler) ClearAppliedResourcePacks() {
 	h.l.ClearAppliedResourcePacks()

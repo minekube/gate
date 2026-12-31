@@ -263,7 +263,10 @@ type serverConnection struct {
 	// backend is the switch's JoinGame and must be forwarded to the client; any
 	// later one is a duplicate.
 	switchJoinPending atomic.Bool
-	pendingPings      *lru.SyncCache[int64, time.Time]
+	// joinBudget bounds the join on this connection. It is nil if the caller of the
+	// connection request brought a context of their own.
+	joinBudget   atomic.Pointer[joinBudget]
+	pendingPings *lru.SyncCache[int64, time.Time]
 
 	entityID int // entity ID of the player on this server connection
 
@@ -498,6 +501,7 @@ func (s *serverConnection) connect(ctx context.Context) (result *connectionResul
 	// Connect proxy -> server
 	debug := s.log.V(1)
 	debug.Info("dialing backend server...")
+	s.joinBudget.Store(joinBudgetOf(ctx))
 	s.setBackendStage(backendStageHandshake)
 	conn, err := s.dial(ctx)
 	if err != nil {

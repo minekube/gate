@@ -368,6 +368,20 @@ log:
       each StartUpdate once (pendingConfigurationSwitch), the encoder change is about netty
       reference counts, and dropping CustomClickAction for a backend outside CONFIG is not part of
       this change. The verified sync point is unchanged.
+  - date: 2026-12-31
+    kind: review
+    upstream_range: e91d99da3b8f62f3e668799ea81037338589d08a..e1dd10a395fbdc6b5f0b9335472167bff90383ff
+    upstream_commit_count: 3
+    ported: none
+    summary: >-
+      Upstream check for three fixes, read at the dev/4.0.0 head e1dd10a3, which is
+      still the one of the entry above. ComponentHolder turns a tag into JSON without a stringified form in between and
+      maps an empty key to text; BinaryTagToJSON now does both. The packet limiter counts the
+      length of the frame, and separately the decompressed bytes; Gate's counter is now the frame
+      also with compression, and the second limit stays out. connection-timeout is only the TCP
+      connect timeout there, so no question to the player runs into it. Gate keeps its wider join
+      budget, which frees registrations of stuck joins, but stops it while the player answers a
+      resource pack request or a code of conduct. The verified sync point is unchanged.
 
 ```
 

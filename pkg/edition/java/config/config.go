@@ -205,7 +205,8 @@ type Config struct { // TODO use https://github.com/projectdiscovery/yamldoc-go 
 
 	// ConnectionTimeout bounds joining a backend server: the dial, the backend
 	// login and a server switch all run under it. It is a join budget, not a
-	// write budget - see WriteTimeout.
+	// write budget - see WriteTimeout. It does not run while the player answers a
+	// resource pack request or a code of conduct, and starts anew afterwards.
 	ConnectionTimeout configutil.Duration `yaml:"connectionTimeout,omitempty" json:"connectionTimeout,omitempty"`
 	// ReadTimeout is how long a connection may be silent before Gate closes it.
 	ReadTimeout configutil.Duration `yaml:"readTimeout,omitempty" json:"readTimeout,omitempty"`
