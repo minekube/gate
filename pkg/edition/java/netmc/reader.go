@@ -62,12 +62,15 @@ type reader struct {
 	// from a backend server, ServerBound means it reads from a client.
 	direction proto.Direction
 	readBuf   *bufio.Reader
+	deadline  lazyDeadline
 	*codec.Decoder
 }
 
 func (r *reader) ReadPacket() (*proto.PacketContext, error) {
 	// Set read timeout to wait for client to send a packet
-	_ = r.c.SetReadDeadline(time.Now().Add(r.readTimeout))
+	if at, arm := r.deadline.next(r.readTimeout); arm {
+		_ = r.c.SetReadDeadline(at)
+	}
 
 	packetCtx, err := r.Decode()
 	if err != nil && !errors.Is(err, proto.ErrDecoderLeftBytes) { // Ignore this error.

@@ -26,6 +26,9 @@ var ErrWriteBufferFull = errors.New("write buffer full: peer is not draining")
 // bursts while keeping one stalled session from exhausting a proxy machine.
 const maxPendingBytes = 16 << 20
 
+// maxRetainedBuffer is the largest buffer a connection keeps between flushes.
+const maxRetainedBuffer = 16 << 10
+
 // Writer is a packet writer.
 type Writer interface {
 	// WritePacket writes a packet to the connection's write buffer.
@@ -74,6 +77,10 @@ type writer struct {
 	// flusher or the next Flush.
 	flushMu  sync.Mutex
 	writeErr error
+	deadline lazyDeadline
+	// draining is the buffer the active flush writes from. It trades places
+	// with pending, so a flush neither allocates nor copies.
+	draining bytes.Buffer
 	*codec.Encoder
 }
 
@@ -84,7 +91,10 @@ func (w *writer) armWriteDeadline() error {
 	if w.writeTimeout <= 0 {
 		return nil
 	}
-	return w.c.SetWriteDeadline(time.Now().Add(w.writeTimeout))
+	if at, arm := w.deadline.next(w.writeTimeout); arm {
+		return w.c.SetWriteDeadline(at)
+	}
+	return nil
 }
 
 func (w *writer) Flush() (err error) {
@@ -113,15 +123,21 @@ func (w *writer) drainLocked() error {
 			w.mu.Unlock()
 			return nil
 		}
-		data := append([]byte(nil), w.pending.Bytes()...)
-		w.pending.Reset()
+		w.pending, w.draining = w.draining, w.pending
 		w.mu.Unlock()
 
 		if err := w.armWriteDeadline(); err != nil {
 			w.writeErr = err
 			return err
 		}
-		if err := writeFull(w.c, data); err != nil {
+		err := writeFull(w.c, w.draining.Bytes())
+		if w.draining.Cap() > maxRetainedBuffer {
+			// Do not keep the memory of a rare large burst for the session.
+			w.draining = bytes.Buffer{}
+		} else {
+			w.draining.Reset()
+		}
+		if err != nil {
 			w.writeErr = err
 			return err
 		}
