@@ -1232,7 +1232,7 @@ fn Session.receive(mut s: Session, fixed: Fixed, move mail: Mail) needs { Events
             })
         },
         .Resolved { link, attempt, addresses } => s.resolved(fixed, link, attempt, addresses),
-        .Say(message) => s.say(message),
+        .Say(message) => s.act(.Message { text: move message }),
         .Move(server) => if s.stage == .Online { s.move_to(fixed, server) },
         .Kick(reason) => s.client.disconnect(reason),
         .Act(action) => s.act(move action),

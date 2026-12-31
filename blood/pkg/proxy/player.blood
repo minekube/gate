@@ -236,6 +236,11 @@ priv fn Session.cookie(mut s: Session, body: [u8]) -> bool needs { Events, gate.
 
 /// Handles a packet of link `i` that needs more than passing on. Answers whether that was all.
 fn Session.from_server(mut s: Session, fixed: Fixed, i: u64, kind: gate.proto.ids.Kind, body: [u8]) -> bool needs { Events, Hub, gate.crypto.Sys } fails { gate.proto.wire.Error } {
+    // The reader copies, so the many other packets leave first.
+    match kind {
+        .ResourcePackRequest | .RemoveResourcePack | .Transfer | .CookieRequest | .KnownPacks | .BundleDelimiter | .ServerData => {},
+        _ => return false,
+    }
     let p = s.client.protocol
     let r = gate.proto.wire.Reader.new(body)
     let from = Asker { link: i, attempt: s.links[i].attempt }
@@ -272,6 +277,10 @@ fn Session.from_server(mut s: Session, fixed: Fixed, i: u64, kind: gate.proto.id
 
 /// The same for a packet of the client.
 fn Session.from_client(mut s: Session, kind: gate.proto.ids.Kind, body: [u8]) -> bool needs { Events, gate.crypto.Sys } fails { gate.proto.wire.Error } {
+    match kind {
+        .ClientSettings | .ResourcePackResponse | .CookieResponse | .KnownPacks => {},
+        _ => return false,
+    }
     let r = gate.proto.wire.Reader.new(body)
     match kind {
         .ClientSettings => s.player.settings = gate.proto.play.Settings.decode(mut r, s.client.protocol)?,
