@@ -196,7 +196,9 @@ func (e *Encoder) writeCompressed(payload *bytes.Buffer, pk any) (n int, err err
 func (e *Encoder) WriteCompressed(payload, compressed []byte) (n int, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.compression.enabled || len(compressed) == 0 || len(payload) < e.compression.threshold {
+	// A level other than the default was chosen on purpose, so it is applied.
+	if !e.compression.enabled || e.compression.level != zlib.DefaultCompression ||
+		len(compressed) == 0 || len(payload) < e.compression.threshold {
 		return e.writeBuf(bytes.NewBuffer(payload), compressedKey)
 	}
 	var head [2 * binary.MaxVarintLen32]byte

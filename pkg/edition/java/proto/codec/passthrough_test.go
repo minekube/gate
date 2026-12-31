@@ -63,16 +63,18 @@ func TestForwardedCompressedPacketIsNotDeflatedAgain(t *testing.T) {
 }
 
 // A stream is only reused if the receiver may get it: not below its threshold,
-// not without compression, and not when the stream itself is odd.
+// not without compression, not with a chosen level, and not when the stream itself is odd.
 func TestForwardedCompressedPacketFallsBack(t *testing.T) {
 	payload := append([]byte{0x7e}, bytes.Repeat([]byte{7}, 400)...)
 	good := decodeOne(t, frame(t, len(payload), deflate(t, payload)), 256)
-	for name, set := range map[string]int{"higher threshold": 1024, "no compression": -1} {
+	for name, set := range map[string]struct{ threshold, level int }{
+		"higher threshold": {1024, -1}, "no compression": {-1, -1}, "chosen level": {256, 1},
+	} {
 		t.Run(name, func(t *testing.T) {
 			var a, b bytes.Buffer
 			ea, eb := NewEncoder(&a, proto.ClientBound, logr.Discard()), NewEncoder(&b, proto.ClientBound, logr.Discard())
-			require.NoError(t, ea.SetCompression(set, -1))
-			require.NoError(t, eb.SetCompression(set, -1))
+			require.NoError(t, ea.SetCompression(set.threshold, set.level))
+			require.NoError(t, eb.SetCompression(set.threshold, set.level))
 			_, err := ea.WriteCompressed(good.Payload, good.Compressed)
 			require.NoError(t, err)
 			_, err = eb.Write(good.Payload)
