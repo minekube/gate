@@ -1,0 +1,17 @@
+namespace gate.query
+
+priv fn ask(packet: [u8]) -> std.bytes.Bytes needs { gate.proxy.Players } {
+    answer(packet, [7, 6], std.sys.SocketAddr.localhost(25577), "Gate")
+}
+
+test "queries need a token and list what the proxy has" {
+    provide { gate.proxy.Players.Live } {
+        gate.proxy.Players.change { mut c => c.motd = gate.proto.text.Text.parse("§bA §lproxy\n…"); c.max_players = 5 }
+        assert ask(b"\xfe\xfd\x09\0\0\0\x01").view_of() == b"\x09\0\0\0\x017\0"
+        assert ask(b"\xfe\xfd\0\0\0\0\x01\0\0\0\x08").is_empty() && ask(b"\xfe\xfd\0\0\0\0\x01").is_empty() && ask(b"\xfe").is_empty()
+        assert ask(b"\xfe\xfd\0\0\0\0\x01\0\0\0\x07").view_of() == b"\0\0\0\0\x01A proxy\n?\0SMP\0Gate\x000\x005\0\xe9c127.0.0.1\0"
+        let full = ask(b"\xfe\xfd\0\0\0\0\x01\0\0\0\x06\0\0\0\0")
+        assert full.view_of().starts_with(b"\0\0\0\0\x01splitnum\0\x80\0hostname\0A proxy\n?\0gametype\0SMP\0")
+        assert full.view_of().ends_with(b"\0plugins\0Gate\0map\0Gate\0numplayers\x000\0maxplayers\x005\0hostport\x0025577\0hostip\x00127.0.0.1\0\0\x01player_\0\0\0")
+    }
+}

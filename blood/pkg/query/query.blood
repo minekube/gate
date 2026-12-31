@@ -1,0 +1,104 @@
+/// The query protocol (GameSpy 4). A client first asks for a token, which only the real owner of
+/// its address receives, and then sends it along with the request for data.
+namespace gate.query
+
+priv const MAX_REPLY: u64 = 60000
+priv const TOKEN_LIFE: u64 = 30_000_000_000
+
+/// Answers queries on the UDP address `bind`, such as `0.0.0.0:25577`, until the task is cancelled.
+/// `plugins` is what the full answer shows as plugins, or empty.
+pub fn serve(bind: str, plugins: str = "") needs { gate.proxy.Players, std.sys.Net, std.sys.Clock, std.sys.Random, std.Log } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.parse(bind) catch { _ => fail std.sys.io(.Invalid, bind) }
+    let key = std.sys.Random.bytes(32) catch { e => fail std.sys.io_of(e.code, "") }
+    let fd = std.sys.bind_udp(addr)?
+    defer std.sys.Net.close_quiet(move fd)
+    let port = std.sys.Net.local_port(fd)?
+    std.Log.info("answering queries on ${addr.with_port(port).text()}")
+    let packet = std.bytes.Bytes.new()
+    while !std.tasks.scope_cancelled() {
+        packet.clear()
+        // Errors belong to one packet: too long, or the last answer reached a closed port.
+        let from = std.sys.Net.recv_from(fd, mut packet, 1472) catch { _ => continue }
+        let host = from.addr.ip().text()
+        let span = std.sys.Clock.now() / TOKEN_LIFE
+        let tokens = [token(key, host, span), token(key, host, span.saturating_sub(1))]
+        let reply = answer(packet.view_of(), tokens, addr.with_port(port), plugins)
+        if !reply.is_empty() { let _ = try std.sys.Net.send_to(fd, from.addr, reply.view_of()) }
+    }
+}
+
+priv fn token(key: Vec<u8>, host: str, span: u64) -> i32 {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(key.view_of())
+    b.push_u64_be(span)
+    b.push_str(host)
+    let h = std.crypto.sha256(b.view_of())
+    (std.bytes.load_u32_be(h, 0) & 0x7fff_ffff).to_i32()
+}
+
+/// The answer to one packet. It is empty for anything malformed, and for a wrong token.
+priv fn answer(packet: [u8], tokens: [i32; 2], own: std.sys.SocketAddr, plugins: str) -> std.bytes.Bytes needs { gate.proxy.Players } {
+    let out = std.bytes.Bytes.new()
+    if packet.len() < 7 || packet[0] != 0xfe || packet[1] != 0xfd { return out }
+    let kind = packet[2]
+    if kind != 9 && kind != 0 { return out }
+    out.push_byte(kind)
+    out.push_bytes(packet[3..7])
+    if kind == 9 {
+        put(mut out, "${tokens[0]}")
+        return out
+    }
+    let given = if packet.len() >= 11 { std.bytes.load_u32_be(packet, 7).to_i32() } else { -1 }
+    if given != tokens[0] && given != tokens[1] {
+        out.clear()
+        return out
+    }
+    let c = gate.proxy.Players.config()
+    let motd = plain(c.motd)
+    let online = "${gate.proxy.Players.count()}"
+    // Four more bytes ask for the full answer.
+    if packet.len() < 15 {
+        for s in [motd, "SMP", "Gate", online, "${c.max_players}"] { put(mut out, s) }
+        out.push_byte(own.port().to_u8())
+        out.push_byte((own.port() >> 8).to_u8())
+        put(mut out, own.ip().text())
+        return out
+    }
+    out.push_bytes(b"splitnum\0\x80\0")
+    let version = if c.version_name.is_empty() { "Gate ${gate.proto.ids.SUPPORTED}" } else { c.version_name.clone() }
+    for (name, value) in [
+        ("hostname", motd), ("gametype", "SMP"), ("game_id", "MINECRAFT"), ("version", version),
+        ("plugins", plugins.clone()), ("map", "Gate"), ("numplayers", online), ("maxplayers", "${c.max_players}"),
+        ("hostport", "${own.port()}"), ("hostip", own.ip().text()),
+    ] {
+        put(mut out, name)
+        put(mut out, value)
+    }
+    out.push_bytes(b"\0\x01player_\0\0")
+    for p in gate.proxy.Players.list() { if out.len() < MAX_REPLY { put(mut out, p.name) } }
+    out.push_byte(0)
+    out
+}
+
+/// A string in Latin-1 with a zero byte after it.
+priv fn put(mut out: std.bytes.Bytes, s: str) {
+    for c in s.chars() {
+        out.push_byte(if c == 0 || c > 255 { '?' } else { c.to_u8() })
+    }
+    out.push_byte(0)
+}
+
+/// The text without colors.
+priv fn plain(t: gate.proto.text.Text) -> str {
+    let v = std.json.Value.parse(t.json) catch { _ => return "" }
+    let out = ""
+    collect(v, mut out)
+    out
+}
+
+priv fn collect(v: std.json.Value, mut out: str) {
+    if v.as_str() is .Some(s) { out.push(s) }
+    if v.get_view("text") is .Some(s) { out.push(s.as_str() ?? "") }
+    let parts: Option<view std.json.Value> = if v.is_array() { .Some(v) } else { v.get_view("extra") }
+    if parts is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(p) { collect(p, mut out) } } }
+}
