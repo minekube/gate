@@ -12,7 +12,18 @@ test "frames survive any split, compressed or not" {
         let got: Vec<Vec<u8>> = []
         for i in 0..wire.len() {
             d.feed([wire.byte(i)])
-            while (d.next()?) is .Some(p) { got.push(p.clone()) }
+            while (d.next()?) is .Some(p) {
+                got.push(p.clone())
+                // A compressed frame can be passed on untouched.
+                if d.compressed() is .Some(f) {
+                    let e = Decoder.new(MAX_FROM_CLIENT)
+                    e.threshold = threshold
+                    e.feed(f)
+                    assert (e.next()?) == .Some(p.clone())
+                } else {
+                    assert threshold < 0 || p.len() < threshold.to_u64()
+                }
+            }
         }
         assert got.len() == 2
         assert got[0] == small

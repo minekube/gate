@@ -12,6 +12,9 @@ pub enum Error { TooLarge { len: i64 }, BadLength, BadCompression }
 pub struct Decoder {
     priv buf: std.bytes.Bytes,
     priv at: u64,
+    /// Where the last packet's frame starts, and whether it is compressed.
+    priv last: u64 = 0,
+    priv packed: bool = false,
     pub threshold: i32 = -1,
     pub max_inflated: u64,
 }
@@ -33,35 +36,43 @@ pub fn Decoder.skip(mut d: Decoder, n: u64) { d.at = std.num.min(d.at + n, d.buf
 pub fn Decoder.next(mut d: Decoder) -> Option<Vec<u8>> fails { Error } {
     while true {
         let start = d.at
-        let len = 0u64
-        let done = false
-        for i in 0..5u64 {
-            if start + i >= d.buf.len() {
-                d.compact()
-                return .None
-            }
-            let b = d.buf.byte(start + i).to_u64()
-            len |= (b & 0x7f) << (7 * i)
-            if b & 0x80 == 0 {
-                d.at = start + i + 1
-                done = true
-                break
-            }
-        }
-        if !done { fail .BadLength }
-        if len > MAX_FRAME { fail .TooLarge { len: len.to_i64() } }
-        if d.buf.len() - d.at < len {
-            d.at = start
+        let .Some((len, body)) = varint(d.buf.view_of(), start)? else {
             d.compact()
             return .None
         }
-        let body = d.buf.view_range(d.at, d.at + len).to_vec()
-        d.at += len
+        if len > MAX_FRAME { fail .TooLarge { len: len.to_i64() } }
+        if d.buf.len() - body < len {
+            d.compact()
+            return .None
+        }
+        d.at = body + len
         if len == 0 { continue }
-        let packet = if d.threshold >= 0 { inflate(body.view_of(), d.threshold, d.max_inflated)? } else { move body }
+        let data = d.buf.view_range(body, d.at)
+        d.packed = false
+        if d.threshold >= 0 && varint(data, 0)? is .Some((size, _)) { d.packed = size.to_u32().to_i32() > 0 }
+        d.last = start
+        let packet = if d.threshold >= 0 { inflate(data, d.threshold, d.max_inflated)? } else { data.to_vec() }
         if !packet.is_empty() { return .Some(move packet) }
     }
     .None
+}
+
+/// The whole frame of the packet `next` just returned, if it is compressed. It can be sent on as it is
+/// to any peer that expects a packet of this size compressed.
+pub fn Decoder.compressed(d: Decoder) -> Option<[u8]> from { d } {
+    if d.packed { .Some(d.buf.view_range(d.last, d.at)) } else { .None }
+}
+
+/// The number at `at` and where it ends, or `.None` while it is incomplete.
+priv fn varint(data: [u8], at: u64) -> Option<(u64, u64)> fails { Error } {
+    let v = 0u64
+    for i in 0..5u64 {
+        if at + i >= data.len() { return .None }
+        let b = data[at + i].to_u64()
+        v |= (b & 0x7f) << (7 * i)
+        if b & 0x80 == 0 { return .Some((v, at + i + 1)) }
+    }
+    fail .BadLength
 }
 
 priv fn Decoder.compact(mut d: Decoder) {
@@ -72,17 +83,19 @@ priv fn Decoder.compact(mut d: Decoder) {
 }
 
 priv fn inflate(body: [u8], threshold: i32, max: u64) -> Vec<u8> fails { Error } {
-    let r = gate.proto.wire.Reader.new(body)
-    let claimed = r.varint() catch { _ => fail .BadLength }
-    let rest = r.rest()
+    let .Some((value, at)) = varint(body, 0)? else { fail .BadLength }
+    let claimed = value.to_u32().to_i32()
+    let rest = body[at..body.len()]
     if claimed <= 0 {
         if rest.len() > threshold.to_u64() { fail .BadCompression }
-        return rest
+        return rest.to_vec()
     }
     let size = claimed.to_u64()
     if claimed < threshold { fail .BadCompression }
     if size > max { fail .TooLarge { len: claimed.to_i64() } }
-    let out = std.compress.deflate.inflate_zlib(rest.view_of(), std.compress.deflate.Options { max_out: size, ..std.compress.deflate.Options.default() }) catch { _ => fail .BadCompression }
+    // The size is only a claim, so little is set aside for it.
+    let options = std.compress.deflate.Options { max_out: size, size_hint: std.num.min(size, 65536), ..std.compress.deflate.Options.default() }
+    let out = std.compress.deflate.inflate_zlib(rest, options) catch { _ => fail .BadCompression }
     if out.len() != size { fail .BadCompression }
     out
 }

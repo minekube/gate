@@ -123,6 +123,18 @@ fn Conn.write(mut c: Conn, packet: [u8]) needs { gate.crypto.Sys } {
     if !c.ciphers.is_empty() { c.ciphers[1].apply(mut c.tx.slice_mut(from, to)) }
 }
 
+/// Queues the packet that was just read from `from`, without compressing it a second time.
+fn Conn.relay(mut c: Conn, packet: [u8], from: Conn) needs { gate.crypto.Sys } {
+    if c.threshold >= 0 && packet.len() >= c.threshold.to_u64() && from.rx.compressed() is .Some(frame) {
+        let at = c.tx.len()
+        c.tx.push_bytes(frame)
+        let end = c.tx.len()
+        if !c.ciphers.is_empty() { c.ciphers[1].apply(mut c.tx.slice_mut(at, end)) }
+    } else {
+        c.write(packet)
+    }
+}
+
 /// Queues a packet of `kind`. Does nothing when this version has no such packet.
 fn Conn.send(mut c: Conn, kind: gate.proto.ids.Kind, body: std.bytes.Bytes) needs { gate.crypto.Sys } {
     let out = if c.side == .ServerBound { gate.proto.ids.Side.ClientBound } else { gate.proto.ids.Side.ServerBound }

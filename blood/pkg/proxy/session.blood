@@ -864,7 +864,7 @@ priv fn Session.server_play(mut s: Session, fixed: Fixed, i: u64, kind: Option<g
     let old = s.client.protocol < gate.proto.ids.V1_20_2
     let .Some(k) = kind else {
         // While the player is still on the old server only a few packets matter.
-        if s.links[i].stage == .Play { s.client.write(packet) }
+        if s.links[i].stage == .Play { s.client.relay(packet, s.links[i].conn) }
         return
     }
     match k {
@@ -912,7 +912,7 @@ priv fn Session.server_play(mut s: Session, fixed: Fixed, i: u64, kind: Option<g
                 .PlayerListItem | .PlayerInfoUpsert | .PlayerInfoRemove if old => s.listed.note(k, body, s.client.protocol)?,
                 _ => {},
             }
-            s.client.write(packet)
+            s.client.relay(packet, s.links[i].conn)
         },
     }
 }
