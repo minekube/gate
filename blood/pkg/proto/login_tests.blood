@@ -1,0 +1,48 @@
+namespace gate.proto.login
+
+test "login start round trips on every version" {
+    let id = gate.proto.wire.Uuid { hi: 7, lo: 9 }
+    for p in gate.proto.ids.KNOWN {
+        let s = Start { name: "Notch" }
+        if p >= gate.proto.ids.V1_19_1 { s.id = id }
+        if p >= gate.proto.ids.V1_19 && p < gate.proto.ids.V1_19_3 {
+            s.key = .Some(PlayerKey { expires_ms: 5, key: [1u8, 2], signature: [3u8] })
+        }
+        let b = std.bytes.Bytes.new()
+        s.encode(mut b, p)
+        let r = gate.proto.wire.Reader.new(b.view_of())
+        assert Start.decode(mut r, p)? == s
+        assert r.left() == 0
+    }
+}
+
+test "a name over 16 characters or a cut packet is refused" {
+    let long = gate.proto.wire.Reader.new([65u8])
+    assert (try Start.decode(mut long, 47)).is_err()
+    let cut = gate.proto.wire.Reader.new([5u8, 'N'])
+    assert (try Start.decode(mut cut, 774)).is_err()
+}
+
+test "handshake keeps ports above 32767" {
+    let h = Handshake { protocol: 774, host: "play.example.com", port: 65535, next: 2 }
+    let b = std.bytes.Bytes.new()
+    h.encode(mut b)
+    let r = gate.proto.wire.Reader.new(b.view_of())
+    assert Handshake.decode(mut r)? == h
+}
+
+test "login success round trips on every version" {
+    for p in gate.proto.ids.KNOWN {
+        let s = Success { id: gate.proto.wire.Uuid { hi: 7, lo: 9 }, name: "Notch" }
+        if p >= gate.proto.ids.V1_19 {
+            s.properties = [Property { name: "textures", value: "v", signature: "s" }, Property { name: "a", value: "b" }]
+        }
+        if p >= gate.proto.ids.V26_2 { s.session = gate.proto.wire.Uuid { hi: 1, lo: 2 } }
+        if p >= gate.proto.ids.V26_4 { s.options = 3 }
+        let b = std.bytes.Bytes.new()
+        s.encode(mut b, p)
+        let r = gate.proto.wire.Reader.new(b.view_of())
+        assert Success.decode(mut r, p)? == s
+        assert r.left() == 0
+    }
+}

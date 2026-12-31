@@ -1,0 +1,165 @@
+/// Handshake, status and login packets. `decode` takes the bytes after the packet id;
+/// `encode` appends the same bytes.
+namespace gate.proto.login
+
+priv const MAX_KEY: u64 = 1024
+
+/// A signed profile property, such as the player's skin.
+@derive(Eq, Show)
+pub struct Property { pub name: str, pub value: str, pub signature: str = "" }
+
+@derive(Eq, Show)
+pub struct Handshake { pub protocol: i32, pub host: str, pub port: u16, pub next: i32 }
+
+pub fn Handshake.decode(mut r: gate.proto.wire.Reader) -> Handshake fails { gate.proto.wire.Error } {
+    let protocol = r.varint()?
+    // 26.4 clients append query properties to the host.
+    let host = r.str(if protocol >= gate.proto.ids.V26_4 { 1024 } else { gate.proto.wire.MAX_STRING })?
+    let port = r.u16()?
+    Handshake { protocol, host: move host, port, next: r.varint()? }
+}
+
+pub fn Handshake.encode(h: Handshake, mut out: std.bytes.Bytes) {
+    gate.proto.wire.put_varint(mut out, h.protocol)
+    gate.proto.wire.put_str(mut out, h.host)
+    out.push_u16_be(h.port)
+    gate.proto.wire.put_varint(mut out, h.next)
+}
+
+/// The chat signing key a 1.19 to 1.19.2 client sends when it logs in.
+@derive(Eq, Show)
+pub struct PlayerKey { pub expires_ms: i64, pub key: Vec<u8>, pub signature: Vec<u8> }
+
+@derive(Eq, Show)
+pub struct Start {
+    pub name: str,
+    pub key: Option<PlayerKey> = .None,
+    pub id: gate.proto.wire.Uuid = gate.proto.wire.Uuid {},
+}
+
+pub fn Start.decode(mut r: gate.proto.wire.Reader, protocol: i32) -> Start fails { gate.proto.wire.Error } {
+    let s = Start { name: r.str(16)? }
+    if protocol >= gate.proto.ids.V1_19 && protocol < gate.proto.ids.V1_19_3 && r.bool()? {
+        let expires_ms = r.i64()?
+        let key = r.bytes(512)?
+        s.key = .Some(PlayerKey { expires_ms, key: move key, signature: r.bytes(4096)? })
+    }
+    if protocol >= gate.proto.ids.V1_20_2 || (protocol >= gate.proto.ids.V1_19_1 && r.bool()?) {
+        s.id = r.uuid()?
+    }
+    s
+}
+
+pub fn Start.encode(s: Start, mut out: std.bytes.Bytes, protocol: i32) {
+    gate.proto.wire.put_str(mut out, s.name)
+    if protocol >= gate.proto.ids.V1_19 && protocol < gate.proto.ids.V1_19_3 {
+        gate.proto.wire.put_bool(mut out, s.key.is_some())
+        if s.key is .Some(k) {
+            out.push_u64_be(k.expires_ms.to_u64())
+            gate.proto.wire.put_bytes(mut out, k.key.view_of())
+            gate.proto.wire.put_bytes(mut out, k.signature.view_of())
+        }
+    }
+    if protocol >= gate.proto.ids.V1_20_2 {
+        gate.proto.wire.put_uuid(mut out, s.id)
+    } else if protocol >= gate.proto.ids.V1_19_1 {
+        gate.proto.wire.put_bool(mut out, !s.id.is_nil())
+        if !s.id.is_nil() { gate.proto.wire.put_uuid(mut out, s.id) }
+    }
+}
+
+@derive(Eq, Show)
+pub struct EncryptionResponse { pub secret: Vec<u8>, pub token: Vec<u8>, pub salt: Option<i64> = .None }
+
+/// The RSA exchange, used up to 26.3. 1.7 prefixes its arrays with a short, later versions a varint.
+pub fn EncryptionResponse.decode(mut r: gate.proto.wire.Reader, protocol: i32) -> EncryptionResponse fails { gate.proto.wire.Error } {
+    if protocol < gate.proto.ids.V1_8 {
+        let n = r.u16()?.to_u64()
+        let secret = r.take(n)?
+        let m = r.u16()?.to_u64()
+        return EncryptionResponse { secret: move secret, token: r.take(m)? }
+    }
+    let secret = r.bytes(MAX_KEY)?
+    let salt: Option<i64> = .None
+    if protocol >= gate.proto.ids.V1_19 && protocol < gate.proto.ids.V1_19_3 && !r.bool()? { salt = .Some(r.i64()?) }
+    EncryptionResponse { secret: move secret, token: r.bytes(MAX_KEY)?, salt }
+}
+
+pub fn encode_encryption_request(mut out: std.bytes.Bytes, protocol: i32, key: [u8], token: [u8]) {
+    gate.proto.wire.put_str(mut out, "")
+    if protocol < gate.proto.ids.V1_8 {
+        out.push_u16_be(key.len().to_u16())
+        out.push_bytes(key)
+        out.push_u16_be(token.len().to_u16())
+        out.push_bytes(token)
+    } else {
+        gate.proto.wire.put_bytes(mut out, key)
+        gate.proto.wire.put_bytes(mut out, token)
+        if protocol >= gate.proto.ids.V1_20_5 { gate.proto.wire.put_bool(mut out, true) }
+    }
+}
+
+pub fn put_properties(mut out: std.bytes.Bytes, props: Vec<Property>) {
+    gate.proto.wire.put_len(mut out, props.len())
+    for p in props {
+        gate.proto.wire.put_str(mut out, p.name)
+        gate.proto.wire.put_str(mut out, p.value)
+        gate.proto.wire.put_bool(mut out, !p.signature.is_empty())
+        if !p.signature.is_empty() { gate.proto.wire.put_str(mut out, p.signature) }
+    }
+}
+
+@derive(Eq, Show)
+pub struct Success {
+    pub id: gate.proto.wire.Uuid,
+    pub name: str,
+    pub properties: Vec<Property> = [],
+    /// 26.2 and later.
+    pub session: gate.proto.wire.Uuid = gate.proto.wire.Uuid {},
+    /// 26.4 and later: connection options to switch on once the client acknowledges.
+    pub options: u8 = 0,
+}
+
+priv const MAX_PROPERTIES: i32 = 1024
+
+pub fn read_properties(mut r: gate.proto.wire.Reader) -> Vec<Property> fails { gate.proto.wire.Error } {
+    let n = r.varint()?
+    if n < 0 || n > MAX_PROPERTIES { fail .BadLength }
+    let out: Vec<Property> = []
+    for _ in 0..n {
+        let p = Property { name: r.str(gate.proto.wire.MAX_STRING)?, value: r.str(gate.proto.wire.MAX_STRING)? }
+        if r.bool()? { p.signature = r.str(gate.proto.wire.MAX_STRING)? }
+        out.push(move p)
+    }
+    out
+}
+
+/// 1.20.5 to 1.21.1 carry a flag asking the client to disconnect on malformed packets.
+priv fn has_strict_flag(protocol: i32) -> bool {
+    protocol == gate.proto.ids.V1_20_5 || protocol == gate.proto.ids.V1_21
+}
+
+pub fn Success.encode(s: Success, mut out: std.bytes.Bytes, protocol: i32) {
+    if protocol >= gate.proto.ids.V1_16 {
+        gate.proto.wire.put_uuid(mut out, s.id)
+    } else if protocol >= gate.proto.ids.V1_7_6 {
+        gate.proto.wire.put_str(mut out, s.id.dashed())
+    } else {
+        gate.proto.wire.put_str(mut out, s.id.undashed())
+    }
+    gate.proto.wire.put_str(mut out, s.name)
+    if protocol >= gate.proto.ids.V1_19 { put_properties(mut out, s.properties) }
+    if has_strict_flag(protocol) { gate.proto.wire.put_bool(mut out, true) }
+    if protocol >= gate.proto.ids.V26_2 { gate.proto.wire.put_uuid(mut out, s.session) }
+    if protocol >= gate.proto.ids.V26_4 { out.push_byte(s.options) }
+}
+
+pub fn Success.decode(mut r: gate.proto.wire.Reader, protocol: i32) -> Success fails { gate.proto.wire.Error } {
+    let id: gate.proto.wire.Uuid = if protocol >= gate.proto.ids.V1_16 { r.uuid()? } else { gate.proto.wire.Uuid.parse(r.str(36)?)? }
+    let s = Success { id, name: r.str(16)? }
+    if protocol >= gate.proto.ids.V1_19 { s.properties = read_properties(mut r)? }
+    if has_strict_flag(protocol) { let _ = r.bool()? }
+    if protocol >= gate.proto.ids.V26_2 { s.session = r.uuid()? }
+    if protocol >= gate.proto.ids.V26_4 { s.options = r.u8()? }
+    s
+}
