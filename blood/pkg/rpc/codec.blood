@@ -1,0 +1,111 @@
+/// Protobuf messages from and to JSON, by a table of their fields. Methods only see JSON.
+namespace gate.rpc
+
+pub enum Kind {
+    Text,
+    /// A number of up to 31 bits.
+    Number,
+    Bool,
+    /// Base64 in JSON.
+    Bytes,
+    /// An enum: the names of 0, 1, 2 and so on.
+    Name { of: Vec<str> },
+    Message { fields: Vec<Field> },
+}
+
+pub struct Field { pub number: i32, pub name: str, pub kind: Kind, pub many: bool = false }
+
+priv const VARINT: i32 = 0
+priv const FIXED64: i32 = 1
+priv const SIZED: i32 = 2
+priv const FIXED32: i32 = 5
+
+/// One field as it was sent: a number, or bytes.
+priv struct Raw { number: i32, value: i32 = 0, bytes: Vec<u8> = [] }
+
+/// Writes the message `data` as a JSON object. Fields the table does not have are left out.
+priv fn decode(fields: Vec<Field>, data: [u8], mut w: std.json.Writer) fails { Refused } {
+    let sent = split(data) catch { _ => fail malformed() }
+    w.begin_object()
+    for f in fields {
+        let own = sent.filter { r => r.number == f.number }
+        if own.is_empty() { continue }
+        w.key(f.name)
+        if f.many {
+            w.begin_array()
+            for r in own { decode_value(f.kind, r, mut w)? }
+            w.end_array()
+        } else {
+            // The last one counts.
+            decode_value(f.kind, own[own.len() - 1], mut w)?
+        }
+    }
+    w.end_object()
+}
+
+priv fn malformed() -> Refused { Refused { code: .InvalidArgument, message: "malformed request message" } }
+
+priv fn split(data: [u8]) -> Vec<Raw> fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(data)
+    let out: Vec<Raw> = []
+    while r.left() > 0 {
+        let tag = r.varint()?
+        let raw = Raw { number: tag >> 3 }
+        match tag & 7 {
+            VARINT => raw.value = r.varint()?,
+            SIZED => raw.bytes = r.bytes(r.left())?,
+            FIXED64 => r.skip(8)?,
+            FIXED32 => r.skip(4)?,
+            _ => fail .BadLength,
+        }
+        out.push(move raw)
+    }
+    out
+}
+
+priv fn decode_value(kind: Kind, raw: Raw, mut w: std.json.Writer) fails { Refused } {
+    match kind {
+        .Text => w.str(std.bytes.to_str(raw.bytes.view_of()) catch { _ => fail malformed() }),
+        .Number | .Name { .. } => w.i64(raw.value.to_i64()),
+        .Bool => w.bool(raw.value != 0),
+        .Bytes => w.str(std.enc.base64_str(raw.bytes.view_of(), .Standard)),
+        .Message { fields } => decode(fields, raw.bytes.view_of(), mut w)?,
+    }
+}
+
+/// Encodes a JSON object as the message `fields` describes.
+priv fn encode(fields: Vec<Field>, v: std.json.Value, mut out: std.bytes.Bytes) {
+    for f in fields {
+        let .Some(x) = v.get_view(f.name) else { continue }
+        if !f.many { encode_value(f, x, mut out); continue }
+        for i in 0..x.len() { if x.at_view(i) is .Some(item) { encode_value(f, item, mut out) } }
+    }
+}
+
+priv fn encode_value(f: Field, v: std.json.Value, mut out: std.bytes.Bytes) {
+    match f.kind {
+        .Text => sized(f, v.as_str() ?? "", mut out),
+        .Bytes => {
+            let raw: Vec<u8> = std.enc.base64_decode_vec(v.as_str() ?? "", .Standard) ?? []
+            sized(f, raw.view_of(), mut out)
+        },
+        .Message { fields } => {
+            let b = std.bytes.Bytes.new()
+            encode(fields, v, mut b)
+            sized(f, b.view_of(), mut out)
+        },
+        .Number => number(f, (v.as_i64() ?? 0).to_i32(), mut out),
+        .Bool => number(f, if v.as_bool() ?? false { 1 } else { 0 }, mut out),
+        .Name { of } => number(f, (of.find_index { n => n == (v.as_str() ?? "") } ?? 0).to_i32(), mut out),
+    }
+}
+
+priv fn number(f: Field, n: i32, mut out: std.bytes.Bytes) {
+    gate.proto.wire.put_varint(mut out, f.number << 3 | VARINT)
+    gate.proto.wire.put_varint(mut out, n)
+}
+
+priv fn sized(f: Field, data: [u8], mut out: std.bytes.Bytes) {
+    gate.proto.wire.put_varint(mut out, f.number << 3 | SIZED)
+    gate.proto.wire.put_bytes(mut out, data)
+}

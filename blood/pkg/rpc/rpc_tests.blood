@@ -1,0 +1,73 @@
+namespace gate.rpc
+
+/// Answers `echo` with the request, and refuses when it is asked to.
+priv layer Echo: Methods {
+    fn list() -> Vec<Method> { methods() }
+    fn call(_path: str, request: std.json.Value) -> str fails { Refused } {
+        if text(request, "userName")? == "bad" { fail Refused { code: .NotFound, message: "no \"bad\"" } }
+        request.encode()
+    }
+}
+
+priv fn fields() -> Vec<Field> {
+    [
+        Field { number: 1, name: "userName", kind: .Text },
+        Field { number: 2, name: "count", kind: .Number },
+        Field { number: 3, name: "on", kind: .Bool },
+        Field { number: 4, name: "data", kind: .Bytes },
+        Field { number: 17, name: "inner", kind: .Message { fields: [Field { number: 1, name: "name", kind: .Text }] }, many: true },
+    ]
+}
+priv fn methods() -> Vec<Method> { [Method { path: "/a.B/Echo", request: fields(), reply: fields() }] }
+
+priv const JSON: str = r#"{"userName":"é","count":300,"on":true,"data":"AAE=","inner":[{"name":"x"},{}]}"#
+priv const BINARY: [u8; 22] = b"\x0a\x02\xc3\xa9\x10\xac\x02\x18\x01\x22\x02\x00\x01\x8a\x01\x03\x0a\x01x\x8a\x01\x00"
+
+test "messages turn into JSON and back" {
+    let w = std.json.Writer.new()
+    assert (try decode(fields(), BINARY, mut w)).is_ok()
+    assert (move w).finish() == JSON
+    let out = std.bytes.Bytes.new()
+    let .Ok(v) = (try std.json.Value.parse(JSON)) else { return assert false }
+    encode(fields(), v, mut out)
+    assert out.view_of() == BINARY
+    // Unknown fields of every type are skipped, cut ones refused.
+    let w = std.json.Writer.new()
+    assert (try decode(fields(), b"\x29\0\0\0\0\0\0\0\0\x35\0\0\0\0\x3a\x01z\x40\x01\x10\x05", mut w)).is_ok()
+    assert (move w).finish() == r#"{"count":5}"#
+    for bad in ["\x0a\x05a", "\x0b", "\x29a", "\x0a\x02\x08"] {
+        let w = std.json.Writer.new()
+        assert (try decode(fields(), std.bytes.of_str(bad).view_of(), mut w)).is_err()
+    }
+}
+
+priv fn ask(kind: str, body: [u8]) -> Answer needs { Methods } { answer(methods(), true, "/a.B/Echo", kind, "", body) }
+
+test "each protocol gets its own answer" {
+    provide { Echo } {
+        let json = ask("application/json; charset=utf-8", std.bytes.of_str(JSON).view_of())
+        assert json.status == 200 && json.content_type == "application/json" && json.body.view_of() == std.bytes.of_str(JSON).view_of() && json.outcome is .None
+        assert ask("application/proto", BINARY).body.view_of() == BINARY
+        assert ask("application/json", b"").body.view_of() == b"{}"
+        let grpc = ask("application/grpc", b"\0\0\0\0\x03\x0a\x01x")
+        assert grpc.body.view_of() == b"\0\0\0\0\x03\x0a\x01x" && grpc.outcome is .Some((0, _))
+
+        let bad = ask("application/json", b"{\"user_name\":\"bad\"}")
+        assert bad.status == 404 && bad.body.view_of() == b"{\"code\":\"not_found\",\"message\":\"no \\\"bad\\\"\"}"
+        let bad = ask("application/grpc", b"\0\0\0\0\x05\x0a\x03bad")
+        assert bad.status == 200 && bad.body.is_empty() && bad.outcome is .Some((5, _))
+        // Compressed, cut and too long gRPC messages.
+        assert ask("application/grpc", b"\x01\0\0\0\0").outcome is .Some((12, _))
+        assert ask("application/grpc", b"\0\0\0\0\x09a").outcome is .Some((3, _)) && ask("application/grpc", b"").outcome is .Some((3, _))
+        assert ask("application/json", b"[]").status == 400 && ask("application/json", b"{").status == 400 && ask("application/json", b"{\"userName\":1}").status == 400
+    }
+}
+
+test "requests nobody serves are refused" {
+    provide { Echo } {
+        assert answer(methods(), true, "/a.B/Other", "application/json", "", b"").status == 404
+        assert answer(methods(), false, "/a.B/Echo", "", "", b"").status == 405
+        assert ask("text/plain", b"").status == 415
+        assert answer(methods(), true, "/a.B/Echo", "application/json", "gzip", b"").status == 501
+    }
+}

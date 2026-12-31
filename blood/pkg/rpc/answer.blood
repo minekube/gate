@@ -1,0 +1,137 @@
+/// One request in any of the three protocols, and its answer.
+namespace gate.rpc
+
+/// One method: its path, such as `/package.Service/Method`, and its two messages.
+pub struct Method { pub path: str, pub request: Vec<Field>, pub reply: Vec<Field> }
+
+/// What a server answers.
+pub shareable service Methods {
+    fn list() -> Vec<Method>
+    /// Runs a method of `list`. The request and the reply are JSON objects.
+    fn call(path: str, request: std.json.Value) -> str fails { Refused }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Code { InvalidArgument, NotFound, AlreadyExists, FailedPrecondition, Unimplemented, Internal }
+
+/// Why a method did not do what it was asked for.
+pub struct Refused { pub code: Code, pub message: str }
+
+/// The number gRPC has for it, its name, and the HTTP status Connect uses.
+priv fn Code.facts(c: Code) -> (i32, str, u16) {
+    match c {
+        .InvalidArgument => (3, "invalid_argument", 400),
+        .NotFound => (5, "not_found", 404),
+        .AlreadyExists => (6, "already_exists", 409),
+        .FailedPrecondition => (9, "failed_precondition", 400),
+        .Unimplemented => (12, "unimplemented", 501),
+        .Internal => (13, "internal", 500),
+    }
+}
+
+priv struct Answer {
+    status: u16,
+    content_type: str = "",
+    /// One more header, such as `allow`.
+    extra: Option<(str, str)> = .None,
+    body: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Set for gRPC, which reports the outcome after the body.
+    outcome: Option<(i32, str)> = .None,
+}
+
+priv fn answer(methods: Vec<Method>, post: bool, path: str, content_type: str, encoding: str, body: [u8]) -> Answer needs { Methods } {
+    let .Some(m) = methods.find { m => m.path == path } else { return Answer { status: 404 } }
+    if !post { return Answer { status: 405, extra: .Some(("allow", "POST")) } }
+    let end = content_type.find(";") ?? content_type.len()
+    let media = content_type[0..end].trim().lower()
+    let grpc = media.starts_with("application/grpc")
+    let binary = match media {
+        "application/json" | "application/grpc+json" => false,
+        "application/proto" | "application/grpc" | "application/grpc+proto" => true,
+        _ => return Answer { status: 415, extra: .Some(("accept-post", "application/grpc, application/grpc+json, application/grpc+proto, application/json, application/proto")) },
+    }
+    let out = Answer { status: 200, content_type: move media }
+    let done: Result<std.bytes.Bytes, Refused> = try {
+        let data = if grpc { message(body)? } else { body }
+        if !grpc && encoding != "" && encoding != "identity" {
+            fail Refused { code: .Unimplemented, message: "unknown compression \"$encoding\"" }
+        }
+        run(m, binary, data)?
+    }
+    match done {
+        .Ok(reply) => {
+            if grpc {
+                out.body.push_byte(0)
+                out.body.push_u32_be(reply.len().to_u32())
+                out.outcome = .Some((0, ""))
+            }
+            out.body.push_bytes(reply.view_of())
+        },
+        .Err(e) => {
+            let (number, name, status) = e.code.facts()
+            if grpc {
+                out.outcome = .Some((number, e.message.clone()))
+            } else {
+                out.status = status
+                out.content_type = "application/json"
+                let w = std.json.Writer.new()
+                w.object { mut o =>
+                    o.field_str("code", name)
+                    o.field_str("message", e.message)
+                }
+                out.body.push_str((move w).finish())
+            }
+        },
+    }
+    out
+}
+
+/// The only message in a gRPC body.
+priv fn message(body: [u8]) -> [u8] from { body } fails { Refused } {
+    if body.len() < 5 || std.bytes.load_u32_be(body, 1).to_u64() != body.len() - 5 { fail malformed() }
+    if body[0] != 0 { fail Refused { code: .Unimplemented, message: "compressed messages are not supported" } }
+    body[5..body.len()]
+}
+
+priv fn run(m: Method, binary: bool, data: [u8]) -> std.bytes.Bytes needs { Methods } fails { Refused } {
+    let text = std.bytes.Bytes.new()
+    if binary {
+        let w = std.json.Writer.new()
+        decode(m.request, data, mut w)?
+        text.push_str((move w).finish())
+    } else {
+        text.push_bytes(data)
+        if data.is_empty() { text.push_str("{}") }
+    }
+    let request = std.json.Value.parse_bytes(text.view_of()) catch { _ => fail Refused { code: .InvalidArgument, message: "the request is no JSON" } }
+    if !request.is_object() { fail Refused { code: .InvalidArgument, message: "the request must be a JSON object" } }
+    let reply = Methods.call(m.path, request)?
+    let out = std.bytes.Bytes.new()
+    if binary {
+        let v = std.json.Value.parse(reply) catch { _ => fail Refused { code: .Internal, message: "the reply is no JSON" } }
+        encode(m.reply, v, mut out)
+    } else {
+        out.push_str(reply)
+    }
+    out
+}
+
+/// A text field of a request, or an empty text when it is missing. JSON requests may also write
+/// `ifMatch` as `if_match`.
+pub fn text(request: std.json.Value, name: str) -> str fails { Refused } {
+    let found = request.get_view(name)
+    if found is .None { found = request.get_view(underscored(name)) }
+    let .Some(v) = found else { return "" }
+    if v.is_null() { return "" }
+    v.as_str() ?? fail Refused { code: .InvalidArgument, message: "$name must be a string" }
+}
+
+priv fn underscored(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b >= 'A' && b <= 'Z' { out.push_byte('_') }
+        out.push_byte(if b >= 'A' && b <= 'Z' { b | 0x20 } else { b })
+    }
+    out
+}
