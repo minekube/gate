@@ -1,4 +1,4 @@
-/// The messages of Gate's `gate_service.proto`, except Bedrock and `RequestCookie`.
+/// The messages of Gate's `gate_service.proto`, except Bedrock.
 namespace gate.api
 
 priv const SERVICE: str = "/minekube.gate.v1.GateService/"
@@ -23,6 +23,7 @@ priv fn methods() -> Vec<gate.rpc.Method> {
         method("ConnectPlayer", [field(1, "player"), field(2, "server")], []),
         method("DisconnectPlayer", [field(1, "player"), field(2, "reason")], []),
         method("StoreCookie", [field(1, "player"), field(2, "key"), field(3, "payload", .Bytes)], []),
+        method("RequestCookie", [field(1, "player"), field(2, "key")], [field(1, "payload", .Bytes)]),
         method("GetStatus", [], [
             field(1, "version"),
             field(2, "mode", .Name { of: ["PROXY_MODE_UNSPECIFIED", "PROXY_MODE_CLASSIC", "PROXY_MODE_LITE"] }),

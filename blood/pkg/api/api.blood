@@ -88,25 +88,34 @@ priv fn run(name: str, q: std.json.Value, version: str, mut w: std.json.Writer) 
                     found = true
                 }
             }
-            if !found { fail refuse(.NotFound, "server not found with name \"$name\" and address \"$address\"") }
+            if !found { fail refuse(.NotFound, if address.is_empty() { "server not found by name" } else if name.is_empty() { "server not found by address" } else { "server not found with name \"$name\" and address \"$address\"" }) }
         },
         "ConnectPlayer" => {
             let p = player(gate.rpc.text(q, "player")?)?
             let .Some(server) = gate.proxy.Players.config().server(gate.rpc.text(q, "server")?) else { fail refuse(.NotFound, "server not found") }
-            if p.server != server.name { move_player(p, server.name)? }
+            gate.proxy.Players.move_to(p.id, server.name, std.time.millis(gate.proxy.Players.config().connect_timeout_ms.to_i64() * 2)) catch { e => fail refuse(.FailedPrecondition, e.why) }
         },
         "DisconnectPlayer" => {
             let p = player(gate.rpc.text(q, "player")?)?
-            gate.proxy.Players.kick(p.id, gate.proto.text.Text.parse(gate.rpc.text(q, "reason")?))
+            let reason = gate.rpc.text(q, "reason")?.trim().clone()
+            if reason.starts_with("{") && (try std.json.Value.parse(reason)).is_err() { fail refuse(.InvalidArgument, "could not parse reason: invalid JSON") }
+            gate.proxy.Players.kick(p.id, gate.proto.text.Text.parse(reason))
         },
-        // Clients before 1.20.5 have no cookies and nothing happens.
         "StoreCookie" => {
             let p = player(gate.rpc.text(q, "player")?)?
-            let key = gate.rpc.text(q, "key")?
-            if gate.proto.play.cookie_key(key) is .None { fail refuse(.InvalidArgument, "invalid key: $key") }
-            let data: Vec<u8> = std.enc.base64_decode_vec(gate.rpc.text(q, "payload")?, .Standard) ?? fail refuse(.InvalidArgument, "payload must be base64")
-            if data.len() > 5120 { fail refuse(.FailedPrecondition, "a cookie holds at most 5120 bytes") }
+            let key = cookie_key(p, gate.rpc.text(q, "key")?)?
+            // JSON clients may leave out the padding or use the letters for URLs.
+            let payload = gate.rpc.text(q, "payload")?.replace("-", "+").replace("_", "/")
+            while payload.len() % 4 != 0 { payload.push("=") }
+            let data: Vec<u8> = std.enc.base64_decode_vec(payload, .Standard) ?? fail refuse(.InvalidArgument, "payload must be base64")
+            if data.len() > gate.proto.play.MAX_COOKIE { fail refuse(.FailedPrecondition, "cookie payload size exceeds 5 kiB") }
             gate.proxy.Players.act(p.id, .StoreCookie { key, data })
+        },
+        "RequestCookie" => {
+            let p = player(gate.rpc.text(q, "player")?)?
+            let key = cookie_key(p, gate.rpc.text(q, "key")?)?
+            let data = gate.proxy.Players.cookie(p.id, key, COOKIE_WAIT) catch { e => fail refuse(.FailedPrecondition, e.why) }
+            w.field_str("payload", std.enc.base64_str(data.view_of(), .Standard))
         },
         "GetStatus" => {
             let c = gate.proxy.Players.config()
@@ -162,16 +171,15 @@ priv fn player(who: str) -> gate.proxy.Online needs { gate.proxy.Players } fails
     found ?? fail refuse(.NotFound, "player not found")
 }
 
-/// Moves a player and waits until they are there.
-priv fn move_player(p: gate.proxy.Online, server: str) needs { gate.proxy.Players, std.sys.Clock, std.tasks.Tasks } fails { gate.rpc.Refused } {
-    gate.proxy.Players.connect(p.id, server)
-    let until = std.sys.Clock.now() + gate.proxy.Players.config().connect_timeout_ms * 1_000_000
-    while std.sys.Clock.now() < until {
-        std.tasks.sleep(std.time.millis(50)) catch { _ => break }
-        let .Some(now) = gate.proxy.Players.find(p.name) else { fail refuse(.FailedPrecondition, "the player left") }
-        if now.server == server { return }
-    }
-    fail refuse(.FailedPrecondition, "the player did not reach $server")
+/// How long a client has to answer.
+priv const COOKIE_WAIT: std.time.Duration = std.time.seconds(10)
+
+/// `key` with its namespace, if the player's client has cookies at all.
+priv fn cookie_key(p: gate.proxy.Online, key: str) -> str fails { gate.rpc.Refused } {
+    let at = key.find(":") ?? key.len()
+    if at == key.len() || key[at + 1..key.len()].contains(":") { fail refuse(.InvalidArgument, "invalid key: count of \":\" must be 1") }
+    if p.protocol < gate.proto.ids.V1_20_5 { fail refuse(.FailedPrecondition, "player version must be at least 1.20.5 to use cookies") }
+    gate.proto.play.cookie_key(key) ?? fail refuse(.FailedPrecondition, "invalid key: $key")
 }
 
 /// Letters, digits and inside also `-`, `_` and `.`, at most 63 of them.
