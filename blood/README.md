@@ -14,8 +14,7 @@ This is an early port. Blood itself is pre-alpha.
 - It was tried with scripted clients and servers on 23 versions from 1.7 to 26.1, and with bots on
   real Paper servers from 1.8.8 to 26.1.2.
 - On 26.4.1 the official client joined two Paper servers through it, moved between them and wrote in
-  chat, in online mode with a stand-in for Mojang's session server. On 26.2 and 26.3 only the packet
-  ids were compared.
+  chat. A player with a real account joined, too. On 26.2 and 26.3 only the packet ids were compared.
 - Bedrock Edition was tried with a scripted client through Geyserite, Geyserlite and Geyser, without real
   Xbox accounts.
 - Connect was tried with scripted networks and with the server and client of Connect's Go module, never
