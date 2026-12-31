@@ -3,6 +3,7 @@ package codec
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -220,4 +221,35 @@ func TestDecoder_StatusResponse_WithArbitraryExtraBytes(t *testing.T) {
 	res, ok := ctx.Packet.(*packet.StatusResponse)
 	require.True(t, ok)
 	assert.Equal(t, status, res.Status)
+}
+
+// The packet limiter and the telemetry count BytesRead, so it must be the size of
+// the frame on the wire, also when the payload is compressed.
+func TestDecoder_BytesReadIsFrameSize(t *testing.T) {
+	for name, threshold := range map[string]int{
+		"no compression":              -1,
+		"compressed":                  16,
+		"below compression threshold": 4096,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var wire bytes.Buffer
+			enc := NewEncoder(&wire, proto.ClientBound, logr.Discard())
+			enc.SetProtocol(version.Minecraft_1_21.Protocol)
+			enc.SetState(state.Status)
+			dec := NewDecoder(&wire, proto.ClientBound, logr.Discard())
+			dec.SetProtocol(version.Minecraft_1_21.Protocol)
+			dec.SetState(state.Status)
+			if threshold >= 0 {
+				require.NoError(t, enc.SetCompression(threshold, -1))
+				dec.SetCompressionThreshold(threshold)
+			}
+			_, err := enc.WritePacket(&packet.StatusResponse{Status: strings.Repeat("status ", 100)})
+			require.NoError(t, err)
+
+			size := wire.Len()
+			ctx, err := dec.Decode()
+			require.NoError(t, err)
+			require.Equal(t, size, ctx.BytesRead)
+		})
+	}
 }
