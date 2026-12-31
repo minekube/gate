@@ -1,0 +1,12 @@
+namespace gate.proto.ids
+
+test "the table answers like the row search" {
+    for p in KNOWN {
+        for s in [State.Handshake, .Status, .Login, .Config, .Play] {
+            for side in [Side.ServerBound, .ClientBound] {
+                let t = Table.new(s, side, p)
+                for id in 0..200i32 { assert t.kind(id) == kind_of(s, side, p, id) }
+            }
+        }
+    }
+}
