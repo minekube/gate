@@ -454,8 +454,21 @@ func (c *minecraftConn) Write(payload []byte) (err error) {
 // collects a burst and stays far below a tick (50ms) and any network RTT.
 const coalescedFlushDelay = time.Millisecond
 
+// ForwardCoalesced is WriteCoalesced for a received packet that did not change.
+// It reuses the packet's zlib stream if both connections use compression.
+func ForwardCoalesced(to PacketWriter, pc *proto.PacketContext) error {
+	if c, ok := to.(*minecraftConn); ok {
+		return c.writeCoalesced(pc.Payload, pc.Compressed)
+	}
+	return to.WriteCoalesced(pc.Payload)
+}
+
 func (c *minecraftConn) WriteCoalesced(payload []byte) (err error) {
-	if err = c.BufferPayload(payload); err != nil {
+	return c.writeCoalesced(payload, nil)
+}
+
+func (c *minecraftConn) writeCoalesced(payload, compressed []byte) (err error) {
+	if err = c.bufferPayload(payload, compressed); err != nil {
 		return err
 	}
 	if c.coalescedFlushPending.CompareAndSwap(false, true) {
@@ -540,12 +553,20 @@ func (c *minecraftConn) queuePlayPacket(packet proto.Packet) (bool, error) {
 
 // BufferPayload writes payload (containing packet id + data) to the connection's write buffer.
 func (c *minecraftConn) BufferPayload(payload []byte) (err error) {
+	return c.bufferPayload(payload, nil)
+}
+
+func (c *minecraftConn) bufferPayload(payload, compressed []byte) (err error) {
 	c.codecMu.RLock()
 	if c.isClosed() {
 		c.codecMu.RUnlock()
 		return ErrClosedConn
 	}
-	_, err = c.wr.Write(payload)
+	if w, ok := c.wr.(*writer); ok && compressed != nil {
+		_, err = w.WriteCompressed(payload, compressed)
+	} else {
+		_, err = c.wr.Write(payload)
+	}
 	if err == nil && c.isClosed() {
 		err = ErrClosedConn
 	}

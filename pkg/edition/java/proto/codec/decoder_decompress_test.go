@@ -20,13 +20,13 @@ func TestDecompressServerboundCapTighterThanClientbound(t *testing.T) {
 
 	sb := NewDecoder(bytes.NewReader(nil), proto.ServerBound, logr.Discard())
 	sb.SetCompressionThreshold(256)
-	_, err := sb.decompress(claimed, bytes.NewReader(nil))
+	_, _, err := sb.decompress(claimed, bytes.NewBuffer(nil))
 	require.Error(t, err, "serverbound decompress should reject a claim over the serverbound cap")
 	require.Contains(t, err.Error(), "exceeds")
 
 	cb := NewDecoder(bytes.NewReader(nil), proto.ClientBound, logr.Discard())
 	cb.SetCompressionThreshold(256)
-	_, err = cb.decompress(claimed, bytes.NewReader(nil))
+	_, _, err = cb.decompress(claimed, bytes.NewBuffer(nil))
 	// The claim is under the clientbound cap, so it passes the size check (and
 	// then fails on the empty zlib stream — a different error, not the cap).
 	if err != nil {

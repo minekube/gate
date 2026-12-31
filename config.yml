@@ -118,6 +118,8 @@ config:
     threshold: 256
     # Indicates what zlib compression level Gate should use.
     # It goes from -1 to 9 where zero means no compression and -1 the default.
+    # With -1, packets from servers that are already compressed and that Gate does
+    # not change are passed on as they are, which saves CPU.
     level: -1
   # The time Gate waits to connect to a server before timing out.
   #
