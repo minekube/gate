@@ -110,6 +110,9 @@ struct Session {
     header: bool = false,
     meter: Meter = Meter {},
     lite: Lite = Lite {},
+    /// What this session is finding out for others, too, and whether it waits for another one.
+    flight: str = "",
+    waiting: bool = false,
     forge: Forge = Forge {},
     /// Before 1.13: the command name the client wants completed and the server was asked about.
     asked: str = "",
@@ -1273,6 +1276,7 @@ fn Session.receive(mut s: Session, fixed: Fixed, move mail: Mail) needs { Events
             })
         },
         .Resolved { link, attempt, addresses } => s.resolved(fixed, link, attempt, addresses),
+        .LookAgain => if s.waiting && !s.client.closing { if s.lite.on { s.lite_look(fixed) } else { s.forge_look(fixed) } },
         .Say(message) => s.act(.Message { text: move message }),
         .Move(server) => if s.stage == .Online {
             s.move_to(fixed, server)
@@ -1318,6 +1322,7 @@ fn Session.ended(mut s: Session) needs { Events, Hub, std.Log } {
         s.lite.counted = false
         Hub.closed(s.lite.backend)
     }
+    if !s.flight.is_empty() { Hub.landed(s.flight) }
     if s.registered {
         s.registered = false
         Hub.leave(s.player.profile.id, s.at)

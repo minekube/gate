@@ -1,0 +1,17 @@
+namespace gate.proxy
+
+test "one session finds out for all" {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live } {
+        let a = Address { worker: 0, slot: 0, turn: 1 }
+        let b = Address { worker: 0, slot: 1, turn: 2 }
+        assert Hub.look_up("k", 1, a) is .Yours && Hub.look_up("k", 1, b) is .Wait && Hub.look_up("other", 1, b) is .Yours
+        Hub.remember("k", .Some("x"), 10, 1)
+        let told = Hub.collect(0)
+        assert told.len() == 1 && told[0].to == b && told[0].mail is .LookAgain
+        assert Hub.look_up("k", 2, b) is .Known { answer: .Some("x") }
+        // The first one leaves without an answer, so the next takes over.
+        assert Hub.look_up("k", 20, a) is .Yours && Hub.look_up("k", 20, b) is .Wait
+        Hub.landed("k")
+        assert Hub.collect(0).len() == 1 && Hub.look_up("k", 20, b) is .Yours
+    }
+}

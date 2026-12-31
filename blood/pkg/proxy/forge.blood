@@ -45,6 +45,7 @@ struct Forge {
     /// The client's ping, if it did not wait for that answer.
     ping: Vec<u8> = [],
     left: Vec<str> = [],
+    server: str = "",
     host: str = "",
     key: str = "",
     until: u64 = 0,
@@ -242,18 +243,30 @@ priv fn Session.forge_next(mut s: Session, fixed: Fixed) needs { Events, Hub, ga
         s.forge.left.retain { n => n != name }
         let .Some(server) = fixed.config.server(name) else { continue }
         s.forge.key = "mods|${server.address}|${s.forge.host}|${s.client.protocol}"
-        if Hub.recall(s.forge.key, now) is .Some(known) {
-            if known is .Some(m) {
-                s.forge_tell(m)
-                return
-            }
-            continue
-        }
-        s.dial(fixed, 0, server.name, server.address)
-        s.links[0].deadline = now + MODS_TIMEOUT
-        return
+        s.forge.server = move name
+        if s.forge_try(fixed) { return }
     }
     s.forge_tell(NO_MODS)
+}
+
+/// Turns to the server of `s.forge.server`. Answers `false` when it is known to have no mods.
+priv fn Session.forge_try(mut s: Session, fixed: Fixed) -> bool needs { Events, Hub, gate.crypto.Sys, std.sys.Clock } {
+    let .Some(server) = fixed.config.server(s.forge.server) else { return false }
+    match s.look_up(s.forge.key) {
+        .Known { answer: .Some(m) } => s.forge_tell(m),
+        .Known { answer: .None } => return false,
+        .Wait => {},
+        .Yours => {
+            s.dial(fixed, 0, server.name, server.address)
+            s.links[0].deadline = std.sys.Clock.now() + MODS_TIMEOUT
+        },
+    }
+    true
+}
+
+/// Goes on with the server another session was asking.
+fn Session.forge_look(mut s: Session, fixed: Fixed) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock } {
+    if !s.forge_try(fixed) { s.forge_next(fixed) }
 }
 
 /// Sends the answer that waited for the mods.
@@ -296,8 +309,7 @@ fn Session.forge_status(mut s: Session, fixed: Fixed, body: [u8]) needs { Events
 /// Keeps what the server in use told, `.None` for no mods or no answer, and goes on.
 fn Session.forge_learned(mut s: Session, fixed: Fixed, mods: Option<str>) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock } {
     s.drop_link(0)
-    let now = std.sys.Clock.now()
-    Hub.remember(s.forge.key, mods, now + MODS_TTL, now)
+    s.learned(mods, MODS_TTL)
     if mods is .Some(m) { s.forge_tell(m) } else { s.forge_next(fixed) }
 }
 

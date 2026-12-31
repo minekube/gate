@@ -55,20 +55,7 @@ priv fn Session.lite_next(mut s: Session, fixed: Fixed) needs { Hub, gate.crypto
         let backend = s.lite.left[i].clone()
         s.lite.left.retain { b => b != backend }
         s.lite.backend = backend.clone()
-        if s.lite.status && r.cache_ping_ms > 0 {
-            if Hub.recall(s.ping_key(), now) is .Some(known) {
-                if known is .Some(json) {
-                    s.lite_answer(json)
-                    return
-                }
-                continue
-            }
-        }
-        // A player's next packets are for the server. A ping waits for its answer.
-        s.client.held = true
-        s.lite.started = now
-        s.dial(fixed, 0, backend, backend)
-        return
+        if s.lite_try(fixed) { return }
     }
     if !s.lite.status {
         std.Log.info("no server of route ${s.lite.host} answers, for ${s.player.address}")
@@ -79,6 +66,31 @@ priv fn Session.lite_next(mut s: Session, fixed: Fixed) needs { Hub, gate.crypto
     } else {
         s.client.closing = true
     }
+}
+
+/// Turns to the server just picked. Answers `false` when it is known to be down.
+priv fn Session.lite_try(mut s: Session, fixed: Fixed) -> bool needs { Hub, gate.crypto.Sys, std.sys.Clock } {
+    // A player's next packets are for the server. A ping waits for its answer.
+    s.client.held = true
+    if s.lite.status && s.lite.route.cache_ping_ms > 0 {
+        match s.look_up(s.ping_key()) {
+            .Known { answer: .Some(json) } => {
+                s.lite_answer(json)
+                return true
+            },
+            .Known { answer: .None } => return false,
+            .Wait => return true,
+            .Yours => {},
+        }
+    }
+    s.lite.started = std.sys.Clock.now()
+    s.dial(fixed, 0, s.lite.backend, s.lite.backend)
+    true
+}
+
+/// Goes on with the server another session was asking.
+fn Session.lite_look(mut s: Session, fixed: Fixed) needs { Hub, gate.crypto.Sys, std.sys.Clock, std.Log } {
+    if !s.lite_try(fixed) { s.lite_next(fixed) }
 }
 
 priv fn Session.ping_key(s: Session) -> str { "${s.lite.backend}|${s.lite.handshake.protocol}" }
@@ -137,21 +149,14 @@ fn Session.lite_status(mut s: Session, fixed: Fixed, body: [u8]) needs { Hub, ga
     let json = r.str(gate.proto.wire.MAX_STRING * 4)?
     let now = std.sys.Clock.now()
     Hub.measured(s.lite.backend, now - s.lite.started, now)
-    s.lite_remember(fixed, .Some(json.clone()))
+    s.learned(.Some(json.clone()), s.lite.route.cache_ping_ms * MS)
     s.drop_link(0)
     s.lite_answer(json)
-}
-
-priv fn Session.lite_remember(s: Session, fixed: Fixed, answer: Option<str>) needs { Hub, std.sys.Clock } {
-    let ttl = s.lite.route.cache_ping_ms
-    if ttl == 0 { return }
-    let now = std.sys.Clock.now()
-    Hub.remember(s.ping_key(), answer, now + ttl * MS, now)
 }
 
 /// The server is out of reach or hung up before the connections were joined.
 fn Session.lite_failed(mut s: Session, fixed: Fixed) needs { Hub, gate.crypto.Sys, std.sys.Clock, std.Log } {
     s.drop_link(0)
-    if s.lite.status { s.lite_remember(fixed, .None) }
+    s.learned(.None, s.lite.route.cache_ping_ms * MS)
     s.lite_next(fixed)
 }

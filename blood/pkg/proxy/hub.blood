@@ -56,6 +56,8 @@ priv enum Mail {
     Authenticated { profile: Profile },
     AuthFailed { error: AuthError },
     Resolved { link: u64, attempt: u64, addresses: Vec<str> },
+    /// What this session waits for may be known now.
+    LookAgain,
     Say { message: gate.proto.text.Text },
     Move { server: str },
     Kick { reason: gate.proto.text.Text },
@@ -126,7 +128,9 @@ priv shareable service Hub {
     fn closed(backend: str)
     fn measured(backend: str, ns: u64, now: u64)
     fn remember(key: str, answer: Option<str>, until: u64, now: u64)
-    fn recall(key: str, now: u64) -> Option<Option<str>>
+    /// What `remember` kept. If that is nothing, only one session is told to find out.
+    fn look_up(key: str, now: u64, by: Address) -> Lookup
+    fn landed(key: str)
     fn submit(move job: Job)
     /// Waits for work. `.None` once the proxy stops.
     fn next_job() -> Option<Job>
@@ -151,6 +155,8 @@ struct Shared {
     connects: Quota = Quota {},
     logins: Quota = Quota {},
     balance: Balance = Balance {},
+    /// What sessions are finding out, and who else waits for it.
+    flights: Map<str, Vec<Address>> = Map.new(),
     config: Config = Config {},
     /// Counts the changes to `config`.
     edition: u64 = 1,
@@ -367,9 +373,13 @@ pub layer gate.proxy.Players.Live: Players, Hub needs { std.sys.Net } {
     fn closed(backend: str) { shared.with_mutex { mut s => s.balance.closed(backend) } }
     fn measured(backend: str, ns: u64, now: u64) { shared.with_mutex { mut s => s.balance.measured(backend, ns, now) } }
     fn remember(key: str, answer: Option<str>, until: u64, now: u64) {
-        shared.with_mutex { mut s => s.balance.remember(key, answer, until, now) }
+        shared.with_mutex { mut s =>
+            s.balance.remember(key, answer, until, now)
+            s.landed(key)
+        }
     }
-    fn recall(key: str, now: u64) -> Option<Option<str>> { shared.with_mutex { mut s => s.balance.recall(key, now) } }
+    fn look_up(key: str, now: u64, by: Address) -> Lookup { shared.with_mutex { mut s => s.look_up(key, now, by) } }
+    fn landed(key: str) { shared.with_mutex { mut s => s.landed(key) } }
     fn online() -> u64 { shared.with_mutex { mut s => s.online.len() } }
     fn everyone() -> Vec<Online> { shared.with_mutex { mut s => s.online.clone() } }
     fn submit(move job: Job) { let _ = std.sync.Channel.try_send(jobs, move job) }
