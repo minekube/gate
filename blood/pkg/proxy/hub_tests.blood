@@ -1,0 +1,47 @@
+namespace gate.proxy
+
+priv fn id(n: u64) -> gate.proto.wire.Uuid { gate.proto.wire.Uuid { hi: n, lo: n } }
+priv fn at(n: u64) -> Address { Address { worker: n % 2, slot: n, turn: 1 } }
+
+test "names and ids are held by one session at a time" {
+    provide { gate.proxy.Players.Live } {
+        assert Hub.enter(id(1), "Notch", at(1)) is .None
+        assert Hub.enter(id(2), "notch", at(2)) is .Some(_)
+        assert Hub.enter(id(1), "Other", at(2)) is .Some(_)
+        assert Hub.enter(id(2), "Jeb", at(2)) is .None
+        assert Hub.enter(id(3), "Dinnerbone", at(3)) is .None
+        Hub.moved(id(3), "lobby")
+        // A stale session must not remove the one that replaced it.
+        Hub.leave(id(1), at(9))
+        assert Players.count() == 3
+        Hub.leave(id(1), at(1))
+        assert Players.count() == 2
+        assert Players.find("NOTCH") is .None
+        let .Some(found) = Players.find("dinnerbone") else { return assert false }
+        assert found.server == "lobby"
+        assert Hub.enter(id(1), "Notch", at(1)) is .None
+    }
+}
+
+test "messages reach the player's own loop" {
+    provide { gate.proxy.Players.Live } {
+        let _ = Hub.enter(id(1), "A", at(1))
+        let _ = Hub.enter(id(2), "B", at(2))
+        Players.broadcast(gate.proto.text.Text.plain("hi"))
+        Players.kick(id(2), gate.proto.text.Text.plain("bye"))
+        Players.kick(id(7), gate.proto.text.Text.plain("nobody"))
+        assert Hub.collect(1).len() == 1
+        assert Hub.collect(0).len() == 2
+        assert Hub.collect(0).len() == 0
+    }
+}
+
+test "stopping ends the job queue" {
+    provide { gate.proxy.Players.Live } {
+        Hub.submit(Job.Resolve { from: at(1), link: 0, attempt: 1, host: "a" })
+        assert Hub.next_job() is .Some(_)
+        Players.stop()
+        assert Hub.stopping()
+        assert Hub.next_job() is .None
+    }
+}

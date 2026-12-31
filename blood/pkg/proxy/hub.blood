@@ -1,0 +1,207 @@
+/// What the event loops share: who is online, messages between loops and jobs that may block.
+namespace gate.proxy
+
+/// One online player, as `Players` lists them.
+pub struct Online {
+    pub id: gate.proto.wire.Uuid,
+    pub name: str,
+    pub server: str,
+    priv at: Address,
+}
+
+/// Acts on players from anywhere: hooks, commands or your own tasks.
+pub shareable service Players {
+    fn count() -> u64
+    fn list() -> Vec<Online>
+    fn find(name: str) -> Option<Online>
+    /// Shows `message` in the player's chat. A player who left meanwhile is ignored.
+    fn send(id: gate.proto.wire.Uuid, message: gate.proto.text.Text)
+    fn broadcast(message: gate.proto.text.Text)
+    /// Moves the player to `server`, as `/server` does.
+    fn connect(id: gate.proto.wire.Uuid, server: str)
+    fn kick(id: gate.proto.wire.Uuid, reason: gate.proto.text.Text)
+    /// Disconnects everybody and makes `run` return.
+    fn stop()
+}
+
+/// Names a session. `turn` tells a reused slot from the one that was meant.
+@derive(Copy, Eq)
+priv struct Address { worker: u64, slot: u64, turn: u64 }
+
+priv enum Mail {
+    Authenticated { profile: Profile },
+    AuthFailed { error: AuthError },
+    Resolved { link: u64, attempt: u64, addresses: Vec<str> },
+    Say { message: gate.proto.text.Text },
+    Move { server: str },
+    Kick { reason: gate.proto.text.Text },
+}
+
+priv struct Letter { to: Address, mail: Mail }
+
+priv enum Job {
+    Authenticate { from: Address, name: str, server_id: str, address: str },
+    Resolve { from: Address, link: u64, attempt: u64, host: str },
+}
+
+priv shareable service Hub {
+    /// Called once by each loop before it accepts anyone.
+    fn open_box(worker: u64, move waker: std.sys.Waker)
+    fn post(to: Address, move mail: Mail)
+    fn collect(worker: u64) -> Vec<Letter>
+    /// Claims the player's name and id. Answers who already holds one of them otherwise.
+    fn enter(id: gate.proto.wire.Uuid, name: str, at: Address) -> Option<Address>
+    fn moved(id: gate.proto.wire.Uuid, server: str)
+    fn leave(id: gate.proto.wire.Uuid, at: Address)
+    fn submit(move job: Job)
+    /// Waits for work. `.None` once the proxy stops.
+    fn next_job() -> Option<Job>
+    fn stopping() -> bool
+}
+
+
+priv struct Shared {
+    /// One mailbox per loop.
+    boxes: Vec<Vec<Letter>> = [],
+    /// Holds linear values, so it needs the `_linear` calls.
+    wakers: Vec<Option<std.sys.Waker>> = Vec.new_linear<Option<std.sys.Waker>>(),
+    online: Vec<Online> = [],
+    /// Positions in `online`.
+    by_name: Map<str, u64> = Map.new(),
+    by_id: Map<gate.proto.wire.Uuid, u64> = Map.new(),
+}
+
+priv fn Shared.post(mut s: Shared, to: Address, move mail: Mail) {
+    s.grow(to.worker)
+    s.boxes[to.worker].push(Letter { to, mail: move mail })
+    if s.wakers[to.worker] is .Some(w) { w.wake() }
+}
+
+priv fn Shared.grow(mut s: Shared, worker: u64) {
+    while s.boxes.len() <= worker {
+        s.boxes.push([])
+        s.wakers.push_linear(.None)
+    }
+}
+
+priv fn drop_waker(move w: Option<std.sys.Waker>) { if move w is .Some(held) { std.sys.Waker.release(move held) } }
+
+priv fn Shared.remove(mut s: Shared, i: u64) {
+    let _ = s.by_name.remove(s.online[i].name.lower())
+    let _ = s.by_id.remove(s.online[i].id)
+    let last = s.online.len() - 1
+    if i != last {
+        s.by_name.insert(s.online[last].name.lower(), i)
+        s.by_id.insert(s.online[last].id, i)
+    }
+    let _ = try s.online.swap_remove(i)
+}
+
+// A layer's steps must be plain calls, so its generic state goes through these.
+priv fn open_shared() -> std.sync.Shared<std.sync.Mutex<Shared>> { std.sync.Shared.new_mutex<Shared>(Shared {}) }
+priv fn close_shared(move s: std.sync.Shared<std.sync.Mutex<Shared>>) {
+    std.sync.Shared.release_mutex_with<Shared>(move s) { move v =>
+        let Shared { wakers, .. } = move v
+        Vec.drain_with<Option<std.sys.Waker>>(move wakers) { move w => drop_waker(move w) }
+    }
+}
+priv fn open_jobs() -> std.sync.Channel<Job> { std.sync.Channel.unbounded<Job>() }
+priv fn close_jobs(move c: std.sync.Channel<Job>) { std.sync.Channel.release(move c) }
+
+pub layer gate.proxy.Players.Live: Players, Hub {
+    let shared: std.sync.Shared<std.sync.Mutex<Shared>> = open_shared()
+    defer close_shared(move shared)
+    let jobs: std.sync.Channel<Job> = open_jobs()
+    defer close_jobs(move jobs)
+    let halt: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+
+    fn count() -> u64 { shared.with_mutex { mut s => s.online.len() } }
+    fn list() -> Vec<Online> { shared.with_mutex { mut s => s.online.clone() } }
+    fn find(name: str) -> Option<Online> {
+        shared.with_mutex { mut s =>
+            if s.by_name.get_cloned(name.lower()) is .Some(i) { .Some(s.online[i].clone()) } else { .None }
+        }
+    }
+    fn send(id: gate.proto.wire.Uuid, message: gate.proto.text.Text) {
+        shared.with_mutex { mut s =>
+            if s.by_id.get_cloned(id) is .Some(i) {
+                let at = s.online[i].at
+                s.post(at, Mail.Say { message: message.clone() })
+            }
+        }
+    }
+    fn broadcast(message: gate.proto.text.Text) {
+        shared.with_mutex { mut s =>
+            for i in 0..s.online.len() {
+                let at = s.online[i].at
+                s.post(at, Mail.Say { message: message.clone() })
+            }
+        }
+    }
+    fn connect(id: gate.proto.wire.Uuid, server: str) {
+        shared.with_mutex { mut s =>
+            if s.by_id.get_cloned(id) is .Some(i) {
+                let at = s.online[i].at
+                s.post(at, Mail.Move { server: server.clone() })
+            }
+        }
+    }
+    fn kick(id: gate.proto.wire.Uuid, reason: gate.proto.text.Text) {
+        shared.with_mutex { mut s =>
+            if s.by_id.get_cloned(id) is .Some(i) {
+                let at = s.online[i].at
+                s.post(at, Mail.Kick { reason: reason.clone() })
+            }
+        }
+    }
+    fn stop() {
+        halt.store(true, std.sync.Ordering.Release)
+        std.sync.Channel.close(jobs)
+        shared.with_mutex { mut s =>
+            for i in 0..s.boxes.len() { if s.wakers[i] is .Some(w) { w.wake() } }
+        }
+    }
+
+    fn open_box(worker: u64, move waker: std.sys.Waker) {
+        shared.with_mutex { mut s =>
+            s.grow(worker)
+            drop_waker(std.mem.replace<Option<std.sys.Waker>>(mut s.wakers[worker], .Some(move waker)))
+        }
+    }
+    fn post(to: Address, move mail: Mail) { shared.with_mutex { mut s => s.post(to, move mail) } }
+    fn collect(worker: u64) -> Vec<Letter> {
+        shared.with_mutex { mut s => std.mem.replace<Vec<Letter>>(mut s.boxes[worker], []) }
+    }
+    fn enter(id: gate.proto.wire.Uuid, name: str, at: Address) -> Option<Address> {
+        shared.with_mutex { mut s =>
+            let key = name.lower()
+            let held = s.by_name.get_cloned(key.clone())
+            if held is .None { held = s.by_id.get_cloned(id) }
+            if held is .Some(i) {
+                .Some(s.online[i].at)
+            } else {
+                let i = s.online.len()
+                s.online.push(Online { id, name: name.clone(), server: "", at })
+                s.by_name.insert(move key, i)
+                s.by_id.insert(id, i)
+                .None
+            }
+        }
+    }
+    fn moved(id: gate.proto.wire.Uuid, server: str) {
+        shared.with_mutex { mut s => if s.by_id.get_cloned(id) is .Some(i) { s.online[i].server = server.clone() } }
+    }
+    fn leave(id: gate.proto.wire.Uuid, at: Address) {
+        shared.with_mutex { mut s =>
+            if s.by_id.get_cloned(id) is .Some(i) { if s.online[i].at == at { s.remove(i) } }
+        }
+    }
+    fn submit(move job: Job) { let _ = std.sync.Channel.try_send(jobs, move job) }
+    fn next_job() -> Option<Job> {
+        match (try std.sync.Channel.recv(jobs)) {
+            .Ok(job) => .Some(move job),
+            .Err(_) => .None,
+        }
+    }
+    fn stopping() -> bool { halt.load(std.sync.Ordering.Acquire) }
+}
