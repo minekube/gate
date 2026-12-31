@@ -100,7 +100,7 @@ test "messages may be compressed" {
 test "time limits and the version of the protocol are checked" {
     provide { Echo, std.tasks.PoolTasks } {
         for (value, status) in [("5000", 200u16), ("x", 400), ("12345678901", 400), ("-1", 400)] { assert ask("application/json", b"", [("connect-timeout-ms", value.clone())]).status == status }
-        for (value, code) in [("5S", "0"), ("500m", "0"), ("99999999H", "0"), ("5", "3"), ("5x", "3"), ("123456789S", "3")] {
+        for (value, code) in [("5S", "0"), ("500m", "0"), ("99999999H", "0"), ("5", "3"), ("5x", "3"), ("123456789S", "3"), ("1é", "3")] {
             assert grpc_status(ask("application/grpc", b"\0\0\0\0\0", [("grpc-timeout", value.clone())])) == code
         }
         assert ask("application/json", b"", [("connect-protocol-version", "1")]).status == 200 && ask("application/json", b"", [("connect-protocol-version", "2")]).status == 400

@@ -3,6 +3,8 @@ namespace gate.rpc
 
 /// More connections wait until others are gone.
 priv const MAX_CONNECTIONS: u64 = 256
+/// So many of them may hold open streams, which leaves the others for calls.
+priv const MAX_WATCHING: u64 = 128
 priv const MAX_BODY: u64 = 1048576
 priv const IDLE: std.time.Duration = std.time.seconds(30)
 priv const SLOW: std.time.Duration = std.time.seconds(10)
@@ -19,6 +21,8 @@ pub fn serve(bind: str) needs { Methods, std.sys.Net, std.Log, std.tasks.Tasks }
     let methods = Methods.list()
     // A task cannot take a connection along, so each finds its own here.
     let accepted = std.sync.Channel.new<std.os.Fd>(0)
+    let watching = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move watching) }
     defer std.sync.Channel.close_drain(move accepted) { move fd => std.sys.Net.close_quiet(move fd) }
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -40,17 +44,26 @@ pub fn serve(bind: str) needs { Methods, std.sys.Net, std.Log, std.tasks.Tasks }
                 .Ok(_) => {},
                 .Err(.Full { item }) | .Err(.Closed { item }) => std.sys.Net.close_quiet(move item),
             }
-            tasks.push_linear(fork { serve_one(accepted, methods) })
+            tasks.push_linear(fork { serve_one(accepted, methods, watching) })
         }
         Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => std.tasks.Task.join_ok(move t) }
     }
 }
 
-priv fn serve_one(accepted: std.sync.Channel<std.os.Fd>, methods: Vec<Method>) needs { Methods, std.sys.Net, std.tasks.Tasks } {
+priv fn serve_one(accepted: std.sync.Channel<std.os.Fd>, methods: Vec<Method>, watching: std.sync.Mutex<u64>) needs { Methods, std.sys.Net, std.tasks.Tasks } {
     let fd: std.os.Fd = accepted.recv() catch { _ => return }
     // A connection that fails concerns nobody else.
-    let _ = try converse(fd, methods)
+    let _ = try converse(fd, methods, watching)
     std.sys.Net.close_quiet(move fd)
+}
+
+/// Counts a connection that is to hold a stream open. Answers whether there is room for it.
+priv fn may_watch(watching: std.sync.Mutex<u64>) -> bool {
+    watching.with { mut n =>
+        if n >= MAX_WATCHING { return false }
+        n += 1
+        true
+    }
 }
 
 /// Forgets the tasks that are done.
@@ -90,15 +103,15 @@ priv fn write(fd: std.os.Fd, mut tx: std.bytes.Bytes) needs { std.sys.Net, std.t
     tx.clear()
 }
 
-priv fn converse(fd: std.os.Fd, methods: Vec<Method>) needs { Methods, std.sys.Net, std.tasks.Tasks } fails { Gone } {
+priv fn converse(fd: std.os.Fd, methods: Vec<Method>, watching: std.sync.Mutex<u64>) needs { Methods, std.sys.Net, std.tasks.Tasks } fails { Gone } {
     let rx = std.bytes.Bytes.new()
     read(fd, mut rx)?
     let preface: [u8] = PREFACE
     while rx.len() < preface.len() && preface.starts_with(rx.view_of()) { read(fd, mut rx)? }
-    if rx.view_of().starts_with(preface) { http2(fd, mut rx, methods)? } else { http1(fd, mut rx, methods)? }
+    if rx.view_of().starts_with(preface) { http2(fd, mut rx, methods, watching)? } else { http1(fd, mut rx, methods, watching)? }
 }
 
-priv fn http1(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>) needs { Methods, std.sys.Net, std.tasks.Tasks } fails { Gone } {
+priv fn http1(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>, watching: std.sync.Mutex<u64>) needs { Methods, std.sys.Net, std.tasks.Tasks } fails { Gone } {
     let tx = std.bytes.Bytes.new()
     loop {
         let scan = 0u64
@@ -141,11 +154,19 @@ priv fn http1(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>) need
                     if (try std.bytes.to_str(rx.view_span(span))) is .Ok(value) { ask.headers.push(http.H2Field.new(name, value)) }
                 }
                 let a = answer(methods, ask)
-                put_http1(a, keep, mut tx)
                 rx.consume(used)
-                if a.open {
-                    write(fd, mut tx)?
-                    loop { read_more(fd, mut rx)? }
+                if a.open && !may_watch(watching) {
+                    status = 503
+                } else {
+                    put_http1(a, keep, mut tx)
+                    if a.open {
+                        let _: Result<(), Gone> = try {
+                            write(fd, mut tx)?
+                            loop { read_more(fd, mut rx)? }
+                        }
+                        watching.with { mut n => n -= 1 }
+                        return
+                    }
                 }
             }
         }
@@ -185,9 +206,9 @@ priv fn put_http1(a: Answer, keep: bool, mut tx: std.bytes.Bytes) {
 }
 
 /// One HTTP/2 connection, which its calls share.
-priv struct Session { c: http.H2Conn, tx: std.bytes.Bytes, streams: Vec<u32> = [] }
+priv struct Session { c: http.H2Conn, tx: std.bytes.Bytes, streams: Vec<u32> = [], watches: bool = false }
 
-priv fn http2(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>) needs { Methods, std.sys.Net, std.tasks.Tasks } fails { Gone } {
+priv fn http2(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>, watching: std.sync.Mutex<u64>) needs { Methods, std.sys.Net, std.tasks.Tasks } fails { Gone } {
     let tx = std.bytes.Bytes.new()
     let c = http.H2Conn.open(.Server, http.H2Config { max_body: MAX_BODY, max_send_body: 16 * MAX_BODY, max_send_buffered: 16 * MAX_BODY }, mut tx)
     let shared = std.sync.Mutex.new(Session { c: move c, tx: move tx })
@@ -196,7 +217,7 @@ priv fn http2(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>) need
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         loop {
             let (calls, failed) = shared.with { mut s => receive(fd, mut rx, mut s, asked) }
-            for _ in 0..calls { tasks.push_linear(fork { answer_one(fd, shared, asked, methods) }) }
+            for _ in 0..calls { tasks.push_linear(fork { answer_one(fd, shared, asked, methods, watching) }) }
             reap(mut tasks)
             if failed { break }
             let idle = tasks.is_empty() && shared.with { mut s => s.streams.is_empty() }
@@ -206,15 +227,17 @@ priv fn http2(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>) need
     }
     std.sync.Channel.release(move asked)
     let s = std.sync.Mutex.into_inner(move shared)
+    if s.watches { watching.with { mut n => n -= 1 } }
     s.c.drain(mut s.tx)
     write(fd, mut s.tx)?
 }
 
-priv fn answer_one(fd: std.os.Fd, shared: std.sync.Mutex<Session>, asked: std.sync.Channel<(u32, Ask)>, methods: Vec<Method>) needs { Methods, std.sys.Net, std.tasks.Tasks } {
+priv fn answer_one(fd: std.os.Fd, shared: std.sync.Mutex<Session>, asked: std.sync.Channel<(u32, Ask)>, methods: Vec<Method>, watching: std.sync.Mutex<u64>) needs { Methods, std.sys.Net, std.tasks.Tasks } {
     let (stream, ask) = asked.recv() catch { _ => return }
     let a = answer(methods, ask)
     shared.with { mut s =>
-        respond(mut s, stream, a)
+        if a.open && !s.watches { s.watches = may_watch(watching) }
+        respond(mut s, stream, if a.open && !s.watches { Answer { status: 503 } } else { a })
         // The reader notices when the client is gone.
         let _ = try write(fd, mut s.tx)
     }

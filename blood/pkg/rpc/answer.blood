@@ -190,6 +190,7 @@ priv fn push_line(mut out: std.bytes.Bytes, f: http.H2Field) {
 priv fn time_limit(ask: Ask, connect: bool) -> Option<std.time.Duration> fails { Refused } {
     let text = ask.header(if connect { "connect-timeout-ms" } else { "grpc-timeout" })
     if text.is_empty() { return .None }
+    if !text.is_ascii() { fail invalid("invalid timeout") }
     let digits = if connect { text.len() } else { text.len() - 1 }
     let n = std.num.parse_u64(text[0..digits]) catch { _ => fail invalid("invalid timeout \"$text\"") }
     if digits > (if connect { 10 } else { 8 }) { fail invalid("timeout \"$text\" is too long") }
