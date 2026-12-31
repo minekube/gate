@@ -13,8 +13,8 @@ This is an early port. Blood itself is pre-alpha.
 - It knows the protocol of Java Edition 1.7.2 to 26.4.1.
 - It was tried with scripted clients and servers on 23 versions from 1.7 to 26.1, and with bots on
   real Paper servers from 1.8.8 to 26.1.2.
-- On 26.4.1 the official client joined two Paper servers through it, moved between them and wrote in
-  chat. A player with a real account joined, too. On 26.2 and 26.3 only the packet ids were compared.
+- On 26.2, 26.3 and 26.4.1 the official client joined two Paper servers through it, moved between them
+  and wrote in chat. On 26.4.1 a player with a real account joined, too.
 - Real clients with Forge 1.12.2, 1.20.1 and 26.4.1, and with NeoForge on 1.21.1, joined two servers
   through it, moved between them and wrote in chat. No mods with content were tried.
 - Bedrock Edition was tried with a scripted client through Geyserite, Geyserlite and Geyser, without real
