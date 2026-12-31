@@ -1,4 +1,6 @@
 * text=auto eol=lf
-# GitHub does not know Blood and would count only the test scripts.
+# GitHub does not know Blood yet and would show the helpers as the project's language.
 /tests/** linguist-vendored
 /tools/** linguist-vendored
+*.c linguist-vendored
+Dockerfile linguist-vendored
