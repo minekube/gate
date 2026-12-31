@@ -1,9 +1,9 @@
 // node api.js GATE BASEPORT [VERSION] : query, API (JSON, protobuf, gRPC), health check, servers added at runtime
-// with a player online, and live reload of a Lite proxy. Scripted servers. Uses 8 ports.
-const mc = require('minecraft-protocol'); const fs = require('fs'); const http = require('http'); const http2 = require('http2'); const dgram = require('dgram'); const { spawn } = require('child_process')
+// with a player online, and live reload of a Lite proxy. Scripted servers. Uses 9 ports.
+const mc = require('minecraft-protocol'); const fs = require('fs'); const http = require('http'); const http2 = require('http2'); const net = require('net'); const dgram = require('dgram'); const { spawn } = require('child_process')
 const { clients, code, HEALTH } = require('./clients.js')
 const [gate, b0, version = '1.21.4'] = process.argv.slice(2); const base = +b0; const data = require('minecraft-data')(version)
-const P = { gate: base, api: base + 1, health: base + 2, query: base + 3, a: base + 4, b: base + 5, lite: base + 6, liteApi: base + 7 }
+const P = { gate: base, api: base + 1, health: base + 2, query: base + 3, a: base + 4, b: base + 5, lite: base + 6, liteApi: base + 7, slow: base + 8 }
 const dir = `${__dirname}/run/api-${base}`; fs.mkdirSync(dir, { recursive: true })
 const kids = []; let out = ''; let steps = 0
 const stop = c => { for (const k of kids) k.kill('SIGKILL'); fs.rmSync(dir, { recursive: true, force: true }); process.exit(c) }
@@ -43,6 +43,7 @@ async function classic (a, b) {
   start('classic', `config:\n  bind: 127.0.0.1:${P.gate}\n${common}  servers: {a: 127.0.0.1:${P.a}}\n  try: [a]\n  query: {enabled: true, port: ${P.query}, showPlugins: true}\napi: {enabled: true, bind: 'localhost:${P.api}'}\nhealthService: {enabled: true, bind: '127.0.0.1:${P.health}'}\n`)
   await until('listeners', () => (out.match(/answering/g) || []).length === 3 && out.includes('event loops'))
   const c = join('Tester', P.gate); await until('join a', () => last(c) === 1)
+  await until('keep-alives', () => kept(P.gate, 0) && kept(0, P.a))
   const q = await query(); need('basic query', q.basic[2] === 'Gate' && q.basic[3] === '1' && q.basic[4] === '1000', q.basic); need('full query', q.full.includes('player_\0\0Tester\0') && q.full.includes('plugins\0Gate'), q.full)
   const list = await call('ListPlayers', { servers: ['a'] }); need('ListPlayers', list.players.length === 1 && list.players[0].username === 'Tester', list)
   const p = await call('GetPlayer', { id: list.players[0].id }); need('GetPlayer', p.player.username === 'Tester', p); need('GetPlayer unknown', (await call('GetPlayer', { username: 'x' })).code === 'not_found')
@@ -107,11 +108,22 @@ async function real () {
     }
   }
 }
+// Pings at the same time share one lookup, also when the client that caused it leaves.
+async function shared () {
+  let asked = 0; const s = net.createServer(c => { asked++; c.on('error', () => {}); c.once('data', () => setTimeout(() => { const j = Buffer.from('{"description":"slow"}'); c.end(Buffer.concat([Buffer.from([j.length + 2, 0, j.length]), j])) }, 300)) }).listen(P.slow, '127.0.0.1')
+  const ping = () => { const c = net.connect(P.lite, '127.0.0.1'); c.on('error', () => {}); c.answer = new Promise(r => { c.on('data', d => r(d.toString())); c.on('close', () => r('')) }); const h = Buffer.concat([Buffer.from([0, 4, 9]), Buffer.from('slow.test'), Buffer.from([99, 221, 1])]); c.write(Buffer.concat([Buffer.from([h.length]), h, Buffer.from([1, 0])])); return c }
+  const all = await Promise.all(Array.from({ length: 30 }, () => ping().answer)); need('30 pings, one lookup', all.every(x => x.includes('slow')) && asked === 1, { asked, all: all.slice(0, 2) })
+  await sleep(1100); const first = ping(); await sleep(50); const rest = Array.from({ length: 5 }, () => ping().answer); await sleep(50); first.destroy()
+  need('the lookup goes on', (await Promise.all(rest)).every(x => x.includes('slow')) && asked === 2, asked); s.close()
+}
+// Timer 2 is the one for keep-alives.
+const kept = (local, remote) => { const hex = n => n.toString(16).toUpperCase().padStart(4, '0'); return fs.readFileSync('/proc/net/tcp', 'utf8').split('\n').map(l => l.trim().split(/\s+/)).some(f => f[3] === '01' && (!local || f[1].endsWith(':' + hex(local))) && (!remote || f[2].endsWith(':' + hex(remote))) && f[5].startsWith('02')) }
 async function lite (a, b) {
-  const conf = (backend, more = '') => `config:\n  bind: 127.0.0.1:${P.lite}\n${common}  lite:\n    enabled: true\n    routes:\n    - {host: 127.0.0.1, backend: '127.0.0.1:${backend}', cachePingTTL: 1h}\n${more}api: {enabled: true, bind: '127.0.0.1:${P.liteApi}'}\n`
+  const conf = (backend, more = '') => `config:\n  bind: 127.0.0.1:${P.lite}\n${common}  lite:\n    enabled: true\n    routes:\n    - {host: 127.0.0.1, backend: '127.0.0.1:${backend}', cachePingTTL: 1h}\n    - {host: slow.test, backend: '127.0.0.1:${P.slow}', cachePingTTL: 1s}\n${more}api: {enabled: true, bind: '127.0.0.1:${P.liteApi}'}\n`
   const file = `${dir}/lite.yml`; const ping = async () => JSON.stringify((await mc.ping({ host: '127.0.0.1', port: P.lite, version })).description); const count = s => out.split(s).length - 1
   start('lite', conf(P.a)); await until('lite up', () => count('listening on') === 2 && count('answering RPC') === 3)
   need('ping a', (await ping()).includes('a')); const c = join('Liter', P.lite); await until('lite join a', () => last(c) === 1); need('lite status', (await call('GetStatus', {}, P.liteApi)).lite.connections === 1)
+  await shared()
   fs.writeFileSync(file, conf(P.b)); await until('reloaded', () => count('config reloaded') === 1); need('ping b', (await ping()).includes('b')); const d = join('Second', P.lite); await until('new player on b', () => last(d) === 2)
   fs.writeFileSync(file, 'config: {lite: {enabled: true}}\n'); await until('bad config refused', () => /reload rejected: config.lite.routes/.test(out)); need('still b', (await ping()).includes('b'))
   const cur = await call('GetConfig', {}, P.liteApi); need('running config', cur.payload === conf(P.b))
