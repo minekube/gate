@@ -42,6 +42,7 @@ for s in "$@"; do
     via) p=26100; for x in "1.21.4 legacy" "26.2 velocity" "26.4.1 velocity"; do go node via.js "$G" $p $x & p=$((p+100)); done; wait;;
     *) echo "no suite $s"; exit 2;;
   esac
+  [ "$(nproc)" -ge 12 ] || wait # Small machines take one suite after the other.
 done
 wait
 rm -rf ../paper/run
