@@ -25,6 +25,7 @@ test "only Lite routes and messages change without a restart" {
             let better = LITE.replace("a.com", "b.com")
             assert code(.Whole { config: better.clone() }, "old") is .Some(.FailedPrecondition)
             assert code(.Whole { config: "config: {lite: {enabled: true}}" }, first.version) is .Some(.InvalidArgument)
+            assert code(.Whole { config: better.replace("host:", "hots:") }, first.version) is .Some(.InvalidArgument)
             for other in ["config: {}", LITE.replace("lite:", "bind: '0.0.0.0:1'\n  lite:"), "${LITE}api: {enabled: true}\n", LITE.replace("a: 'a:1'", "")] {
                 assert code(.Whole { config: other.clone() }, first.version) is .Some(.FailedPrecondition)
             }
@@ -38,7 +39,7 @@ test "only Lite routes and messages change without a restart" {
             // A config that cannot be saved is in use all the same.
             let patch = gate.api.Change.Patch { json: r#"{"config":{"lite":{"noRouteMessage":"nope"}}}"# }
             let .Ok(warnings) = (try gate.api.Settings.apply(patch, second.version, true)) else { return assert false }
-            assert warnings.len() == 1 && gate.proxy.Players.config().no_route_message.is_some()
+            assert warnings.len() == 2 && gate.proxy.Players.config().no_route_message.is_some()
         }
     }
 }

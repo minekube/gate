@@ -1,0 +1,53 @@
+/// Finds keys that mean nothing. A start skips them, but a running proxy refuses a config with
+/// a typo rather than drop what was meant.
+namespace gate.config
+
+/// The keys of each section. What `via`, `bedrock` and `connect` hold is not looked at.
+priv const KNOWN: [(str, str); 21] = [
+    ("", "config healthService noAutoReload connect api"),
+    ("healthService", "enabled bind"),
+    ("api", "enabled bind"),
+    ("config", "bind onlineMode auth onlineModeKickExistingPlayers offlineModeUsernameBlacklist offlineModeUsernameBlacklistOnlinePlayers offlineModeUsernameBlacklistScope offlineModeUsernameBlacklistReason forwarding status query brandSuffix announceForge servers try forcedHosts failoverOnUnexpectedServerDisconnect connectionTimeout readTimeout writeTimeout quota packetLimiter compression proxyProtocol proxyProtocolBackend proxyProtocolTrustedProxies shouldPreventClientProxyConnections acceptTransfers bungeePluginChannelEnabled builtinCommands requireBuiltinCommandPermissions builtinCommandRefusedMessage announceProxyCommands forceKeyAuthentication permissions debug shutdownReason lite via bedrock"),
+    ("config auth", "sessionServerUrl privateKeyBits"),
+    ("config forwarding", "mode velocitySecret bungeeGuardSecret"),
+    ("config status", "showMaxPlayers motd favicon logPingRequests announceForge versionName"),
+    ("config query", "enabled port showPlugins"),
+    ("config quota", "connections logins"),
+    ("config quota connections", "enabled ops burst maxEntries"),
+    ("config quota logins", "enabled ops burst maxEntries"),
+    ("config packetLimiter", "interval packetsPerSecond bytesPerSecond"),
+    ("config compression", "threshold level"),
+    ("config permissions", "default players deny"),
+    ("config lite", "enabled routes noRouteMessage noBackendMessage"),
+    ("config lite routes", "host backend cachePingTTL fallback noBackendMessage proxyProtocol realIP tcpShieldRealIP modifyVirtualHost strategy"),
+    ("config lite routes fallback", "motd version players favicon modInfo"),
+    ("config lite routes fallback version", "protocol name"),
+    ("config lite routes fallback players", "online max"),
+    ("config lite routes fallback modInfo", "type mods modList"),
+    ("config lite routes fallback modInfo mods", "id modid version"),
+]
+
+/// Fails when `text` has a second document or a key nobody reads.
+pub fn need_known(text: str) fails { BadConfig } {
+    let doc = document(text)?
+    if yaml.Doc.doc_count(doc) > 1 { fail BadConfig { why: "multiple config documents" } }
+    let .Some(root) = yaml.Doc.root_id(doc) else { return }
+    look(Node { doc, id: root, path: "" }, "")?
+}
+
+/// Checks `n`, or every item if it is a list, and what is below it.
+priv fn look(n: Node, section: str) fails { BadConfig } {
+    let keys = ""
+    for (name, known) in KNOWN { if name == section { keys = known.clone() } }
+    if keys.is_empty() || yaml.Doc.kind(n.doc, n.id) == .Scalar { return }
+    if yaml.Doc.kind(n.doc, n.id) == .Seq {
+        for item in n.items()? { look(item, section)? }
+        return
+    }
+    for (key, value) in n.entries()? {
+        let known: Option<str> = .None
+        for k in keys.split(" ") { if k == key || (yaml.Doc.is_flow(n.doc, n.id) && k.eq_ignore_ascii_case(key)) { known = .Some(k.clone()) } }
+        let .Some(k) = known else { fail BadConfig { why: "unknown key ${if n.path.is_empty() { key.clone() } else { "${n.path}.$key" }}" } }
+        look(value, if section.is_empty() { k } else { "$section $k" })?
+    }
+}

@@ -39,7 +39,9 @@ pub layer Live(path: str, text: str, settings: gate.config.Settings, secrets: ga
                 c.no_backend_message = p.no_backend_message.clone()
             }
             let warnings = settings.warnings.clone()
-            if persist {
+            if persist && !path.ends_with(".yml") && !path.ends_with(".yaml") {
+                warnings.push("failed to persist config to disk: ${if path.is_empty() { "there is no config file" } else { "unsupported config file format: $path (only .yml and .yaml are supported)" }}")
+            } else if persist {
                 std.sys.Fs.write_atomic(path, std.bytes.of_str(next).view_of()) catch { e => warnings.push("the config is in use but could not be saved: $e") }
             }
             s.text = next
@@ -50,7 +52,10 @@ pub layer Live(path: str, text: str, settings: gate.config.Settings, secrets: ga
 }
 
 priv fn refused(code: gate.rpc.Code, message: str) -> gate.rpc.Refused { gate.rpc.Refused { code, message: message.clone() } }
-priv fn parsed(text: str, secrets: gate.config.Secrets) -> gate.config.Settings needs { std.sys.Fs } fails { gate.rpc.Refused } { gate.config.load(text, secrets) catch { e => fail refused(.InvalidArgument, e.why) } }
+priv fn parsed(text: str, secrets: gate.config.Secrets) -> gate.config.Settings needs { std.sys.Fs } fails { gate.rpc.Refused } {
+    gate.config.need_known(text) catch { e => fail refused(.InvalidArgument, e.why) }
+    gate.config.load(text, secrets) catch { e => fail refused(.InvalidArgument, e.why) }
+}
 priv fn version(text: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text).view_of())) }
 
 /// Whether `new` only changes what can change while the proxy runs.
