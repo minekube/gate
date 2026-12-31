@@ -1,0 +1,79 @@
+/// Starts a proxy.
+namespace gate.proxy
+
+priv const JOB_WORKERS: u64 = 16
+
+/// Why a proxy could not start or keep going.
+pub enum RunError { BadAddress { bind: str }, Io { error: std.sys.IoError }, Crypto }
+
+/// Accepts players on `config.bind` until `Players.stop`. Provide `Players.Live` around it, and an
+/// `Auth` layer, which only online mode uses.
+pub fn run(config: Config)
+    needs { Events, Auth, Hub, gate.crypto.Sys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks }
+    fails { RunError }
+{
+    let (host, port) = split_address(config.bind)
+    let addr = std.sys.SocketAddr.parse_ip(if host.is_empty() { "0.0.0.0" } else { host }, port) catch { _ => fail RunError.BadAddress { bind: config.bind.clone() } }
+    let loops = if config.workers == 0 { std.tasks.Tasks.width() } else { config.workers }
+    let listeners = Vec.new_linear<std.os.Fd>()
+    defer close_listeners(move listeners)
+    for _ in 0..loops {
+        let fd = std.sys.Net.listen(addr, std.sys.ListenOptions {
+            reuse_port: loops > 1,
+            backlog: 4096,
+            v6_only: if addr.is_v6() { .Some(false) } else { .None },
+        }) catch { e => fail RunError.Io { error: e } }
+        std.sys.Net.set_nonblocking(fd, true) catch { e => { std.sys.Net.close_quiet(move fd); fail RunError.Io { error: e } } }
+        let bound = std.sys.Net.local_port(fd) catch { e => { std.sys.Net.close_quiet(move fd); fail RunError.Io { error: e } } }
+        // Every loop has to share the port the first one got.
+        if port == 0 { addr = addr.with_port(bound) }
+        listeners.push_linear(move fd)
+    }
+    let key = gate.crypto.KeyPair.generate(config.key_bits) catch { _ => fail RunError.Crypto }
+    let id = std.sys.Random.bytes(16) catch { _ => fail RunError.Crypto }
+    let r = gate.proto.wire.Reader.new(id.view_of())
+    let fixed = Fixed {
+        config: config.clone(),
+        key: move key,
+        instance: r.uuid() catch { _ => fail RunError.Crypto },
+        mojang: std.enc.hex_decode_vec(gate.crypto.MOJANG_KEY) catch { _ => fail RunError.Crypto },
+    }
+    std.Log.info("listening on ${addr.text()} with $loops event loops")
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..loops {
+            tasks.push_linear(fork {
+                if (try serve(i, listeners[i], fixed)) is .Err(e) { std.Log.error("event loop $i stopped: $e") }
+            })
+        }
+        for _ in 0..JOB_WORKERS { tasks.push_linear(fork { work() }) }
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => std.tasks.Task.join_ok(move t) }
+    }
+}
+
+priv fn close_listeners(move fds: Vec<std.os.Fd>) needs { std.sys.Net } {
+    Vec.drain_with<std.os.Fd>(move fds) { move fd => std.sys.Net.close_quiet(move fd) }
+}
+
+/// Does what would block an event loop: session server requests and name lookups.
+priv fn work() needs { Auth, Hub, std.sys.Dns, std.Log } {
+    while move Hub.next_job() is .Some(job) {
+        match move job {
+            .Authenticate { from, name, server_id, address } => {
+                Hub.post(from, match (try Auth.has_joined(name, server_id, address)) {
+                    .Ok(profile) => Mail.Authenticated { profile: move profile },
+                    .Err(error) => Mail.AuthFailed { error },
+                })
+            },
+            .Resolve { from, link, attempt, host } => {
+                let addresses: Vec<str> = std.sys.Dns.resolve(host) catch {
+                    e => {
+                        std.Log.warn("cannot resolve $host: $e")
+                        []
+                    },
+                }
+                Hub.post(from, Mail.Resolved { link, attempt, addresses: move addresses })
+            },
+        }
+    }
+}

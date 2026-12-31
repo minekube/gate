@@ -22,6 +22,7 @@ struct Conn {
     closing: bool = false,
 }
 
+@derive(Copy)
 enum Io { Done, Blocked, Closed }
 
 fn Conn.new(side: gate.proto.ids.Side, protocol: i32, state: gate.proto.ids.State) -> Conn {
@@ -48,6 +49,12 @@ fn Conn.fill(mut c: Conn, fd: std.os.Fd, mut scratch: std.bytes.Bytes) -> Io nee
         },
         .Err(e) => if e.kind is std.sys.IoKind.WouldBlock || e.is_interrupted() { Io.Blocked } else { Io.Closed },
     }
+}
+
+/// The next packet, or `.None` until more arrives.
+fn Conn.next(mut c: Conn) -> Option<Vec<u8>> fails { gate.proto.frame.Error } {
+    c.rx.threshold = c.threshold
+    c.rx.next()?
 }
 
 fn Conn.flush(mut c: Conn, fd: std.os.Fd) -> Io needs { std.sys.Net } {

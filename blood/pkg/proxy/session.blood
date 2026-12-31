@@ -40,6 +40,8 @@ priv struct Link {
     seen: u64 = 0,
     /// Nothing is read while the client is still on its way to the configuration state.
     held: bool = false,
+    /// Set when `held` ends: packets that arrived before may still wait in `conn`.
+    resumed: bool = false,
     joined: bool = false,
     forwarded: bool = false,
     /// 26.4 announces a threshold first and switches compression on later.
@@ -50,7 +52,7 @@ priv struct Link {
 /// Everything a loop's sessions share without changing it.
 priv struct Fixed { config: Config, key: gate.crypto.KeyPair, instance: gate.proto.wire.Uuid, mojang: Vec<u8> }
 
-priv struct Session {
+struct Session {
     at: Address,
     stage: Stage = Stage.Handshake,
     client: Conn,
@@ -83,7 +85,7 @@ priv struct Session {
     seen: u64 = 0,
 }
 
-priv fn Session.new(at: Address, address: str, now: u64) -> Session {
+fn Session.new(at: Address, address: str, now: u64) -> Session {
     Session {
         at,
         client: Conn.new(.ServerBound, gate.proto.ids.MIN, .Handshake),
@@ -101,7 +103,7 @@ priv fn red(s: str) -> gate.proto.text.Text { gate.proto.text.Text.colored(s, "r
 priv fn translate(key: str) -> gate.proto.text.Text { gate.proto.text.Text.translate(key, []) }
 
 /// Handles one packet from the client. A malformed one closes the connection.
-priv fn Session.on_client(mut s: Session, fixed: Fixed, packet: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+fn Session.on_client(mut s: Session, fixed: Fixed, packet: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     match (try s.client_packet(fixed, packet)) {
         .Ok(_) => {},
         .Err(e) => {
@@ -508,7 +510,7 @@ priv fn Session.resolved(mut s: Session, fixed: Fixed, i: u64, attempt: u64, add
 }
 
 /// The socket to a server is open: introduce the player.
-priv fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { gate.crypto.Sys } {
+fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { gate.crypto.Sys } {
     let .Some(server) = fixed.config.server(s.links[i].server) else { return }
     let h = gate.proto.login.Handshake {
         protocol: s.client.protocol,
@@ -537,7 +539,7 @@ priv fn Session.refused(mut s: Session, fixed: Fixed, name: str, reason: gate.pr
 }
 
 /// A connection to a server ended, for `reason`.
-priv fn Session.link_lost(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+fn Session.link_lost(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     let name = s.links[i].server.clone()
     s.drop_link(i)
     if s.client.closing { return }
@@ -566,7 +568,7 @@ priv fn Session.drop_link(mut s: Session, i: u64) { s.links[i] = Link.idle(s.lin
 
 // Packets from servers
 
-priv fn Session.on_server(mut s: Session, fixed: Fixed, i: u64, packet: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+fn Session.on_server(mut s: Session, fixed: Fixed, i: u64, packet: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     if (try s.server_packet(fixed, i, packet)).is_err() {
         std.Log.warn("${s.links[i].server} sent a malformed packet")
         s.link_lost(fixed, i, red("The server sent an invalid packet."))
@@ -666,6 +668,7 @@ priv fn Session.reconfigure(mut s: Session, i: u64) needs { gate.crypto.Sys } {
 /// Both sides are configuring: hand over what the client said before the server was there.
 priv fn Session.flush_config(mut s: Session, i: u64) needs { gate.crypto.Sys } {
     s.links[i].held = false
+    s.links[i].resumed = true
     if !s.settings.is_empty() { s.links[i].conn.send(.ClientSettings, std.bytes.Bytes.from_vec(s.settings.clone())) }
     s.flush_messages(i)
 }
@@ -1062,7 +1065,7 @@ priv fn Session.builtin(s: Session, fixed: Fixed, line: str) -> Chat {
 }
 
 /// Messages from the rest of the proxy.
-priv fn Session.receive(mut s: Session, fixed: Fixed, move mail: Mail) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+fn Session.receive(mut s: Session, fixed: Fixed, move mail: Mail) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     match move mail {
         .Authenticated(profile) => s.authenticated(fixed, move profile),
         .AuthFailed(error) => {
@@ -1080,7 +1083,7 @@ priv fn Session.receive(mut s: Session, fixed: Fixed, move mail: Mail) needs { E
 }
 
 /// Closes what took too long. Called about once a second.
-priv fn Session.tick(mut s: Session, fixed: Fixed, now: u64) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+fn Session.tick(mut s: Session, fixed: Fixed, now: u64) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     let limit = fixed.config.read_timeout_ms * MS
     if now > s.seen + limit {
         s.client.closing = true
@@ -1097,7 +1100,7 @@ priv fn Session.tick(mut s: Session, fixed: Fixed, now: u64) needs { Events, Hub
 }
 
 /// The client is gone.
-priv fn Session.ended(mut s: Session) needs { Events, Hub, std.Log } {
+fn Session.ended(mut s: Session) needs { Events, Hub, std.Log } {
     if s.registered {
         s.registered = false
         Hub.leave(s.player.profile.id, s.at)
