@@ -9,26 +9,17 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: tests/e2e/package-lock.json
-      - name: Install Clang 19 and Blood
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-19
-          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
-          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/tools
       - run: blood check
       - run: blood test
       - run: blood build gate.main -o gate
       - run: blood build lobby.main -o lobby
-      - run: npm ci
-        working-directory: tests/e2e
       - run: tests/e2e/run.sh gate lobby

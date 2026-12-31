@@ -1,0 +1,92 @@
+# A tag like v0.1.0 makes a release: programs for Linux and macOS, and an image for Docker. Started by
+# hand it only builds and tests them.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  linux:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t "$IMAGE:${{ matrix.arch }}" .
+      - run: docker build -t "$IMAGE:${{ matrix.arch }}-jre" --target jre .
+      - name: Take the program out of the image
+        run: |
+          docker cp "$(docker create "$IMAGE:${{ matrix.arch }}")":/usr/local/bin/gate gate_linux_${{ matrix.arch }}
+          ./gate_linux_${{ matrix.arch }} --version
+          # Ubuntu 22.04 has glibc 2.35.
+          newest=$(objdump -T gate_linux_${{ matrix.arch }} | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+          test "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -1)" = GLIBC_2.35
+          docker run --rm "$IMAGE:${{ matrix.arch }}-jre" --version
+      - uses: ./.github/actions/tools
+      - run: blood build lobby.main -o lobby
+      - run: tests/e2e/run.sh gate_linux_${{ matrix.arch }} lobby
+      - uses: actions/upload-artifact@v5
+        with:
+          name: gate_linux_${{ matrix.arch }}
+          path: gate_linux_${{ matrix.arch }}
+      - name: Push the images
+        if: github.ref_type == 'tag'
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:${{ matrix.arch }}"
+          docker push "$IMAGE:${{ matrix.arch }}-jre"
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/tools
+      - run: blood test
+      - run: blood build gate.main -o gate_darwin_arm64
+      - run: blood build lobby.main -o lobby
+      - run: ./gate_darwin_arm64 --version
+      - run: tests/e2e/run.sh gate_darwin_arm64 lobby
+      - uses: actions/upload-artifact@v5
+        with:
+          name: gate_darwin_arm64
+          path: gate_darwin_arm64
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          path: files
+          merge-multiple: true
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x files/*
+          files/gate_linux_amd64 --version | grep -F "${GITHUB_REF_NAME#v}"
+          (cd files && sha256sum gate_* > checksums.txt)
+          gh release create "$GITHUB_REF_NAME" files/* --generate-notes
+      - name: Put the images for both processors under one name
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for jre in "" -jre; do
+            for name in "${GITHUB_REF_NAME#v}$jre" "latest$jre"; do
+              docker buildx imagetools create -t "$IMAGE:$name" "$IMAGE:amd64$jre" "$IMAGE:arm64$jre"
+            done
+          done

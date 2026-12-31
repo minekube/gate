@@ -1,0 +1,26 @@
+name: tools
+description: Installs Clang, Blood, Node.js and what the end-to-end tests need
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v5
+      with:
+        node-version: 24
+        cache: npm
+        cache-dependency-path: tests/e2e/package-lock.json
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y clang-19
+        echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+    - if: runner.os == 'macOS'
+      shell: bash
+      run: brew install llvm coreutils && echo "$(brew --prefix)/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"
+    - shell: bash
+      run: |
+        curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+    - shell: bash
+      working-directory: tests/e2e
+      run: npm ci
