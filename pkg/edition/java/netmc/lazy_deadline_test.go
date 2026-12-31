@@ -2,30 +2,29 @@ package netmc
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 func TestLazyDeadlineNeverShortensTheTimeout(t *testing.T) {
-	const timeout = 320 * time.Millisecond
-	var d lazyDeadline
-	arms := 0
-	start := time.Now()
-	for time.Since(start) < 100*time.Millisecond {
-		before := time.Now()
-		at, arm := d.next(timeout)
-		if arm {
-			arms++
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 320 * time.Millisecond // may run up to 10ms longer
+		var d lazyDeadline
+		arms := 0
+		for range 110 { // one operation per millisecond
+			at, arm := d.next(timeout)
+			if arm {
+				arms++
+			}
+			if left := time.Until(at); left < timeout || left > timeout+timeout/32 {
+				t.Fatalf("deadline leaves %v, want %v to %v", left, timeout, timeout+timeout/32)
+			}
+			time.Sleep(time.Millisecond)
 		}
-		if left := at.Sub(before); left < timeout {
-			t.Fatalf("deadline leaves %v, want at least %v", left, timeout)
-		} else if left > timeout+timeout/32+20*time.Millisecond {
-			t.Fatalf("deadline leaves %v, too much more than %v", left, timeout)
+		if arms != 10 {
+			t.Fatalf("armed %d times, want once per 11 operations", arms)
 		}
-		time.Sleep(time.Millisecond)
-	}
-	if arms < 2 || arms > 15 {
-		t.Fatalf("armed %d times, want about one per %v", arms, timeout/32)
-	}
+	})
 }
 
 func TestLazyDeadlineKeepsAnImmediateTimeout(t *testing.T) {
