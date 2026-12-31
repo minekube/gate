@@ -18,7 +18,8 @@ struct Conn {
     side: gate.proto.ids.Side,
     kinds: gate.proto.ids.Table,
     threshold: i32 = -1,
-    level: u8 = 6,
+    /// The compression level, or `-1` for the usual one.
+    level: i32 = -1,
     /// Decrypts what arrives and encrypts what leaves. Empty until encryption is on.
     ciphers: Vec<gate.crypto.Cfb8> = [],
     /// Set once nothing more should be read. The socket closes when `tx` is out.
@@ -118,14 +119,14 @@ fn Conn.stuck(mut c: Conn, limit_ms: u64, now: u64) -> bool {
 /// Queues one packet, given as id and data.
 fn Conn.write(mut c: Conn, packet: [u8]) needs { gate.crypto.Sys } {
     let from = c.tx.len()
-    gate.proto.frame.encode(mut c.tx, packet, c.threshold, c.level)
+    gate.proto.frame.encode(mut c.tx, packet, c.threshold, if c.level < 0 { 6 } else { c.level.to_u8() })
     let to = c.tx.len()
     if !c.ciphers.is_empty() { c.ciphers[1].apply(mut c.tx.slice_mut(from, to)) }
 }
 
-/// Queues the packet that was just read from `from`, without compressing it a second time.
+/// Queues the packet that was just read from `from`, without compressing it again unless a level is set.
 fn Conn.relay(mut c: Conn, packet: [u8], from: Conn) needs { gate.crypto.Sys } {
-    if c.threshold >= 0 && packet.len() >= c.threshold.to_u64() && from.rx.compressed() is .Some(frame) {
+    if c.level < 0 && c.threshold >= 0 && packet.len() >= c.threshold.to_u64() && from.rx.compressed() is .Some(frame) {
         let at = c.tx.len()
         c.tx.push_bytes(frame)
         let end = c.tx.len()
