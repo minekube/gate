@@ -1,0 +1,97 @@
+/// Limits on what one address or one connection may do.
+namespace gate.proxy
+
+/// How often addresses of one block may do something: `/24` for IPv4, `/64` for IPv6.
+pub struct QuotaConfig {
+    pub enabled: bool = true,
+    pub per_second: f64,
+    pub burst: u64,
+    /// Blocks to remember at most.
+    pub max_entries: u64 = 1000,
+}
+
+/// What a client may send, measured over `interval_ms`. A rate of `0` or less is no limit.
+pub struct PacketLimit {
+    pub interval_ms: u64 = 7000,
+    pub packets_per_second: i64 = 500,
+    pub bytes_per_second: i64 = -1,
+}
+
+@derive(Copy)
+priv struct Bucket { tokens: f64, at: u64 }
+
+struct Quota { buckets: Map<str, Bucket> = Map.new() }
+
+/// Takes one token for `address`. Answers whether there was none left.
+fn Quota.blocked(mut q: Quota, config: QuotaConfig, address: str, now: u64) -> bool {
+    if !config.enabled { return false }
+    let key = block(address)
+    if key.is_empty() { return false }
+    let full = config.burst.to_f64()
+    let b = q.buckets.get_cloned(key) ?? Bucket { tokens: full, at: now }
+    b.tokens = b.refilled(config, now)
+    b.at = now
+    let blocked = b.tokens < 1.0
+    if !blocked { b.tokens -= 1.0 }
+    if q.buckets.len() >= config.max_entries && !q.buckets.contains(key) {
+        // Blocks that are back to a full bucket lose nothing by being forgotten.
+        q.buckets.retain { _, old => old.refilled(config, now) < full }
+        if q.buckets.len() >= config.max_entries { q.buckets.clear() }
+    }
+    q.buckets.insert(move key, b)
+    blocked
+}
+
+priv fn Bucket.refilled(b: Bucket, config: QuotaConfig, now: u64) -> f64 {
+    let t = b.tokens + (now - b.at).to_f64() / 1_000_000_000.0 * config.per_second
+    let full = config.burst.to_f64()
+    if t > full { full } else { t }
+}
+
+/// The address block `address` belongs to, or empty when it is no address.
+priv fn block(address: str) -> str {
+    let ip = std.sys.IpAddr.parse(address) catch { _ => return "" }
+    match ip {
+        .V4(a) => {
+            let o = a.octets()
+            "${o[0]}.${o[1]}.${o[2]}"
+        },
+        .V6(a) => {
+            let o = a.octets()
+            for i in 8..16u64 { o[i] = 0 }
+            std.sys.Ipv6Addr.from_octets(o).text()
+        },
+    }
+}
+
+priv const PARTS: u64 = 8
+
+/// Counts over a sliding window, in steps of an eighth of it.
+struct Meter { counts: [u64; 8] = [0u64; 8], sizes: [u64; 8] = [0u64; 8], step: u64 = 0 }
+
+/// Adds one packet. Answers whether the sender is over the limit now.
+fn Meter.exceeded(mut m: Meter, limit: PacketLimit, bytes: u64, now: u64) -> bool {
+    if limit.interval_ms == 0 || (limit.packets_per_second <= 0 && limit.bytes_per_second <= 0) { return false }
+    let step = now / (limit.interval_ms * MS / PARTS)
+    if step - m.step >= PARTS {
+        m.counts = [0u64; 8]
+        m.sizes = [0u64; 8]
+    } else {
+        for s in m.step + 1..step + 1 {
+            m.counts[s % PARTS] = 0
+            m.sizes[s % PARTS] = 0
+        }
+    }
+    m.step = step
+    m.counts[step % PARTS] += 1
+    m.sizes[step % PARTS] += bytes
+    let packets = 0u64
+    let size = 0u64
+    for i in 0..PARTS {
+        packets += m.counts[i]
+        size += m.sizes[i]
+    }
+    over(packets, limit.packets_per_second, limit) || over(size, limit.bytes_per_second, limit)
+}
+
+priv fn over(total: u64, rate: i64, limit: PacketLimit) -> bool { rate > 0 && total * 1000 > rate.to_u64() * limit.interval_ms }

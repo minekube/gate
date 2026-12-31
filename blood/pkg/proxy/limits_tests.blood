@@ -1,0 +1,37 @@
+namespace gate.proxy
+
+test "a quota is shared by an address block and refills" {
+    let q = Quota {}
+    let c = QuotaConfig { per_second: 1.0, burst: 2 }
+    let t = 1_000_000_000u64
+    assert !q.blocked(c, "203.0.113.7", t) && !q.blocked(c, "203.0.113.200", t)
+    assert q.blocked(c, "203.0.113.9", t)
+    assert !q.blocked(c, "203.0.114.7", t)
+    assert !q.blocked(c, "2001:db8:1:2::1", t) && !q.blocked(c, "2001:db8:1:2:ffff::1", t) && q.blocked(c, "2001:db8:1:2::3", t)
+    assert !q.blocked(c, "2001:db8:1:3::1", t)
+    assert !q.blocked(c, "203.0.113.9", t + 1_000_000_000)
+    assert !q.blocked(c, "", t)
+}
+
+test "a quota forgets blocks instead of growing" {
+    let q = Quota {}
+    let c = QuotaConfig { per_second: 1.0, burst: 1, max_entries: 4 }
+    for i in 0..100u64 { let _ = q.blocked(c, "10.0.$i.1", 1) }
+    assert q.buckets.len() <= 4
+}
+
+test "a packet flood trips the meter, a steady stream does not" {
+    let m = Meter {}
+    let l = PacketLimit {}
+    let now = 0u64
+    // 400 packets a second for a minute.
+    for _ in 0..24000u64 {
+        now += 2_500_000
+        assert !m.exceeded(l, 100, now)
+    }
+    let tripped = false
+    for _ in 0..4000u64 { if m.exceeded(l, 100, now) { tripped = true } }
+    assert tripped
+    let b = Meter {}
+    assert b.exceeded(PacketLimit { packets_per_second: -1, bytes_per_second: 10 }, 71, 1)
+}
