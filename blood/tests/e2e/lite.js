@@ -226,13 +226,13 @@ print('up',flush=True); time.sleep(100)`]); kids.push(hole); await new Promise(r
     const s = [mk(p + 1, flood), mk(p + 2, deaf), mk(p + 3, calm)]
     const conf = (n, t, more = '') => `${NOQ}  writeTimeout: ${t}\n  compression: {threshold: -1}\n  servers: {s: 127.0.0.1:${p + n}, c: 127.0.0.1:${p + 3}}\n  try: [s, c]\n  readTimeout: 20s\n${more}`
     const g = await start(p, conf(1, '1s', '  proxyProtocolBackend: true\n')), off = await start(p + 10, conf(1, 0)), d = await start(p + 20, conf(2, '1s')), neg = await start(p + 30, conf(2, '-1s'))
-    const enter = async (port, quiet) => { const c = dial(port, Buffer.concat([hs('x', 2), login()]), { quiet }); if (quiet) { await sleep(150); c.pause() } else await until(() => c.got.length > 60); return c }
+    const enter = async (port, quiet) => { const n = s[0].logins ?? 0; const c = dial(port, Buffer.concat([hs('x', 2), login()]), { quiet }); if (quiet) { await until(() => s[0].logins > n); await sleep(150); c.pause() } else await until(() => c.got.length > 60); return c }
     const c1 = await enter(p, 1), c2 = await enter(p + 10, 1); check('no PROXY header unless asked for', s[0].logins === 2 && !s[0].last.pp)
     const c0 = dial(p, Buffer.concat([hs('x', 2), login('Other')])); await until(() => c0.got.length > 60); check('proxyProtocolBackend', s[0].last.pp && s[0].last.pp.src === '127.0.0.1' && s[0].last.pp.sport === c0.localPort, s[0].last); c0.destroy()
-    const c3 = await enter(p + 20), c4 = await enter(p + 30); const up = frame(0x17, str('x:y'), Buffer.alloc(30000, 1)); for (const c of [c3, c4]) c.write(Buffer.concat(Array(400).fill(up)))
-    const t = Date.now(); await until(() => /stopped reading|write/i.test(g.out), 6000); const took = Date.now() - t
+    const c3 = await enter(p + 20), c4 = await enter(p + 30); const up = frame(0x12, Buffer.alloc(30000, 1)); for (const c of [c3, c4]) c.write(Buffer.concat(Array(400).fill(up)))
+    const t = Date.now(); await until(() => /stopped reading[^]*Tester left/.test(g.out), 6000); const took = Date.now() - t
     check('a client that stops reading is closed', /Tester left/.test(g.out) && took < 4500, `${took} ms ${g.out.slice(-300)}`)
-    check('a server that stops reading is left', await until(() => s[2].logins === 1, 5000), d.out.slice(-400)); check('and the player stays', !c3.gone && !c3.ended)
+    check('a server that stops reading is left', await until(() => s[2].logins === 1, 5000), d.out.slice(-400)); check('and the player stays', !c3.gone && !c3.ended, d.out.slice(-600))
     check('0 turns it off', !/Tester left/.test(off.out), off.out.slice(-300)); check('so does a negative one', s[2].logins === 1 && !/Tester left/.test(neg.out), neg.out.slice(-300))
     const u = off.cpu() + neg.cpu(); await sleep(1000); check('stalled connections cost no CPU', off.cpu() + neg.cpu() - u <= 40, `${off.cpu() + neg.cpu() - u} ms`)
     ;[c1, c2, c3, c4].forEach(c => c.destroy()); s.forEach(x => { x.live.forEach(c => c.destroy()); x.close() })

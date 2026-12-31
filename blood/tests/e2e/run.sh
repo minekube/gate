@@ -30,15 +30,15 @@ for s in "$@"; do
     cli) go node cli.js "$G" 31000 &;;
     patience) go node patience.js "$G" 25700 &;;
     telemetry) go node telemetry.js "$G" 24400 &;;
-    connect) go node connect.js "$G" 36000 &;;
+    connect) go node connect.js "$G" 27000 &;;
     paper)
       p=20400
       for x in 1.8.8:legacy 1.12.2:legacy 1.16.5:velocity 1.20.4:velocity 1.21.4:legacy 26.1.2:velocity; do go node real.js ${x%:*} $p "$G" ${x#*:} & p=$((p+10)); done; wait;;
     paper-player) go node player_real.js "$L" 25800;;
     paper-commands) go node commands.js "$G" 22400 real 1.12.2 1.21.4 26.1.2;;
     download) go node download.js "$G" 26000 &;;
-    floodgate) go node floodgate.js "$G" 35000 &;;
-    bedrock) for e in geyserite geyserlite java; do go node bedrock.js "$G" 35100 $e & done; wait;;
+    floodgate) go node floodgate.js "$G" 28000 &;;
+    bedrock) for e in geyserite geyserlite java; do go node bedrock.js "$G" 28200 $e & done; wait;;
     via) p=26100; for x in "1.21.4 legacy" "26.2 velocity" "26.4.1 velocity"; do go node via.js "$G" $p $x & p=$((p+100)); done; wait;;
     *) echo "no suite $s"; exit 2;;
   esac

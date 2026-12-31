@@ -1,6 +1,6 @@
 // node connect.js GATE PORT : players who come through the tunnels of a Connect network, which this script plays
 const mc = require('minecraft-protocol'); const fs = require('fs'); const net = require('net'); const http = require('http'); const crypto = require('crypto'); const { spawn } = require('child_process')
-const [gate, base] = [process.argv[2], +process.argv[3]]; const dir = `${__dirname}/run/connect`; fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true })
+const [gate, base] = [process.argv[2], +process.argv[3]]; const dir = `${__dirname}/run/connect-${base}`; fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true })
 const version = '1.21.4', data = require('minecraft-data')(version); let proc, out = '', house
 const done = (code, m) => { console.log(m); proc?.kill('SIGKILL'); house?.kill('SIGKILL'); process.exit(code) }
 const fail = m => done(1, `FAIL connect: ${m}\n   ${out.trim().split('\n').slice(-10).join('\n   ')}`)
