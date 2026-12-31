@@ -40,10 +40,11 @@ type forgeStatusMetadata struct {
 }
 
 // forgeStatusKey holds everything a backend can base its answer on, so pings
-// only share an answer to the same question. No part is free client input:
-// protocol is a supported version, and the client's host is not passed on.
+// only share an answer to the same question. No part is free client input: host
+// is a configured forced host or empty, protocol is a supported version.
 type forgeStatusKey struct {
 	addr     string
+	host     string
 	protocol proto.Protocol
 }
 
@@ -78,15 +79,22 @@ func (c *forgeStatusCache) load(key forgeStatusKey, query func() *forgeStatusMet
 }
 
 // populateForgeStatus enriches Gate's local advertisement before PingEvent.
-// Try order determines the advertised mod inventory; metadata from different
-// backends must not be combined into a mod list no individual server runs.
+// The servers a player joining through the same host would try are asked in that
+// order; metadata from different backends must not be combined into a mod list no
+// individual server runs.
 func (h *statusSessionHandler) populateForgeStatus(local *ping.ServerPing) {
 	cfg := h.proxy.config()
 	if !cfg.AnnounceForgeEnabled() {
 		return
 	}
+	host := virtualHostname(h.inbound.VirtualHost())
+	servers, forced := serversToTry(cfg, host)
+	if !forced {
+		host = "" // arbitrary client input must not reach the cache key
+	}
+
 	start := time.Now()
-	for _, name := range cfg.Try {
+	for _, name := range servers {
 		if time.Since(start) >= forgeStatusBudget {
 			return
 		}
@@ -103,9 +111,9 @@ func (h *statusSessionHandler) populateForgeStatus(local *ping.ServerPing) {
 			continue
 		}
 		addr := server.ServerInfo().Addr()
-		key := forgeStatusKey{addr: addr.String(), protocol: local.Version.Protocol}
+		key := forgeStatusKey{addr: addr.String(), host: host, protocol: local.Version.Protocol}
 		metadata := h.proxy.forgeStatus.load(key, func() *forgeStatusMetadata {
-			metadata, err := h.queryForgeStatus(addr, key.protocol, cfg.ProxyProtocolBackend)
+			metadata, err := h.queryForgeStatus(addr, host, key.protocol, cfg.ProxyProtocolBackend)
 			if err != nil {
 				h.log.V(1).Info("could not query backend mod list", "server", name, "error", err)
 				return nil
@@ -144,7 +152,7 @@ func hasStatusMetadata(data json.RawMessage) bool {
 
 // queryForgeStatus asks one backend for its status. Its result is shared, so it
 // is bounded by its own timeout and not by the ping that happened to start it.
-func (h *statusSessionHandler) queryForgeStatus(addr net.Addr, protocol proto.Protocol, proxyHeader bool) (*forgeStatusMetadata, error) {
+func (h *statusSessionHandler) queryForgeStatus(addr net.Addr, host string, protocol proto.Protocol, proxyHeader bool) (*forgeStatusMetadata, error) {
 	deadline := time.Now().Add(forgeStatusTimeout)
 	dialer := net.Dialer{Deadline: deadline}
 	conn, err := dialer.Dial("tcp", addr.String())
@@ -160,10 +168,13 @@ func (h *statusSessionHandler) queryForgeStatus(addr net.Addr, protocol proto.Pr
 			return nil, err
 		}
 	}
+	if host == "" {
+		host = netutil.Host(addr)
+	}
 	enc := codec.NewEncoder(conn, proto.ServerBound, h.log.V(2))
 	enc.SetProtocol(protocol)
 	if _, err := enc.WritePacket(&packet.Handshake{
-		ProtocolVersion: int(protocol), ServerAddress: netutil.Host(addr),
+		ProtocolVersion: int(protocol), ServerAddress: host,
 		Port: int(netutil.Port(addr)), NextStatus: 1,
 	}); err != nil {
 		return nil, err

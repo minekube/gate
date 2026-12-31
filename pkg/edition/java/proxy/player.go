@@ -633,17 +633,7 @@ func (p *connectedPlayer) nextServerToTry(current RegisteredServer) RegisteredSe
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.serversToTry) == 0 {
-		// Extract hostname from virtual host and convert to lowercase
-		virtualHostStr := p.getVirtualHostname()
-		p.serversToTry = p.config().ForcedHosts[virtualHostStr]
-	}
-	if len(p.serversToTry) == 0 {
-		connOrder := p.config().Try
-		if len(connOrder) == 0 {
-			return nil
-		} else {
-			p.serversToTry = connOrder
-		}
+		p.serversToTry, _ = serversToTry(p.config(), virtualHostname(p.virtualHost))
 	}
 
 	sameName := func(rs RegisteredServer, name string) bool {
@@ -666,9 +656,18 @@ func (p *connectedPlayer) nextServerToTry(current RegisteredServer) RegisteredSe
 	return nil
 }
 
-// getVirtualHostname extracts the hostname from the virtual host address and converts it to lowercase.
-func (p *connectedPlayer) getVirtualHostname() string {
-	if p.virtualHost == nil {
+// serversToTry returns the servers a player joining through host is sent to, in
+// order, and whether they come from the forced hosts instead of the try list.
+func serversToTry(cfg *config.Config, host string) (servers []string, forced bool) {
+	if servers = cfg.ForcedHosts[host]; len(servers) != 0 {
+		return servers, true
+	}
+	return cfg.Try, false
+}
+
+// virtualHostname extracts the hostname from a virtual host address and converts it to lowercase.
+func virtualHostname(virtualHost net.Addr) string {
+	if virtualHost == nil {
 		return ""
 	}
 
@@ -676,7 +675,7 @@ func (p *connectedPlayer) getVirtualHostname() string {
 	// 1. Clear virtual host (removes forge separators, TCPShield separators, etc.)
 	// 2. Extract hostname (removes port)
 	// 3. Convert to lowercase for consistent matching
-	virtualHostStr := p.virtualHost.String()
+	virtualHostStr := virtualHost.String()
 	cleanedHost := lite.ClearVirtualHost(virtualHostStr)
 	hostname := netutil.HostStr(cleanedHost)
 
