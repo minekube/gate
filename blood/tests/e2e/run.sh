@@ -1,0 +1,39 @@
+#!/bin/bash
+# run.sh GATE LOBBY [SUITE...] : end-to-end tests with scripted servers and bots, all at once.
+# GATE and LOBBY are built from gate.main and lobby.main. Needs `npm ci` here once.
+#
+# The suites paper, paper-player and paper-commands use real Paper servers and run only when named.
+# Before that, put the servers into ../paper/jars/VERSION.jar and Java 8, 17, 21 and 25 into
+# ../paper/jre/. These suites share folders, so run them in one call. They start Paper with the flag that accepts Minecraft's EULA.
+G=$(realpath "$1"); L=$(realpath "$2"); shift 2
+cd "$(dirname "$0")" || exit 1
+VERSIONS="1.7 1.8.8 1.9.4 1.12.2 1.13.2 1.16.5 1.17.1 1.18.2 1.19 1.19.2 1.19.3 1.19.4 1.20.1 1.20.2 1.20.4 1.20.6 1.21.1 1.21.3 1.21.4 1.21.5 1.21.8 1.21.11 26.1"
+[ $# = 0 ] && set -- versions online lite commands forge bungee api player stock stop
+out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
+go() { timeout 170 "$@" >> "$out/$s" 2>&1 || echo "FAIL $s: $*" >> "$out/failed"; }
+rm -rf ../paper/run
+for s in "$@"; do
+  case $s in
+    versions) p=20000; for v in $VERSIONS; do go node one.js $v $p "$G" legacy & p=$((p+10)); done;;
+    online) p=20600; for v in 1.7 1.8.8 1.12.2 1.16.5 1.18.2 1.19 1.19.2 1.19.4 1.20.4 1.21.1 1.21.11 26.1; do go node online.js $v $p "$G" & p=$((p+10)); done;;
+    lite) go node lite.js "$G" 21000 &;;
+    commands) go node commands.js "$G" 22000 &;;
+    forge) go node forge.js "$G" 23000 &;;
+    bungee) go node bungee.js "$G" 23200 &;;
+    api) for v in 1.8.8 1.21.4; do go node api.js "$G" $([ $v = 1.8.8 ] && echo 24000 || echo 24200) $v & done;;
+    player) go node player.js "$L" 25000 &;;
+    stock) go node player_gate.js "$G" 25500 &;;
+    stop) go node stop.js "$G" 25600 &;;
+    paper)
+      p=20400
+      for x in 1.8.8:legacy 1.12.2:legacy 1.16.5:velocity 1.20.4:velocity 1.21.4:legacy 26.1.2:velocity; do go node real.js ${x%:*} $p "$G" ${x#*:} & p=$((p+10)); done; wait;;
+    paper-player) go node player_real.js "$L" 25800;;
+    paper-commands) go node commands.js "$G" 22400 real 1.12.2 1.21.4 26.1.2;;
+    *) echo "no suite $s"; exit 2;;
+  esac
+done
+wait
+rm -rf ../paper/run
+for s in "$@"; do echo "== $s"; cat "$out/$s"; done
+[ -e "$out/failed" ] && { echo; cat "$out/failed"; exit 1; }
+echo; echo "all passed"
