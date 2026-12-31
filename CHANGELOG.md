@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.88.2](https://github.com/minekube/gate/compare/v0.88.1...v0.88.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **events:** allow waiting for handlers while first events start ([#1499](https://github.com/minekube/gate/issues/1499)) ([96b02cd](https://github.com/minekube/gate/commit/96b02cd6547944303ea6aff69c150992de8a0531))
+
 ## [0.88.1](https://github.com/minekube/gate/compare/v0.88.0...v0.88.1) (2026-12-31)
 
 
