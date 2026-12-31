@@ -10,7 +10,10 @@ struct Conn {
     tx: std.bytes.Bytes = std.bytes.Bytes.new(),
     sent: u64 = 0,
     protocol: i32 = gate.proto.ids.MIN,
+    /// What arrives belongs to `state`. While the other side is still on its way there, what leaves
+    /// belongs to `sends`.
     state: gate.proto.ids.State = gate.proto.ids.State.Handshake,
+    sends: gate.proto.ids.State = gate.proto.ids.State.Handshake,
     /// Which packets arrive here: a client sends server bound ones.
     side: gate.proto.ids.Side,
     kinds: gate.proto.ids.Table,
@@ -38,11 +41,12 @@ enum Io { Done, Blocked, Closed }
 
 fn Conn.new(side: gate.proto.ids.Side, protocol: i32, state: gate.proto.ids.State) -> Conn {
     let max = if side == .ServerBound { gate.proto.frame.MAX_FROM_CLIENT } else { gate.proto.frame.MAX_FROM_SERVER }
-    Conn { rx: gate.proto.frame.Decoder.new(max), side, protocol, state, kinds: gate.proto.ids.Table.new(state, side, protocol) }
+    Conn { rx: gate.proto.frame.Decoder.new(max), side, protocol, state, sends: state, kinds: gate.proto.ids.Table.new(state, side, protocol) }
 }
 
 fn Conn.enter(mut c: Conn, state: gate.proto.ids.State) {
     c.state = state
+    c.sends = state
     c.kinds = gate.proto.ids.Table.new(state, c.side, c.protocol)
 }
 
@@ -122,7 +126,7 @@ fn Conn.write(mut c: Conn, packet: [u8]) needs { gate.crypto.Sys } {
 /// Queues a packet of `kind`. Does nothing when this version has no such packet.
 fn Conn.send(mut c: Conn, kind: gate.proto.ids.Kind, body: std.bytes.Bytes) needs { gate.crypto.Sys } {
     let out = if c.side == .ServerBound { gate.proto.ids.Side.ClientBound } else { gate.proto.ids.Side.ServerBound }
-    if gate.proto.ids.id_of(c.state, out, c.protocol, kind) is .Some(id) {
+    if gate.proto.ids.id_of(c.sends, out, c.protocol, kind) is .Some(id) {
         let p = std.bytes.Bytes.new()
         gate.proto.wire.put_varint(mut p, id)
         p.push_bytes(body.view_of())

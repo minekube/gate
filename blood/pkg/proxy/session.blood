@@ -48,12 +48,17 @@ priv struct Link {
     /// Set when `held` ends: packets that arrived before may still wait in `conn`.
     resumed: bool = false,
     joined: bool = false,
+    /// The server sent the player through the configuration again, so another join packet follows.
+    rejoin: bool = false,
     forwarded: bool = false,
     /// 26.4 announces a threshold first and switches compression on later.
     threshold: i32 = -1,
-    pings: Vec<Vec<u8>> = [],
+    pings: Vec<Ping> = [],
     forge: ForgeLink = ForgeLink {},
 }
+
+/// A keep-alive the server sent, and when.
+priv struct Ping { body: Vec<u8>, at: u64 }
 
 /// Everything a loop's sessions share without changing it. The loop swaps `config` for a new one
 /// between two events, so a session keeps for itself what must stay the same for longer.
@@ -87,6 +92,7 @@ struct Session {
     /// Before 1.20.2 the client keeps these across a switch, so the proxy removes them.
     bars: Vec<gate.proto.wire.Uuid> = [],
     listed: gate.proto.tablist.Tracker = gate.proto.tablist.Tracker.new(),
+    features: Features = Features {},
     registered: bool = false,
     joined: bool = false,
     pinged: bool = false,
@@ -203,14 +209,7 @@ priv fn Session.status(mut s: Session, fixed: Fixed, kind: Option<gate.proto.ids
             s.lite_ping(fixed)
             return
         }
-        let st = Status {
-            protocol: if gate.proto.ids.supported(s.player.protocol) { s.player.protocol } else { gate.proto.ids.MAX },
-            version_name: if fixed.config.version_name.is_empty() { "Gate ${gate.proto.ids.SUPPORTED}" } else { fixed.config.version_name.clone() },
-            online: Hub.online().to_i64(),
-            max: fixed.config.max_players,
-            motd: fixed.config.motd.clone(),
-            favicon: fixed.config.favicon.clone(),
-        }
+        let st = s.describe(fixed)
         if fixed.config.announce_forge { s.forge_ping(fixed, move st) } else { s.answer_ping(move st) }
         return
     }
@@ -227,6 +226,18 @@ fn Session.answer_ping(mut s: Session, move st: Status) needs { Events, gate.cry
     let b = std.bytes.Bytes.new()
     gate.proto.wire.put_str(mut b, st.json())
     s.client.send(.StatusResponse, b)
+}
+
+/// What the server list and a server's description show, before `Events.ping` edits it.
+fn Session.describe(s: Session, fixed: Fixed) -> Status needs { Hub } {
+    Status {
+        protocol: if gate.proto.ids.supported(s.player.protocol) { s.player.protocol } else { gate.proto.ids.MAX },
+        version_name: if fixed.config.version_name.is_empty() { "Gate ${gate.proto.ids.SUPPORTED}" } else { fixed.config.version_name.clone() },
+        online: Hub.online().to_i64(),
+        max: fixed.config.max_players,
+        motd: fixed.config.motd.clone(),
+        favicon: fixed.config.favicon.clone(),
+    }
 }
 
 pub fn Status.json(st: Status) -> str {
@@ -282,6 +293,7 @@ priv fn Session.login(mut s: Session, fixed: Fixed, kind: gate.proto.ids.Kind, b
             s.compress_later = .None
             s.client.enter(.Config)
             s.stage = .Online
+            s.catch_up()
             s.first_server(fixed)
         },
         (_, .LoginPluginResponse) => s.forge_answer(mut r)?,
@@ -656,7 +668,10 @@ priv fn Session.move_on(mut s: Session, fixed: Fixed, from: str, reason: gate.pr
     }
 }
 
-fn Session.drop_link(mut s: Session, i: u64) { s.links[i] = Link.idle(s.links[i].attempt + 1) }
+fn Session.drop_link(mut s: Session, i: u64) {
+    s.features.packs.left(Asker { link: i, attempt: s.links[i].attempt })
+    s.links[i] = Link.idle(s.links[i].attempt + 1)
+}
 
 // Packets from servers
 
@@ -748,7 +763,7 @@ priv fn Session.server_login(mut s: Session, fixed: Fixed, i: u64, kind: gate.pr
 }
 
 /// Leaves the old server and brings the client to the configuration state for link `i`.
-priv fn Session.reconfigure(mut s: Session, i: u64) needs { gate.crypto.Sys } {
+priv fn Session.reconfigure(mut s: Session, i: u64) needs { Events, gate.crypto.Sys, std.Log } {
     if s.current is .Some(old) && old != i { s.drop_link(old) }
     s.current = .Some(i)
     if s.client.state == .Config && !s.finishing {
@@ -757,8 +772,10 @@ priv fn Session.reconfigure(mut s: Session, i: u64) needs { gate.crypto.Sys } {
     }
     s.links[i].held = true
     if s.client.state == .Play && !s.restarting {
+        s.close_bundle()
         s.client.send(.StartUpdate, std.bytes.Bytes.new())
         s.restarting = true
+        s.configuring()
     }
 }
 
@@ -767,6 +784,7 @@ priv fn Session.flush_config(mut s: Session, i: u64) needs { gate.crypto.Sys } {
     s.links[i].held = false
     s.links[i].resumed = true
     if !s.settings.is_empty() { s.links[i].conn.send(.ClientSettings, std.bytes.Bytes.from_vec(s.settings.clone())) }
+    s.introduce_client(i)
     s.flush_messages(i)
 }
 
@@ -776,13 +794,14 @@ fn Session.flush_messages(mut s: Session, i: u64) needs { gate.crypto.Sys } {
     for m in move queued { s.links[i].conn.send(.PluginMessage, std.bytes.Bytes.from_vec(move m)) }
 }
 
-priv fn Session.note_ping(mut s: Session, i: u64, body: [u8]) {
+priv fn Session.note_ping(mut s: Session, i: u64, body: [u8]) needs { std.sys.Clock } {
     if s.links[i].pings.len() >= MAX_PINGS { let _ = try s.links[i].pings.remove(0) }
-    s.links[i].pings.push(body.to_vec())
+    s.links[i].pings.push(Ping { body: body.to_vec(), at: std.sys.Clock.now() })
 }
 
 priv fn Session.server_config(mut s: Session, fixed: Fixed, i: u64, kind: Option<gate.proto.ids.Kind>, packet: [u8], body: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } fails { gate.proto.wire.Error } {
     let .Some(k) = kind else { s.client.write(packet); return }
+    if s.from_server(fixed, i, k, body)? { return }
     match k {
         .Disconnect => {
             let r = gate.proto.wire.Reader.new(body)
@@ -794,17 +813,17 @@ priv fn Session.server_config(mut s: Session, fixed: Fixed, i: u64, kind: Option
             s.client.write(packet)
         },
         .FinishedUpdate => {
+            if s.finishing { return }
             s.client.write(packet)
             s.finishing = true
+            s.client.sends = .Play
         },
         .PluginMessage => s.server_message(fixed, i, packet, body)?,
         _ => s.client.write(packet),
     }
 }
 
-priv fn is_brand(channel: str) -> bool { channel == "minecraft:brand" || channel == "MC|Brand" }
-
-/// Adds the proxy to the server brand the client shows, or passes the message on.
+/// Passes a server's message on, unless it is meant for the proxy.
 priv fn Session.server_message(mut s: Session, fixed: Fixed, i: u64, packet: [u8], body: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } fails { gate.proto.wire.Error } {
     let r = gate.proto.wire.Reader.new(body)
     let channel = r.str(gate.proto.wire.MAX_STRING)?
@@ -814,15 +833,7 @@ priv fn Session.server_message(mut s: Session, fixed: Fixed, i: u64, packet: [u8
         return
     }
     if channel == FML_HANDSHAKE { s.forge_from_server(i, mut r)? }
-    if !is_brand(channel) || fixed.config.brand_suffix.is_empty() || s.client.protocol < gate.proto.ids.V1_8 {
-        s.client.write(packet)
-        return
-    }
-    let brand = r.str(gate.proto.wire.MAX_STRING)?
-    let b = std.bytes.Bytes.new()
-    gate.proto.wire.put_str(mut b, channel)
-    gate.proto.wire.put_str(mut b, "$brand${fixed.config.brand_suffix}")
-    s.client.send(.PluginMessage, b)
+    if is_brand(channel) { s.server_brand(fixed, channel, message_data(mut r, s.client.protocol)?.view_of()) } else { s.client.write(packet) }
 }
 
 priv fn Session.server_play(mut s: Session, fixed: Fixed, i: u64, kind: Option<gate.proto.ids.Kind>, packet: [u8], body: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } fails { gate.proto.wire.Error } {
@@ -835,10 +846,13 @@ priv fn Session.server_play(mut s: Session, fixed: Fixed, i: u64, kind: Option<g
     match k {
         .JoinGame => {
             if s.links[i].joined {
-                s.client.write(packet)
+                if !s.links[i].rejoin { return }
+                s.links[i].rejoin = false
+                s.client.write(s.join_packet(packet).view_of())
+                s.freshen(true, false)
                 return
             }
-            if s.links[i].stage == .Transition { s.switch_world(i, packet, body)? } else { s.client.write(packet) }
+            if s.links[i].stage == .Transition { s.switch_world(i, packet, body)? } else { s.client.write(s.join_packet(packet).view_of()) }
             s.arrived(fixed, i)
         },
         .KeepAlive => {
@@ -852,7 +866,7 @@ priv fn Session.server_play(mut s: Session, fixed: Fixed, i: u64, kind: Option<g
         },
         .PluginMessage => s.server_message(fixed, i, packet, body)?,
         _ => {
-            if s.links[i].stage != .Play { return }
+            if s.links[i].stage != .Play || s.from_server(fixed, i, k, body)? { return }
             match k {
                 .AvailableCommands => {
                     s.announce(fixed, packet, body)
@@ -862,7 +876,14 @@ priv fn Session.server_play(mut s: Session, fixed: Fixed, i: u64, kind: Option<g
                     s.offer_commands(fixed, body)?
                     return
                 },
-                .StartUpdate => s.restarting = true,
+                .StartUpdate => {
+                    if s.restarting { return }
+                    s.close_bundle()
+                    s.client.write(packet)
+                    s.restarting = true
+                    s.configuring()
+                    return
+                },
                 .BossBar if old => s.note_bar(body)?,
                 .PlayerListItem | .PlayerInfoUpsert | .PlayerInfoRemove if old => s.listed.note(k, body, s.client.protocol)?,
                 _ => {},
@@ -885,6 +906,7 @@ priv fn Session.switch_world(mut s: Session, i: u64, packet: [u8], body: [u8]) n
     if !s.joined {
         s.client.write(packet)
     } else {
+        s.close_bundle()
         let sw = gate.proto.join.switch_from(body, s.client.protocol)?
         let b = std.bytes.Bytes.new()
         for id in s.bars {
@@ -932,13 +954,14 @@ priv fn Session.arrived(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hu
     }
     s.reset_title()
     let previous = std.mem.replace<str>(mut s.player.server, s.links[i].server.clone())
+    s.freshen(false, previous.is_empty())
     Hub.moved(s.player.profile.id, s.player.server)
     std.Log.info("${s.player.profile.name} is now on ${s.player.server}")
     Events.connected(s.player, previous)
     let _ = fixed
 }
 
-priv fn Session.reset_title(mut s: Session) needs { gate.crypto.Sys } {
+fn Session.reset_title(mut s: Session) needs { gate.crypto.Sys } {
     let p = s.client.protocol
     let b = std.bytes.Bytes.new()
     if p >= gate.proto.ids.V1_17 {
@@ -952,8 +975,8 @@ priv fn Session.reset_title(mut s: Session) needs { gate.crypto.Sys } {
 }
 
 /// Shows a line in the player's chat.
-priv fn Session.say(mut s: Session, message: gate.proto.text.Text) needs { gate.crypto.Sys } {
-    if s.client.state != .Play || !s.joined { return }
+fn Session.say(mut s: Session, message: gate.proto.text.Text) needs { gate.crypto.Sys } {
+    if s.client.sends != .Play || !s.joined { return }
     let p = s.client.protocol
     let b = std.bytes.Bytes.new()
     if (try message.encode(mut b, p)).is_err() { return }
@@ -971,18 +994,19 @@ priv fn Session.say(mut s: Session, message: gate.proto.text.Text) needs { gate.
 // Packets from an online client
 
 /// The link client packets go to right now.
-priv fn Session.target(s: Session) -> Option<u64> {
+fn Session.target(s: Session) -> Option<u64> {
     if s.current is .Some(i) && !s.links[i].held && s.links[i].conn.state == s.client.state { return .Some(i) }
     .None
 }
 
-priv fn Session.client_config(mut s: Session, fixed: Fixed, kind: Option<gate.proto.ids.Kind>, packet: [u8], body: [u8]) needs { gate.crypto.Sys } fails { gate.proto.wire.Error } {
+priv fn Session.client_config(mut s: Session, fixed: Fixed, kind: Option<gate.proto.ids.Kind>, packet: [u8], body: [u8]) needs { Events, gate.crypto.Sys, std.sys.Clock, std.Log } fails { gate.proto.wire.Error } {
     let to = s.target()
     if kind is .Some(k) {
+        if s.from_client(k, body)? { return }
         match k {
             .ClientSettings => s.settings = body.to_vec(),
             .KeepAlive => {
-                s.pong(packet, body)
+                s.pong(body)
                 return
             },
             .PluginMessage => {
@@ -1010,12 +1034,15 @@ priv fn Session.client_config(mut s: Session, fixed: Fixed, kind: Option<gate.pr
 }
 
 /// Answers go only to the server that asked. After a switch the old ones are dropped.
-priv fn Session.pong(mut s: Session, packet: [u8], body: [u8]) needs { gate.crypto.Sys } {
+priv fn Session.pong(mut s: Session, body: [u8]) needs { gate.crypto.Sys, std.sys.Clock } {
     let answer: Vec<u8> = body.to_vec()
     for i in 0..s.links.len() {
-        if s.links[i].pings.contains(answer) {
-            s.links[i].pings.retain { p => p != answer }
-            if s.links[i].conn.state == s.client.state { s.links[i].conn.write(packet) }
+        for n in 0..s.links[i].pings.len() {
+            if s.links[i].pings[n].body != answer { continue }
+            s.player.ping_ms = (std.sys.Clock.now() - s.links[i].pings[n].at) / MS
+            let _ = try s.links[i].pings.remove(n)
+            // The client and the server may be in different states.
+            s.links[i].conn.send(.KeepAlive, std.bytes.Bytes.from_vec(move answer))
             return
         }
     }
@@ -1027,12 +1054,9 @@ priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body:
     if is_bungee(channel) { return }
     let p = s.client.protocol
     let out: Vec<u8> = body.to_vec()
-    if is_brand(channel) && p >= gate.proto.ids.V1_8 && !fixed.config.brand_suffix.is_empty() {
-        let brand = r.str(gate.proto.wire.MAX_STRING)?
-        let b = std.bytes.Bytes.new()
-        gate.proto.wire.put_str(mut b, channel)
-        gate.proto.wire.put_str(mut b, "$brand${fixed.config.brand_suffix}")
-        out = (move b).into_vec()
+    if is_brand(channel) || (channel == MOD_LIST && s.client.state == .Config) {
+        out = s.client_said(channel, message_data(mut r, p)?.view_of())
+        if out.is_empty() { return }
     } else if channel == "minecraft:register" || channel == "REGISTER" || channel == "minecraft:unregister" || channel == "UNREGISTER" {
         if p < gate.proto.ids.V1_8 { let _ = r.u16()? }
         let names = std.text.from_utf8(r.rest()) catch { std.Malformed { .. } => fail .BadUtf8 }
@@ -1063,9 +1087,10 @@ priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body:
 priv fn Session.client_play(mut s: Session, fixed: Fixed, kind: Option<gate.proto.ids.Kind>, packet: [u8], body: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } fails { gate.proto.wire.Error } {
     let to = s.target()
     if kind is .Some(k) {
+        if s.from_client(k, body)? { return }
         match k {
             .KeepAlive => {
-                s.pong(packet, body)
+                s.pong(body)
                 return
             },
             .ClientSettings => s.settings = body.to_vec(),
@@ -1084,6 +1109,7 @@ priv fn Session.client_play(mut s: Session, fixed: Fixed, kind: Option<gate.prot
                     s.links[i].conn.write(packet)
                     s.links[i].conn.enter(.Config)
                     s.links[i].stage = .Config
+                    s.links[i].rejoin = true
                 }
                 return
             },
@@ -1112,6 +1138,10 @@ priv fn Session.chat(mut s: Session, fixed: Fixed, kind: gate.proto.ids.Kind, bo
         }
     }
     let plain = kind == .LegacyChat
+    if !plain && kind != .UnsignedPlayerCommand {
+        let next = r.clone()
+        if !s.in_order(next.i64()?) { return false }
+    }
     let command = match kind {
         .SessionPlayerCommand | .UnsignedPlayerCommand | .KeyedPlayerCommand => true,
         _ => plain && text.starts_with("/"),
@@ -1181,6 +1211,7 @@ fn Session.receive(mut s: Session, fixed: Fixed, move mail: Mail) needs { Events
         .Say(message) => s.say(message),
         .Move(server) => if s.stage == .Online { s.move_to(fixed, server) },
         .Kick(reason) => s.client.disconnect(reason),
+        .Act(action) => s.act(move action),
         .ToPlugins { server, data } => s.to_plugins(server, data.view_of()),
         .TellAddress { to, server } => s.tell_address(to, server),
     }

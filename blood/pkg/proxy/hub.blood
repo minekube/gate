@@ -20,6 +20,9 @@ pub shareable service Players {
     /// Moves the player to `server`, as `/server` does.
     fn connect(id: gate.proto.wire.Uuid, server: str)
     fn kick(id: gate.proto.wire.Uuid, reason: gate.proto.text.Text)
+    /// Shows a player something or asks their client for something. While the player is between two
+    /// servers, it waits.
+    fn act(id: gate.proto.wire.Uuid, move action: Action)
     /// The connections a Lite proxy passes on right now.
     fn piped() -> u64
     /// The settings in use.
@@ -43,6 +46,7 @@ priv enum Mail {
     Say { message: gate.proto.text.Text },
     Move { server: str },
     Kick { reason: gate.proto.text.Text },
+    Act { action: Action },
     /// A BungeeCord channel message for `server`, which the player should be on.
     ToPlugins { server: str, data: Vec<u8> },
     /// Asks for the player's address, for the plugins on another player's `server`.
@@ -211,6 +215,14 @@ pub layer gate.proxy.Players.Live: Players, Hub {
             if s.by_id.get_cloned(id) is .Some(i) {
                 let at = s.online[i].at
                 s.post(at, Mail.Kick { reason: reason.clone() })
+            }
+        }
+    }
+    fn act(id: gate.proto.wire.Uuid, move action: Action) {
+        shared.with_mutex { mut s =>
+            if s.by_id.get_cloned(id) is .Some(i) {
+                let at = s.online[i].at
+                s.post(at, Mail.Act { action: move action })
             }
         }
     }

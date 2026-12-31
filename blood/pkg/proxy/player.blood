@@ -1,0 +1,356 @@
+/// What the proxy shows and asks players on its own, and the packets of servers that share these
+/// features with it: resource packs, cookies, transfers and the server's own description.
+namespace gate.proxy
+
+priv const MAX_LATER: u64 = 64
+priv const MAX_WAITS: u64 = 64
+const MOD_LIST: str = "minecraft:mod_list"
+
+/// What the proxy calls itself.
+pub const PROXY_BRAND: str = " (Gate by Minekube)"
+
+/// What `Players.act` does with a player. Clients too old for one ignore it.
+pub enum Action {
+    /// A line in the chat, as `Players.send` shows it.
+    Message { text: gate.proto.text.Text },
+    /// A line above the hotbar.
+    ActionBar { text: gate.proto.text.Text },
+    /// 1.8 and later.
+    Title { title: gate.proto.play.Title },
+    ClearTitle,
+    /// The text above and below the player list, until the player changes servers. 1.8 and later.
+    TabList { header: gate.proto.text.Text, footer: gate.proto.text.Text },
+    /// Asks the player to use this resource pack. 1.8 and later.
+    OfferPack { pack: gate.proto.play.Pack },
+    /// Sends the player to another address. 1.20.5 and later, like cookies.
+    Transfer { host: str, port: u16 },
+    /// Keeps up to 5120 bytes on the client, also across a transfer.
+    StoreCookie { key: str, data: Vec<u8> },
+    /// Asks for a cookie. The answer comes to `Events.cookie`.
+    RequestCookie { key: str },
+}
+
+/// Somebody waits for a cookie: a server, or the proxy.
+struct CookieWait { key: str, from: Option<Asker> }
+
+/// The state of these features in one session.
+struct Features {
+    packs: Packs = Packs {},
+    /// Actions that came before the player could see them.
+    later: Vec<Action> = [],
+    cookies: Vec<CookieWait> = [],
+    /// Servers that asked which data packs the client knows.
+    known: Vec<Asker> = [],
+    /// The server opened a bundle and did not close it yet.
+    bundle: bool = false,
+    /// The proxy's header and footer on this server.
+    tabs: Option<(gate.proto.text.Text, gate.proto.text.Text)> = .None,
+    /// From 1.20.2 on: what the client says only once and every new server wants to know.
+    brand: Vec<u8> = [],
+    mods: Vec<u8> = [],
+    /// The time of the last signed chat line, in milliseconds.
+    chatted: i64 = 0,
+}
+
+/// Whether the client is in the world of its server, so that what it is shown now stays.
+priv fn Session.in_world(s: Session) -> bool {
+    if s.client.sends != .Play || !s.joined { return false }
+    if s.current is .Some(i) { return s.links[i].joined && !s.links[i].rejoin }
+    false
+}
+
+/// Does `action` now, or as soon as the client can take it.
+fn Session.act(mut s: Session, move action: Action) needs { Events, gate.crypto.Sys, std.Log } {
+    let early = match action {
+        .OfferPack(_) | .Transfer { .. } | .StoreCookie { .. } | .RequestCookie(_) => s.client.sends == .Config,
+        _ => false,
+    }
+    if !early && !s.in_world() {
+        if s.features.later.len() < MAX_LATER { s.features.later.push(move action) }
+        return
+    }
+    if (try s.perform(move action)).is_err() { std.Log.warn("cannot show ${s.player.profile.name} a broken text") }
+}
+
+/// Does what had to wait.
+fn Session.catch_up(mut s: Session) needs { Events, gate.crypto.Sys, std.Log } {
+    let later = std.mem.replace<Vec<Action>>(mut s.features.later, [])
+    for a in move later { s.act(move a) }
+}
+
+priv fn Session.perform(mut s: Session, move action: Action) needs { Events, gate.crypto.Sys, std.Log } fails { gate.proto.text.Error } {
+    let p = s.client.protocol
+    let b = std.bytes.Bytes.new()
+    match move action {
+        .Message(text) => s.say(text),
+        .ActionBar(text) => {
+            let packet = gate.proto.play.action_bar(text, p)?
+            s.client.send(packet.kind, packet.body)
+        },
+        .Title(title) => {
+            for packet in title.packets(p)? { s.client.send(packet.kind, packet.body) }
+        },
+        .ClearTitle => s.reset_title(),
+        .TabList { header, footer } => {
+            s.show_tabs(header, footer)?
+            s.features.tabs = .Some((move header, move footer))
+        },
+        .OfferPack(pack) => {
+            if p < gate.proto.ids.V1_8 || pack.url.is_empty() || s.features.packs.has_hash(pack.hash) { return }
+            if pack.id.is_nil() { pack.id = gate.proto.wire.Uuid.offline(pack.url) }
+            s.offer(Offer { pack: move pack })
+        },
+        .Transfer { host, port } => {
+            gate.proto.play.Transfer { host: move host, port: port.to_i32() }.encode(mut b, p)
+            s.client.send(.Transfer, b)
+        },
+        .StoreCookie { key, data } => {
+            let .Some(full) = gate.proto.play.cookie_key(key) else { return }
+            if data.len() > gate.proto.play.MAX_COOKIE { return }
+            gate.proto.wire.put_str(mut b, full)
+            gate.proto.wire.put_bytes(mut b, data.view_of())
+            s.client.send(.CookieStore, b)
+        },
+        .RequestCookie(key) => {
+            let .Some(full) = gate.proto.play.cookie_key(key) else { return }
+            if p < gate.proto.ids.V1_20_5 || !s.expect_cookie(full, .None) { return }
+            gate.proto.wire.put_str(mut b, full)
+            s.client.send(.CookieRequest, b)
+        },
+    }
+}
+
+priv fn Session.show_tabs(mut s: Session, header: gate.proto.text.Text, footer: gate.proto.text.Text) needs { gate.crypto.Sys } fails { gate.proto.text.Error } {
+    let packet = gate.proto.play.tab_list(header, footer, s.client.protocol)?
+    s.client.send(packet.kind, packet.body)
+}
+
+/// The client entered the world of link `i`, or its server put it there `again`.
+fn Session.freshen(mut s: Session, again: bool, first: bool) needs { Events, gate.crypto.Sys, std.Log } {
+    let none = gate.proto.text.Text.plain("")
+    if !again {
+        if !first { let _ = try s.show_tabs(none, none) }
+        s.features.tabs = .None
+    } else if std.mem.replace<Option<(gate.proto.text.Text, gate.proto.text.Text)>>(mut s.features.tabs, .None) is .Some(t) {
+        let _ = try s.show_tabs(t.0, t.1)
+        s.features.tabs = .Some((t.0.clone(), t.1.clone()))
+    }
+    let lost = std.mem.replace<Option<gate.proto.play.Pack>>(mut s.features.packs.lost, .None)
+    if lost is .Some(pack) { if s.features.packs.applied.is_empty() { s.offer(Offer { pack: pack.clone() }) } }
+    s.catch_up()
+}
+
+/// The client starts to configure.
+fn Session.configuring(mut s: Session) needs { Events, gate.crypto.Sys, std.Log } {
+    s.client.sends = .Config
+    if s.client.protocol == gate.proto.ids.V1_20_2 && !s.features.packs.applied.is_empty() {
+        s.features.packs.lost = .Some(s.features.packs.applied[0].pack.clone())
+        s.features.packs.applied = []
+    }
+    s.catch_up()
+}
+
+/// Between two bundle delimiters the client collects packets, and it must not change its state then.
+fn Session.close_bundle(mut s: Session) needs { gate.crypto.Sys } {
+    if s.features.bundle { s.client.send(.BundleDelimiter, std.bytes.Bytes.new()) }
+    s.features.bundle = false
+}
+
+// Resource packs
+
+priv fn Session.offer(mut s: Session, move offer: Offer) needs { Events, gate.crypto.Sys, std.Log } {
+    let _ = s.run_steps(s.features.packs.offer(move offer, s.client.protocol))
+}
+
+/// Answers whether the client's packet should go on to the current server.
+priv fn Session.run_steps(mut s: Session, move steps: Vec<PackStep>) -> bool needs { Events, gate.crypto.Sys, std.Log } {
+    let pass = false
+    let p = s.client.protocol
+    for step in steps {
+        let b = std.bytes.Bytes.new()
+        match step {
+            .Show(pack) => if (try pack.encode(mut b, p)).is_ok() { s.client.send(.ResourcePackRequest, b) },
+            .Report { pack, status } => {
+                Events.pack_status(s.player, pack, status)
+                if status == .Declined && pack.required { s.client.disconnect(gate.proto.text.Text.translate("multiplayer.requiredTexturePrompt.disconnect", [])) }
+            },
+            .Answer { to, answer } => {
+                answer.encode(mut b, p)
+                s.tell(to, .ResourcePackResponse, b)
+            },
+            .Pass => pass = true,
+        }
+    }
+    pass
+}
+
+/// Sends a server the answer it asked for, if it is still there.
+priv fn Session.tell(mut s: Session, to: Asker, kind: gate.proto.ids.Kind, body: std.bytes.Bytes) needs { gate.crypto.Sys } {
+    if s.links[to.link].attempt == to.attempt { s.links[to.link].conn.send(kind, body) }
+}
+
+priv fn Session.server_pack(mut s: Session, i: u64, body: [u8]) needs { Events, gate.crypto.Sys, std.Log } fails { gate.proto.wire.Error } {
+    let p = s.client.protocol
+    let r = gate.proto.wire.Reader.new(body)
+    let pack = gate.proto.play.Pack.decode(mut r, p)?
+    let id = pack.id
+    let from = Asker { link: i, attempt: s.links[i].attempt }
+    let allowed = !pack.url.is_empty() && Events.pack_offered(s.player, mut pack)
+    if allowed && !s.features.packs.has_hash(pack.hash) {
+        s.offer(Offer { pack: move pack, id, from: .Some(from) })
+        return
+    }
+    // The client has it already, or never hears of it.
+    let steps: Vec<gate.proto.play.PackStatus> = if allowed { [.Accepted, .Downloaded, .Loaded] } else { [.Declined] }
+    for status in steps {
+        if status == .Downloaded && p < gate.proto.ids.V1_20_3 { continue }
+        let b = std.bytes.Bytes.new()
+        gate.proto.play.PackAnswer { id, hash: pack.hash.clone(), status }.encode(mut b, p)
+        s.tell(from, .ResourcePackResponse, b)
+    }
+}
+
+// Cookies
+
+priv fn Session.expect_cookie(mut s: Session, key: str, from: Option<Asker>) -> bool {
+    if s.features.cookies.len() >= MAX_WAITS { return false }
+    s.features.cookies.push(CookieWait { key: key.clone(), from })
+    true
+}
+
+/// Answers whether somebody waited for the cookie.
+priv fn Session.cookie(mut s: Session, body: [u8]) -> bool needs { Events, gate.crypto.Sys } fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(body)
+    let c = gate.proto.play.Cookie.decode(mut r)?
+    for i in 0..s.features.cookies.len() {
+        if s.features.cookies[i].key != c.key { continue }
+        let from = s.features.cookies[i].from
+        let _ = try s.features.cookies.remove(i)
+        if from is .Some(to) { s.tell(to, .CookieResponse, std.bytes.Bytes.from_vec(body.to_vec())) } else { Events.cookie(s.player, c.key, c.data) }
+        return true
+    }
+    false
+}
+
+// Packets both states know
+
+/// Handles a packet of link `i` that needs more than passing on. Answers whether that was all.
+fn Session.from_server(mut s: Session, fixed: Fixed, i: u64, kind: gate.proto.ids.Kind, body: [u8]) -> bool needs { Events, Hub, gate.crypto.Sys, std.Log } fails { gate.proto.wire.Error } {
+    let p = s.client.protocol
+    let r = gate.proto.wire.Reader.new(body)
+    let from = Asker { link: i, attempt: s.links[i].attempt }
+    match kind {
+        .ResourcePackRequest => {
+            s.server_pack(i, body)?
+            return true
+        },
+        .RemoveResourcePack => s.features.packs.remove(if r.bool()? { .Some(r.uuid()?) } else { .None }),
+        .Transfer => {
+            let t = gate.proto.play.Transfer.decode(mut r, p)?
+            let port = t.port.to_u16()
+            if !Events.transfer(s.player, mut t.host, mut port) { return true }
+            t.port = port.to_i32()
+            let b = std.bytes.Bytes.new()
+            t.encode(mut b, p)
+            s.client.send(.Transfer, b)
+            return true
+        },
+        .CookieRequest => if gate.proto.play.cookie_key(r.str(gate.proto.wire.MAX_STRING)?) is .Some(key) { let _ = s.expect_cookie(key, .Some(from)) },
+        .KnownPacks => if s.features.known.len() < MAX_WAITS { s.features.known.push(from) },
+        .BundleDelimiter => s.features.bundle = !s.features.bundle,
+        .ServerData => {
+            let st = s.describe(fixed)
+            Events.ping(mut st, s.player.host)
+            let own: Option<std.bytes.Bytes> = try gate.proto.play.server_data(body, st.motd, st.favicon, p)
+            if own is .Some(b) { s.client.send(.ServerData, b) }
+            return own.is_some()
+        },
+        _ => {},
+    }
+    false
+}
+
+/// The same for a packet of the client.
+fn Session.from_client(mut s: Session, kind: gate.proto.ids.Kind, body: [u8]) -> bool needs { Events, gate.crypto.Sys, std.Log } fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(body)
+    match kind {
+        .ClientSettings => s.player.settings = gate.proto.play.Settings.decode(mut r, s.client.protocol)?,
+        .ResourcePackResponse => {
+            let a = gate.proto.play.PackAnswer.decode(mut r, s.client.protocol)?
+            return !s.run_steps(s.features.packs.answer(a, s.client.protocol))
+        },
+        .CookieResponse => return s.cookie(body)?,
+        .KnownPacks => {
+            // Only the server that asked may hear the answer.
+            if s.features.known.is_empty() { return false }
+            let to = s.features.known[0]
+            let _ = try s.features.known.remove(0)
+            s.tell(to, .KnownPacks, std.bytes.Bytes.from_vec(body.to_vec()))
+            return true
+        },
+        _ => {},
+    }
+    false
+}
+
+/// Whether signed chat came in the order it was written. Servers refuse it otherwise.
+fn Session.in_order(mut s: Session, time: i64) -> bool needs { gate.crypto.Sys } {
+    let good = time >= s.features.chatted
+    s.features.chatted = time
+    if !good { s.client.disconnect(gate.proto.text.Text.translate("multiplayer.disconnect.out_of_order_chat", [])) }
+    good
+}
+
+// Brands
+
+fn is_brand(channel: str) -> bool { channel == "minecraft:brand" || channel == "MC|Brand" }
+
+/// 1.7 sends the bare text, and some mods do so on later versions.
+priv fn brand_of(data: [u8], protocol: i32) -> str {
+    if protocol >= gate.proto.ids.V1_8 {
+        let r = gate.proto.wire.Reader.new(data)
+        let text: Option<str> = try r.str(gate.proto.wire.MAX_STRING)
+        if text is .Some(t) { if r.left() == 0 { return t.clone() } }
+    }
+    std.text.from_utf8(data.to_vec()) ?? ""
+}
+
+priv fn brand_message(channel: str, brand: str, protocol: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    if protocol >= gate.proto.ids.V1_8 { gate.proto.wire.put_str(mut b, brand) } else { b.push_str(brand) }
+    plugin_message(channel, b.view_of(), protocol)
+}
+
+/// Adds the proxy to the server brand the client shows.
+fn Session.server_brand(mut s: Session, fixed: Fixed, channel: str, data: [u8]) needs { Events, gate.crypto.Sys } {
+    let p = s.client.protocol
+    let own = brand_of(data, p)
+    let brand = "$own${fixed.config.brand_suffix}"
+    Events.server_brand(s.player, own, mut brand)
+    s.client.send(.PluginMessage, if brand == own { plugin_message(channel, data, p) } else { brand_message(channel, brand, p) })
+}
+
+/// Notes the brand or the mod list of a client. Answers the message for the server, which is empty
+/// when `introduce_client` will send it.
+fn Session.client_said(mut s: Session, channel: str, data: [u8]) -> Vec<u8> {
+    let p = s.client.protocol
+    let message = plugin_message(channel, data, p).into_vec()
+    if is_brand(channel) { s.player.brand = brand_of(data, p) }
+    if s.client.state == .Play { return brand_message(channel, "${s.player.brand}$PROXY_BRAND", p).into_vec() }
+    if is_brand(channel) { s.features.brand = message.clone() } else { s.features.mods = message.clone() }
+    if s.target() is .Some(_) { message } else { [] }
+}
+
+/// Tells a new server what the client said when it joined the proxy.
+fn Session.introduce_client(mut s: Session, i: u64) needs { gate.crypto.Sys } {
+    for m in [s.features.brand.clone(), s.features.mods.clone()] {
+        if !m.is_empty() { s.links[i].conn.send(.PluginMessage, std.bytes.Bytes.from_vec(m.clone())) }
+    }
+}
+
+/// From 26.2 on servers say whether they check accounts. Here the proxy does.
+fn Session.join_packet(s: Session, packet: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = packet.to_vec()
+    if s.client.protocol >= gate.proto.ids.V26_2 && out.len() > 2 { out[out.len() - 2] = if s.player.online { 1 } else { 0 } }
+    out
+}

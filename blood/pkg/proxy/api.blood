@@ -42,7 +42,8 @@ pub struct Config {
     /// Closes a connection whose other end takes nothing of what is queued for this long. `0` never does.
     pub write_timeout_ms: u64 = 10000,
     pub accept_transfers: bool = false,
-    pub brand_suffix: str = " (Gate)",
+    /// Follows the server's name on the debug screen of the client.
+    pub brand_suffix: str = PROXY_BRAND,
     /// Shows Forge clients the mods of the server they would join, so they see a modded server.
     pub announce_forge: bool = false,
     /// Whether servers may use the BungeeCord plugin channel. Clients never can.
@@ -106,6 +107,11 @@ pub struct Player {
     pub online: bool = false,
     /// The server the player is on, or empty.
     pub server: str = "",
+    /// What the client calls itself, such as `vanilla` or `fabric`. Empty until it says so.
+    pub brand: str = "",
+    pub settings: gate.proto.play.Settings = gate.proto.play.Settings {},
+    /// How long the client took to answer its server's last ping.
+    pub ping_ms: u64 = 0,
     /// What a Forge client up to 1.12.2 told its first server.
     pub mods: Vec<Mod> = [],
 }
@@ -157,6 +163,16 @@ pub shareable service Events default gate.proxy.Events.Default {
     fn complete(_player: Player, _command: str, _args: str) -> Vec<str> { [] }
     /// `.None` leaves the answer to `Config.permissions`.
     fn permission(_player: Player, _node: str) -> Option<bool> { .None }
+    /// A server wants to send the player to another address. `false` keeps them here.
+    fn transfer(_player: Player, mut _host: str, mut _port: u16) -> bool { true }
+    /// A server offers a resource pack, which you may change. `false` declines it for the player.
+    fn pack_offered(_player: Player, mut _pack: gate.proto.play.Pack) -> bool { true }
+    /// What became of a pack a server or the proxy offered.
+    fn pack_status(_player: Player, _pack: gate.proto.play.Pack, _status: gate.proto.play.PackStatus) {}
+    /// The answer to `Action.RequestCookie`. `data` is empty when the client has no such cookie.
+    fn cookie(_player: Player, _key: str, _data: Vec<u8>) {}
+    /// Edits the server brand on the player's debug screen. `own` is what the server calls itself.
+    fn server_brand(_player: Player, _own: str, mut _brand: str) {}
     fn disconnected(_player: Player) {}
 }
 
