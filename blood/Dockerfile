@@ -1,0 +1,16 @@
+FROM debian:trixie-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl
+RUN curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+WORKDIR /src
+COPY . .
+# Runs on any CPU. A build for x86-64-v3, Blood's default, is faster but needs AVX2.
+ARG BLOOD_CPU=generic
+RUN BLOOD_CPU=$BLOOD_CPU /root/.blood/bin/blood build gate.main -o /gate
+
+# The programs that Gate downloads for Bedrock and Via need glibc, so no Alpine.
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=build /gate /usr/local/bin/gate
+ENV XDG_CACHE_HOME=/var/cache/gate
+VOLUME ["/var/cache/gate"]
+ENTRYPOINT ["gate"]
