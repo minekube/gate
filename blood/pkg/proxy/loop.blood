@@ -35,7 +35,11 @@ fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: g
     defer Sockets.close(move net)
     Hub.open_box(worker, net.poller.waker(std.sys.Token { raw: WAKE })?)
     let edition = 0u64
-    let fixed = Fixed { config: Hub.changed(mut edition) ?? Config {}, key, instance, mojang }
+    let fixed = Fixed { config: Hub.changed(mut edition) ?? Config {}, key, instance, mojang, channels: Events.channels() }
+    // One loop is enough to tell the author about servers.
+    let known: Vec<Server> = []
+    if worker == 0 { compare_servers(known, fixed.config.servers) }
+    known = fixed.config.servers.clone()
     let readable = std.sys.Interest.of(.Readable)
     std.sys.Poll.register_fd(mut net.poller, listener.borrow(), std.sys.Token { raw: LISTENER }, readable)?
     let l = Loop { worker }
@@ -66,6 +70,8 @@ fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: g
             }
         }
         if stop_by == 0 && Hub.stopping() {
+            // What was sent before the stop still arrives, such as another reason for it.
+            l.deliver(mut edition, mut fixed, mut net)
             stop_by = now + STOP_GRACE
             if !l.paused { let _ = try std.sys.Poll.deregister_fd(mut net.poller, listener.borrow()) }
             for slot in 0..l.sessions.len() {
@@ -85,14 +91,10 @@ fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: g
             if e.token.raw == LISTENER {
                 l.accept(listener, fixed, mut net)
             } else if e.token.raw == WAKE {
-                // Mail may rely on a change made before it was sent, so the change comes first.
-                let letters = Hub.collect(worker)
-                if Hub.changed(mut edition) is .Some(config) { fixed.config = config.clone() }
-                for letter in move letters {
-                    let Letter { to, mail } = move letter
-                    if to.slot >= l.used.len() || !l.used[to.slot] || l.linger[to.slot] != 0 || l.sessions[to.slot].at != to { continue }
-                    l.sessions[to.slot].receive(fixed, move mail)
-                    l.settle(to.slot, fixed, mut net)
+                l.deliver(mut edition, mut fixed, mut net)
+                if worker == 0 && known != fixed.config.servers {
+                    compare_servers(known, fixed.config.servers)
+                    known = fixed.config.servers.clone()
                 }
                 Vec.drain_with<Arrival>(Hub.arrivals()) { move a =>
                     if stop_by == 0 { l.adopt(move a, fixed, mut net) } else { Arrival.close(move a) }
@@ -104,6 +106,19 @@ fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: g
     }
     for slot in 0..l.sessions.len() {
         if l.used[slot] && l.linger[slot] == 0 { l.sessions[slot].ended() }
+    }
+}
+
+/// Takes over changed settings and hands out this loop's mail.
+priv fn Loop.deliver(mut l: Loop, mut edition: u64, mut fixed: Fixed, mut net: Sockets) needs { Events, Hub, gate.crypto.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } {
+    // Mail may rely on a change made before it was sent, so the change comes first.
+    let letters = Hub.collect(l.worker)
+    if Hub.changed(mut edition) is .Some(config) { fixed.config = config.clone() }
+    for letter in move letters {
+        let Letter { to, mail } = move letter
+        if to.slot >= l.used.len() || !l.used[to.slot] || l.linger[to.slot] != 0 || l.sessions[to.slot].at != to { continue }
+        l.sessions[to.slot].receive(fixed, move mail)
+        l.settle(to.slot, fixed, mut net)
     }
 }
 

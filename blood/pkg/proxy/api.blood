@@ -124,6 +124,8 @@ pub struct Player {
     /// The host name the player typed, without Forge markers.
     pub host: str,
     pub address: str,
+    /// Another server sent the player here with a transfer.
+    pub transferred: bool = false,
     /// The session server knows this player.
     pub online: bool = false,
     /// Who they are is proven, by the session server or by who handed the connection over.
@@ -148,6 +150,8 @@ pub struct Status {
     pub online: i64 = 0,
     /// Less than `0` leaves the player counts out.
     pub max: i64 = -1,
+    /// The names behind the player count.
+    pub sample: Vec<Sample> = [],
     pub motd: gate.proto.text.Text,
     pub favicon: str = "",
     /// More members for the answer, as raw JSON: `"forgeData":{},"modinfo":{}`.
@@ -158,31 +162,72 @@ pub enum Verdict { Allow, Deny { reason: gate.proto.text.Text } }
 
 /// How to log a player in. `Online` asks the session server, `Offline` believes the name, and
 /// `Default` does what `Config.online_mode` says.
-pub enum Entry { Default, Online, Offline, Deny { reason: gate.proto.text.Text } }
+pub enum Entry {
+    Default,
+    Online,
+    Offline,
+    Deny { reason: gate.proto.text.Text },
+    /// Asks a mod on the client first. `Events.login_answer` gets what it says and decides.
+    Ask { channel: str, data: Vec<u8> },
+}
 
-/// What happens to a player whose server kicked them or went away.
-pub enum Kicked { Disconnect { reason: gate.proto.text.Text }, Redirect { server: str }, Stay { message: gate.proto.text.Text } }
+/// What happens to a player whose server kicked them, went away or could not be reached.
+pub enum Kicked {
+    Disconnect { reason: gate.proto.text.Text },
+    /// `message` is shown in the chat of the other server.
+    Redirect { server: str, message: Option<gate.proto.text.Text> },
+    /// Leaves the player where they are. Disconnects those who are on no server.
+    Stay { message: gate.proto.text.Text },
+}
 
 /// What to do with a chat line or a command.
-pub enum Chat { Forward, Drop, Reply { message: gate.proto.text.Text }, Connect { server: str } }
+pub enum Chat {
+    Forward,
+    Drop,
+    Reply { message: gate.proto.text.Text },
+    Connect { server: str },
+    /// Goes on with this line instead. Clients that signed theirs are disconnected.
+    Change { line: str },
+    /// Hands a command to the server, even if the proxy has one of that name.
+    ToServer,
+}
 
 /// The hooks a proxy author replaces.
 pub shareable service Events default gate.proxy.Events.Default {
-    /// Edits the server list entry. `host` is the name the client asked for.
-    fn ping(mut _status: Status, _host: str) {}
-    /// Runs first in every login. The player has only a name, an address and a version yet.
+    /// The proxy listens on `address`.
+    fn ready(_address: str) {}
+    /// Servers came or went. Runs for those of the first config, too.
+    fn servers_changed(_added: Vec<Server>, _removed: Vec<Server>) {}
+    /// Runs first for every connection. `player` has only an address, a version and a host, which
+    /// you may change. `raw_host` is the host with what mods add to it. `false` hangs up.
+    fn handshake(mut _player: Player, _raw_host: str, _intent: Intent) -> bool { true }
+    /// Edits the server list entry. `asker` has no name yet, unless they are online already.
+    fn ping(mut _status: Status, _asker: Player) {}
+    /// Runs first in every login. The player has only a name and what `handshake` got. Their id is
+    /// what the client claims.
     fn pre_login(_player: Player) -> Entry { Entry.Default }
-    /// Runs once the player is authenticated, before they reach any server.
-    fn login(_player: Player) -> Verdict { Verdict.Allow }
+    /// The answer to `Entry.Ask`. `.None` when the client does not know the channel, as all before 1.13.
+    fn login_answer(_player: Player, _channel: str, _data: Option<Vec<u8>>) -> Entry { Entry.Default }
+    /// Runs once the player is authenticated, before they reach any server. A changed name, id or
+    /// skin in `player.profile` is what everybody sees from then on.
+    fn login(mut _player: Player) -> Verdict { Verdict.Allow }
     /// The server a new player starts on. `.None` uses the configured fallback list.
     fn choose_server(_player: Player) -> Option<str> { .None }
-    /// Runs before every connection to a server, including switches.
-    fn before_connect(_player: Player, _server: str) -> Verdict { Verdict.Allow }
+    /// Runs before every connection to a server, including switches. You may name another server.
+    fn before_connect(_player: Player, mut _server: str) -> Verdict { Verdict.Allow }
+    /// Edits the host a server gets to see in the handshake.
+    fn backend_host(_player: Player, _server: str, mut _host: str) {}
+    /// A server asks the proxy something while the player logs in. `.None` says the proxy does not
+    /// know the channel.
+    fn login_message(_player: Player, _server: str, _channel: str, _data: Vec<u8>) -> Option<Vec<u8>> { .None }
     fn connected(_player: Player, _previous: str) {}
-    fn kicked(_player: Player, _server: str, reason: gate.proto.text.Text, next: Option<str>) -> Kicked {
-        if next is .Some(server) { return Kicked.Redirect { server: server.clone() } }
-        Kicked.Disconnect { reason: reason.clone() }
-    }
+    /// The player did not get to `server` or cannot stay there. `usual` is what the proxy would do.
+    fn kicked(_player: Player, _server: str, _reason: gate.proto.text.Text, move usual: Kicked) -> Kicked { usual }
+    /// The plugin channels `message` gets to see. Asked for once, at the start.
+    fn channels() -> Vec<str> { [] }
+    /// A plugin message on one of `channels`, on its way from one side to the other. `false` stops it.
+    fn message(_player: Player, _from: Side, _channel: str, mut _data: Vec<u8>) -> bool { true }
+    fn changed(_player: Player, _what: Change) {}
     fn chat(_player: Player, _message: str) -> Chat { Chat.Forward }
     /// Sees every command first, also those for the server. `line` has no leading slash.
     fn command(_player: Player, _line: str) -> Chat { Chat.Forward }
@@ -202,10 +247,14 @@ pub shareable service Events default gate.proxy.Events.Default {
     fn transfer(_player: Player, mut _host: str, mut _port: u16) -> bool { true }
     /// A server offers a resource pack, which you may change. `false` declines it for the player.
     fn pack_offered(_player: Player, mut _pack: gate.proto.play.Pack) -> bool { true }
+    /// A server takes the pack with this id back, or all. `false` keeps it.
+    fn pack_removed(_player: Player, _id: Option<gate.proto.wire.Uuid>) -> bool { true }
     /// What became of a pack a server or the proxy offered.
     fn pack_status(_player: Player, _pack: gate.proto.play.Pack, _status: gate.proto.play.PackStatus) {}
     /// The answer to `Action.RequestCookie`. `data` is empty when the client has no such cookie.
     fn cookie(_player: Player, _key: str, _data: Vec<u8>) {}
+    /// A server uses a cookie of the client. `false` stops that. `data` is empty for a request.
+    fn server_cookie(_player: Player, _what: CookieUse, mut _key: str, mut _data: Vec<u8>) -> bool { true }
     /// Edits the server brand on the player's debug screen. `own` is what the server calls itself.
     fn server_brand(_player: Player, _own: str, mut _brand: str) {}
     fn disconnected(_player: Player) {}

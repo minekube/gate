@@ -9,6 +9,8 @@ struct Extras {
     /// The player's own number on this server.
     entity: i32 = 0,
     sounds: i64 = 0,
+    /// The channel of the question the client is about to answer. See `Entry.Ask`.
+    question: str = "",
     seen: gate.proto.play.SeenChat = gate.proto.play.SeenChat.new(),
 }
 

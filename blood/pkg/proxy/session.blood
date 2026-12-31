@@ -11,7 +11,7 @@ priv const OPTION_ENCRYPTION: u8 = 1
 priv const OPTION_COMPRESSION: u8 = 2
 
 @derive(Copy, Eq, Show)
-priv enum Stage { Handshake, Status, Start, Encrypt, Authenticate, Options, Acknowledge, Online }
+priv enum Stage { Handshake, Status, Start, Ask, Encrypt, Authenticate, Options, Acknowledge, Online }
 
 @derive(Copy, Eq, Show)
 priv enum LinkStage {
@@ -49,8 +49,6 @@ priv struct Link {
     /// The player has not accepted this server's code of conduct yet.
     conduct: bool = false,
     seen: u64 = 0,
-    /// When dialing began, then when the connection was there. See `Session.note_link`.
-    since: u64 = 0,
     /// Nothing is read while the client is still on its way to the configuration state.
     held: bool = false,
     /// Set when `held` ends: packets that arrived before may still wait in `conn`.
@@ -70,7 +68,7 @@ priv struct Ping { body: Vec<u8>, at: u64 }
 
 /// Everything a loop's sessions share without changing it. The loop swaps `config` for a new one
 /// between two events, so a session keeps for itself what must stay the same for longer.
-priv struct Fixed { config: Config, key: view gate.crypto.KeyPair, instance: gate.proto.wire.Uuid, mojang: view Vec<u8> }
+priv struct Fixed { config: Config, key: view gate.crypto.KeyPair, instance: gate.proto.wire.Uuid, mojang: view Vec<u8>, channels: Vec<str> = [] }
 
 struct Session {
     at: Address,
@@ -116,7 +114,7 @@ struct Session {
     flight: str = "",
     waiting: bool = false,
     forge: Forge = Forge {},
-    /// Before 1.13: the command name the client wants completed and the server was asked about.
+    /// Before 1.13: what the client wants completed and the server was asked about.
     asked: str = "",
 }
 
@@ -177,7 +175,7 @@ priv fn split(packet: [u8]) -> (i32, u64) fails { gate.proto.wire.Error } {
     fail .VarIntTooBig
 }
 
-priv fn Session.handshake(mut s: Session, fixed: Fixed, body: [u8]) needs { Hub, gate.crypto.Sys, std.sys.Clock, std.Log } fails { gate.proto.wire.Error } {
+priv fn Session.handshake(mut s: Session, fixed: Fixed, body: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.Log } fails { gate.proto.wire.Error } {
     let r = gate.proto.wire.Reader.new(body)
     let h = gate.proto.login.Handshake.decode(mut r)?
     if h.next < 1 || h.next > 3 {
@@ -188,6 +186,11 @@ priv fn Session.handshake(mut s: Session, fixed: Fixed, body: [u8]) needs { Hub,
     s.player.protocol = h.protocol
     s.player.host = clean_host(h.host)
     s.raw_host = h.host.clone()
+    s.player.transferred = h.next == 3
+    if !Events.handshake(mut s.player, h.host, if h.next == 1 { .Status } else if h.next == 3 { .Transfer } else { .Login }) {
+        s.client.closing = true
+        return
+    }
     s.forge.loader = loader_of(h.host, h.protocol)
     // An unknown version still gets a status answer or a readable refusal.
     s.client.protocol = if supported { h.protocol } else { gate.proto.ids.MAX }
@@ -237,7 +240,7 @@ priv fn Session.status(mut s: Session, fixed: Fixed, kind: Option<gate.proto.ids
 }
 
 fn Session.answer_ping(mut s: Session, move st: Status) needs { Events, gate.crypto.Sys } {
-    Events.ping(mut st, s.player.host)
+    Events.ping(mut st, s.player)
     let b = std.bytes.Bytes.new()
     gate.proto.wire.put_str(mut b, st.json())
     s.client.send(.StatusResponse, b)
@@ -265,6 +268,12 @@ pub fn Status.json(st: Status) -> str {
         if st.max >= 0 { o.field_object("players") { mut p =>
             p.field_i64("max", st.max)
             p.field_i64("online", st.online)
+            if !st.sample.is_empty() { p.field_array("sample") { mut a =>
+                for x in st.sample { a.object { mut o =>
+                    o.field_str("name", x.name)
+                    o.field_str("id", x.id.dashed())
+                } }
+            } }
         } }
         o.field_raw("description", st.motd.json) catch { _ => o.field_str("description", st.motd.json) }
         if !st.favicon.is_empty() { o.field_str("favicon", st.favicon) }
@@ -298,6 +307,7 @@ priv fn Session.login(mut s: Session, fixed: Fixed, kind: gate.proto.ids.Kind, b
             let start = gate.proto.login.Start.decode(mut r, s.client.protocol)?
             s.start(fixed, move start)
         },
+        (.Ask, .LoginPluginResponse) => s.asked(fixed, mut r)?,
         (.Encrypt, .EncryptionResponse) => s.encrypt(fixed, mut r)?,
         (.Options, .OptionsApplied) => {
             s.client.ciphers = std.mem.replace<Vec<gate.crypto.Cfb8>>(mut s.next_ciphers, [])
@@ -344,7 +354,15 @@ priv fn Session.start(mut s: Session, fixed: Fixed, move start: gate.proto.login
         return
     }
     s.chat_key = start.key.clone()
-    let online = match Events.pre_login(s.player) {
+    s.player.profile.id = start.id
+    s.admit(fixed, Events.pre_login(s.player))
+}
+
+/// Goes on with the login in the way `entry` says.
+fn Session.admit(mut s: Session, fixed: Fixed, entry: Entry) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+    let p = s.client.protocol
+    let name = s.player.profile.name.clone()
+    let online = match entry {
         .Default => fixed.config.online_mode,
         .Online => true,
         .Offline => false,
@@ -352,22 +370,27 @@ priv fn Session.start(mut s: Session, fixed: Fixed, move start: gate.proto.login
             s.client.disconnect(reason)
             return
         },
+        .Ask { channel, data } => {
+            s.stage = .Ask
+            s.ask(fixed, channel, data)
+            return
+        },
     }
-    if (!online || s.origin.offline(start.name)) && s.may_reserve(fixed.config) {
+    if (!online || s.origin.offline(name)) && s.may_reserve(fixed.config) {
         for n in fixed.config.reserved_names {
-            if n.eq_ignore_ascii_case(start.name) {
+            if n.eq_ignore_ascii_case(name) {
                 s.client.disconnect(fixed.config.reserved_reason)
                 return
             }
         }
     }
     if !online && s.player.bedrock.is_none() {
-        s.player.profile.id = gate.proto.wire.Uuid.offline(start.name)
+        s.player.profile.id = gate.proto.wire.Uuid.offline(name)
         s.complete(fixed)
         return
     }
     if s.origin.profile is .Some(known) {
-        s.player.authenticated = !s.origin.offline(start.name)
+        s.player.authenticated = !s.origin.offline(name)
         s.player.profile = known.clone()
         s.complete(fixed)
         return
@@ -482,7 +505,7 @@ priv fn Session.authenticated(mut s: Session, fixed: Fixed, move profile: Profil
 
 /// The identity is settled: claim the name, then let the client in.
 priv fn Session.complete(mut s: Session, fixed: Fixed) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
-    if Events.login(s.player) is .Deny(reason) {
+    if Events.login(mut s.player) is .Deny(reason) {
         s.client.disconnect(reason)
         return
     }
@@ -561,13 +584,15 @@ priv fn Session.untried(s: Session, names: Vec<str>) -> Option<str> {
 }
 
 /// Starts connecting to `name`. The player stays where they are until that server lets them in.
-priv fn Session.connect(mut s: Session, fixed: Fixed, name: str) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
-    let .Some(server) = fixed.config.server(name) else {
-        s.refused(fixed, name, red("There is no server named $name."))
+fn Session.connect(mut s: Session, fixed: Fixed, name: str) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+    let to = name.clone()
+    if Events.before_connect(s.player, mut to) is .Deny(reason) {
+        s.refused(fixed, name, reason)
         return
     }
-    if Events.before_connect(s.player, name) is .Deny(reason) {
-        s.refused(fixed, name, reason)
+    if to != name { s.tried.push(name.clone()) }
+    let .Some(server) = fixed.config.server(to) else {
+        s.refused(fixed, to, red("There is no server named $to."))
         return
     }
     s.tried.push(server.name.clone())
@@ -645,7 +670,7 @@ fn Session.introduce(mut s: Session, i: u64) {
 }
 
 /// The socket to a server is open: introduce the player.
-fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { Hub, gate.crypto.Sys, std.sys.Clock, std.Log } {
+fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.Log } {
     if s.lite.on {
         s.lite_connected(fixed)
         return
@@ -661,6 +686,7 @@ fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { Hub, gate.cry
         port: s.links[i].port,
         next: 2,
     }
+    Events.backend_host(s.player, server.name, mut h.host)
     if fixed.config.proxy_protocol_backend && !s.links[i].through { s.introduce(i) }
     let b = std.bytes.Bytes.new()
     h.encode(mut b)
@@ -674,16 +700,21 @@ fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { Hub, gate.cry
 
 /// An attempt that never opened a connection.
 fn Session.refused(mut s: Session, fixed: Fixed, name: str, reason: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+    s.tried.push(name.clone())
     if s.joined && s.current.is_some() {
-        s.say(reason)
+        s.decide(fixed, name, reason, .Stay { message: reason.clone() })
         return
     }
-    s.tried.push(name.clone())
-    s.move_on(fixed, name, reason)
+    s.move_on(fixed, name, reason, reason)
 }
 
 /// A connection to a server ended, for `reason`.
 fn Session.link_lost(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+    s.lost(fixed, i, reason, reason)
+}
+
+/// The same, with the words for the player.
+fn Session.lost(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.text.Text, words: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     if s.lite.on {
         if s.client.raw { s.client.closing = true } else { s.lite_failed(fixed) }
         return
@@ -707,19 +738,15 @@ fn Session.link_lost(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.te
         return
     }
     s.current = .None
-    s.move_on(fixed, name, reason)
+    s.move_on(fixed, name, reason, words)
 }
 
 /// Finds another server for a player who has none, or lets them go.
-priv fn Session.move_on(mut s: Session, fixed: Fixed, from: str, reason: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+priv fn Session.move_on(mut s: Session, fixed: Fixed, from: str, reason: gate.proto.text.Text, words: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     // An attempt that is already under way decides instead.
     for l in s.links { if l.stage != .Idle { return } }
     let next: Option<str> = if fixed.config.failover || !s.joined { s.next_server(fixed.config) } else { .None }
-    match Events.kicked(s.player, from, reason, next) {
-        .Disconnect(r) => s.client.disconnect(r),
-        .Redirect(server) => s.connect(fixed, server),
-        .Stay(message) => s.client.disconnect(message),
-    }
+    s.decide(fixed, from, reason, if next is .Some(server) { .Redirect { server: server.clone(), message: .Some(words.clone()) } } else { .Disconnect { reason: words.clone() } })
 }
 
 fn Session.drop_link(mut s: Session, i: u64) {
@@ -770,13 +797,15 @@ priv fn Session.server_login(mut s: Session, fixed: Fixed, i: u64, kind: gate.pr
                 b.push_bytes(velocity_answer(fixed.config.forwarding_secret, s.player, s.chat_key, s.holder, asked).view_of())
                 s.links[i].forwarded = true
             } else {
-                gate.proto.wire.put_bool(mut b, false)
+                let answer = Events.login_message(s.player, s.links[i].server, channel, data)
+                gate.proto.wire.put_bool(mut b, answer.is_some())
+                if answer is .Some(a) { b.push_bytes(a.view_of()) }
             }
             s.links[i].conn.send(.LoginPluginResponse, b)
         },
         .Disconnect => {
             let reason = gate.proto.text.Text { json: r.str(262144)? }
-            s.link_lost(fixed, i, reason)
+            s.kicked_by(fixed, i, reason)
         },
         .EncryptionRequest => s.link_lost(fixed, i, red("The server is in online mode, but should be offline behind a proxy.")),
         .SetCompression => {
@@ -859,7 +888,7 @@ priv fn Session.server_config(mut s: Session, fixed: Fixed, i: u64, kind: Option
         .Disconnect => {
             let r = gate.proto.wire.Reader.new(body)
             let reason = gate.proto.text.Text.decode(mut r, s.client.protocol)?
-            s.link_lost(fixed, i, reason)
+            s.kicked_by(fixed, i, reason)
         },
         .KeepAlive => {
             s.note_ping(i, body)
@@ -890,6 +919,10 @@ priv fn Session.server_message(mut s: Session, fixed: Fixed, i: u64, packet: [u8
         return
     }
     if channel == FML_HANDSHAKE { s.forge_from_server(i, mut r)? }
+    if fixed.channels.contains(channel) {
+        if s.intercept(.Server, channel, mut r)? is .Some(b) { s.client.send(.PluginMessage, b) }
+        return
+    }
     if is_brand(channel) { s.server_brand(fixed, channel, message_data(mut r, s.client.protocol)?.view_of()) } else { s.client.write(packet) }
 }
 
@@ -921,7 +954,7 @@ priv fn Session.server_play(mut s: Session, fixed: Fixed, i: u64, kind: Option<g
         .Disconnect => {
             let r = gate.proto.wire.Reader.new(body)
             let reason = gate.proto.text.Text.decode(mut r, s.client.protocol)?
-            s.link_lost(fixed, i, reason)
+            s.kicked_by(fixed, i, reason)
         },
         .PluginMessage => s.server_message(fixed, i, packet, body)?,
         _ => {
@@ -1006,18 +1039,8 @@ priv fn Session.arrived(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hu
     if fixed.config.bungee_channel { s.bungee_offer(i) }
     s.joined = true
     s.tried = []
-    if !s.channels.is_empty() {
-        let b = std.bytes.Bytes.new()
-        gate.proto.wire.put_str(mut b, if p >= gate.proto.ids.V1_13 { "minecraft:register" } else { "REGISTER" })
-        let names = std.bytes.Bytes.new()
-        for c in s.channels {
-            if !names.is_empty() { names.push_byte(0) }
-            names.push_str(c)
-        }
-        if p < gate.proto.ids.V1_8 { b.push_u16_be(names.len().to_u16()) }
-        b.push_bytes(names.view_of())
-        s.links[i].conn.send(.PluginMessage, b)
-    }
+    if !s.channels.is_empty() { s.links[i].conn.send(.PluginMessage, register_message(s.channels, p)) }
+    if !fixed.channels.is_empty() { s.client.send(.PluginMessage, register_message(fixed.channels, p)) }
     s.clear_title(true)
     let previous = std.mem.replace<str>(mut s.player.server, s.links[i].server.clone())
     s.freshen(false, previous.is_empty())
@@ -1025,7 +1048,6 @@ priv fn Session.arrived(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hu
     s.moved("")
     std.Log.info("${s.player.profile.name} is now on ${s.player.server}")
     Events.connected(s.player, previous)
-    let _ = fixed
 }
 
 /// Takes the title off the screen, and with `reset` also its texts and times.
@@ -1103,12 +1125,13 @@ priv fn Session.client_config(mut s: Session, fixed: Fixed, kind: Option<gate.pr
 }
 
 /// Answers go only to the server that asked. After a switch the old ones are dropped.
-priv fn Session.pong(mut s: Session, body: [u8]) needs { gate.crypto.Sys, std.sys.Clock } {
+priv fn Session.pong(mut s: Session, body: [u8]) needs { Hub, gate.crypto.Sys, std.sys.Clock } {
     let answer: Vec<u8> = body.to_vec()
     for i in 0..s.links.len() {
         for n in 0..s.links[i].pings.len() {
             if s.links[i].pings[n].body != answer { continue }
             s.player.ping_ms = (std.sys.Clock.now() - s.links[i].pings[n].at) / MS
+            Hub.describe(s.player)
             let _ = try s.links[i].pings.remove(n)
             // The client and the server may be in different states.
             s.links[i].conn.send(.KeepAlive, std.bytes.Bytes.from_vec(move answer))
@@ -1117,7 +1140,7 @@ priv fn Session.pong(mut s: Session, body: [u8]) needs { gate.crypto.Sys, std.sy
     }
 }
 
-priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body: [u8]) needs { gate.crypto.Sys } fails { gate.proto.wire.Error } {
+priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body: [u8]) needs { Events, gate.crypto.Sys } fails { gate.proto.wire.Error } {
     let r = gate.proto.wire.Reader.new(body)
     let channel = r.str(gate.proto.wire.MAX_STRING)?
     if is_bungee(channel) { return }
@@ -1130,14 +1153,20 @@ priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body:
         if p < gate.proto.ids.V1_8 { let _ = r.u16()? }
         let names = std.text.from_utf8(r.rest()) catch { std.Malformed { .. } => fail .BadUtf8 }
         let add = !channel.lower().ends_with("unregister")
+        let told: Vec<str> = []
         for name in names.split("\0") {
             if name.is_empty() { continue }
+            told.push(name.clone())
             if !add {
                 s.channels.retain { c => c != name }
             } else if s.channels.len() < MAX_CHANNELS && !s.channels.contains(name) {
                 s.channels.push(name.clone())
             }
         }
+        Events.changed(s.player, if add { .Registered { channels: move told } } else { .Unregistered { channels: move told } })
+    } else if fixed.channels.contains(channel) {
+        let .Some(b) = s.intercept(.Client, channel, mut r)? else { return }
+        out = (move b).into_vec()
     }
     if s.forge_from_client(channel, mut r, out)? { return }
     if s.target() is .Some(i) {
@@ -1223,14 +1252,21 @@ priv fn Session.chat(mut s: Session, fixed: Fixed, kind: gate.proto.ids.Kind, bo
     }
     let line: str = if plain && command { text[1..text.len()].clone() } else { text.clone() }
     let verdict = if command { Events.command(s.player, line) } else { Events.chat(s.player, line) }
+    let changed = false
+    if verdict is .Change(other) {
+        line = other.clone()
+        changed = true
+        verdict = .Forward
+    }
     if verdict is .Forward && command { verdict = run_command(fixed.config, s.player, line) }
     match verdict {
-        .Forward => return s.pass_line(kind, body)?,
+        .Forward | .Change(_) | .ToServer => if !changed { return s.pass_line(kind, body)? },
         .Drop => {},
         .Reply(message) => s.say(message),
         .Connect(server) => s.move_to(fixed, server),
     }
     if kind == .SessionPlayerChat || kind == .SessionPlayerCommand { s.acknowledge(kind, mut r)? }
+    if changed && verdict is .Forward { s.type_line(if command { "/$line" } else { line }) }
     false
 }
 

@@ -1,0 +1,151 @@
+/// What the hooks of `Events` get and answer beyond the basics, and where a session calls them.
+namespace gate.proxy
+
+/// Why somebody connects: to look at the server list, to join, or because a server sent them here.
+@derive(Copy, Eq, Show)
+pub enum Intent { Status, Login, Transfer }
+
+/// Somebody the server list names when the mouse is over the player count.
+@derive(Eq)
+pub struct Sample { pub name: str, pub id: gate.proto.wire.Uuid = gate.proto.wire.Uuid {} }
+
+/// What became known about a player's client. `Player` has the new values.
+pub enum Change {
+    Settings,
+    Brand,
+    /// The mod list of a Forge client up to 1.12.2.
+    Mods,
+    /// Plugin channels the client listens to from now on, or no longer.
+    Registered { channels: Vec<str> },
+    Unregistered { channels: Vec<str> },
+}
+
+/// Who sent a plugin message.
+@derive(Copy, Eq, Show)
+pub enum Side { Client, Server }
+
+/// What a server does with a cookie: put it on the client, ask for it, or get the answer.
+@derive(Copy, Eq, Show)
+pub enum CookieUse { Store, Request, Answer }
+
+// Login
+
+/// Asks the client something the proxy's author wants to know. See `Entry.Ask`.
+fn Session.ask(mut s: Session, fixed: Fixed, channel: str, data: Vec<u8>) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+    if s.client.protocol < gate.proto.ids.V1_13 {
+        s.admit(fixed, Events.login_answer(s.player, channel, .None))
+        return
+    }
+    s.features.extras.question = channel.clone()
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut b, 0)
+    gate.proto.wire.put_str(mut b, channel)
+    b.push_bytes(data.view_of())
+    s.client.send(.LoginPluginMessage, b)
+}
+
+fn Session.asked(mut s: Session, fixed: Fixed, mut r: gate.proto.wire.Reader) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } fails { gate.proto.wire.Error } {
+    let _ = r.varint()?
+    let data: Option<Vec<u8>> = if r.bool()? { .Some(r.rest()) } else { .None }
+    s.admit(fixed, Events.login_answer(s.player, s.features.extras.question, data))
+}
+
+// Servers a player loses or cannot reach
+
+/// `reason` with words of the proxy in front.
+priv fn explained(words: str, reason: gate.proto.text.Text) -> gate.proto.text.Text {
+    let w = std.json.Writer.new()
+    w.object { mut o =>
+        o.field_str("text", words)
+        o.field_str("color", "red")
+        o.field_array("extra") { mut a => a.raw(reason.json) catch { _ => a.str(reason.json) } }
+    }
+    gate.proto.text.Text { json: (move w).finish() }
+}
+
+/// Server `i` disconnected the player with a reason of its own.
+fn Session.kicked_by(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+    let words = if s.current is .Some(c) && c == i && s.links[i].joined { "The server you were on kicked you: " } else { "Can't connect to server \"${s.links[i].server}\": " }
+    s.moved("")
+    s.lost(fixed, i, reason, explained(words, reason))
+}
+
+/// Asks the author what happens to a player who did not get to `from` or cannot stay there.
+fn Session.decide(mut s: Session, fixed: Fixed, from: str, reason: gate.proto.text.Text, move usual: Kicked) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+    let there = s.joined && s.current.is_some()
+    match move Events.kicked(s.player, from, reason, move usual) {
+        .Disconnect(why) => s.client.disconnect(why),
+        .Stay(message) => if there { s.say(message) } else { s.client.disconnect(message) },
+        .Redirect { server, message } => {
+            // Each server gets one chance, or a broken one would keep the player going in circles.
+            for t in s.tried { if t.eq_ignore_ascii_case(server) { server = "" } }
+            // A player who is still where they are sent just stays.
+            if there && s.current is .Some(c) && s.links[c].server.eq_ignore_ascii_case(server) { server = "" }
+            if server.is_empty() {
+                let last = message ?? reason.clone()
+                if there { s.say(last) } else { s.client.disconnect(last) }
+                return
+            }
+            if message is .Some(m) { s.act(.Message { text: m.clone() }) }
+            s.connect(fixed, server)
+        },
+    }
+}
+
+// Plugin messages
+
+/// Shows a message on one of `Events.channels` to the author. `.None` when it ends here.
+fn Session.intercept(s: Session, from: Side, channel: str, mut r: gate.proto.wire.Reader) -> Option<std.bytes.Bytes> needs { Events } fails { gate.proto.wire.Error } {
+    let data = message_data(mut r, s.client.protocol)?
+    if Events.message(s.player, from, channel, mut data) { .Some(plugin_message(channel, data.view_of(), s.client.protocol)) } else { .None }
+}
+
+/// The body of a message that names `channels` as those one side listens to.
+fn register_message(channels: Vec<str>, protocol: i32) -> std.bytes.Bytes {
+    let names = std.bytes.Bytes.new()
+    for c in channels {
+        if !names.is_empty() { names.push_byte(0) }
+        names.push_str(c)
+    }
+    plugin_message(if protocol >= gate.proto.ids.V1_13 { "minecraft:register" } else { "REGISTER" }, names.view_of(), protocol)
+}
+
+// Cookies of servers
+
+/// A server stores a cookie or asks for one. Answers whether the packet should not go on as it is.
+fn Session.server_cookie(mut s: Session, what: CookieUse, body: [u8], from: Asker) -> bool needs { Events, gate.crypto.Sys } fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(body)
+    let .Some(key) = gate.proto.play.cookie_key(r.str(gate.proto.wire.MAX_STRING)?) else { return false }
+    let data: Vec<u8> = if what == .Store { r.bytes(gate.proto.play.MAX_COOKIE)? } else { [] }
+    if !Events.server_cookie(s.player, what, mut key, mut data) { return true }
+    if what == .Request && !s.expect_cookie(key, .Some(from)) { return true }
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_str(mut b, key)
+    if what == .Store { gate.proto.wire.put_bytes(mut b, data.view_of()) }
+    s.client.send(if what == .Store { .CookieStore } else { .CookieRequest }, b)
+    true
+}
+
+/// The client answers a server's request.
+fn Session.answer_cookie(mut s: Session, to: Asker, move c: gate.proto.play.Cookie) needs { Events, gate.crypto.Sys } {
+    let gate.proto.play.Cookie { key, data } = move c
+    if !Events.server_cookie(s.player, .Answer, mut key, mut data) { return }
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_str(mut b, key)
+    gate.proto.wire.put_bool(mut b, !data.is_empty())
+    if !data.is_empty() { gate.proto.wire.put_bytes(mut b, data.view_of()) }
+    s.tell(to, .CookieResponse, b)
+}
+
+// Servers of the proxy
+
+/// Tells which of `now` are new compared to `before`, and which are gone. One with another address is both.
+fn compare_servers(before: Vec<Server>, now: Vec<Server>) needs { Events } {
+    let added = missing(now, before)
+    let removed = missing(before, now)
+    if !added.is_empty() || !removed.is_empty() { Events.servers_changed(added, removed) }
+}
+
+priv fn missing(these: Vec<Server>, there: Vec<Server>) -> Vec<Server> {
+    [x.clone() for x in these if !there.any { y => y.name == x.name && y.address == x.address }]
+}

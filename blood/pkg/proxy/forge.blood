@@ -104,7 +104,7 @@ fn Session.forge_from_server(mut s: Session, i: u64, mut r: gate.proto.wire.Read
 
 /// Passes a client's message to the server it is about to join, which waits for it with the join
 /// packet. Answers whether the message is dealt with.
-fn Session.forge_from_client(mut s: Session, channel: str, mut r: gate.proto.wire.Reader, out: Vec<u8>) -> bool needs { gate.crypto.Sys } fails { gate.proto.wire.Error } {
+fn Session.forge_from_client(mut s: Session, channel: str, mut r: gate.proto.wire.Reader, out: Vec<u8>) -> bool needs { Events, gate.crypto.Sys } fails { gate.proto.wire.Error } {
     if s.forge.loader != .Legacy && s.forge.loader != .Unknown { return false }
     let handshake = channel == FML_HANDSHAKE
     if handshake {
@@ -114,7 +114,10 @@ fn Session.forge_from_client(mut s: Session, channel: str, mut r: gate.proto.wir
             if data.is_empty() || data[0] != CLIENT_HELLO { return true }
             s.forge.engaged = true
         }
-        if s.player.mods.is_empty() { s.player.mods = read_mods(data.view_of()) catch { _ => [] } }
+        if s.player.mods.is_empty() {
+            s.player.mods = read_mods(data.view_of()) catch { _ => [] }
+            if !s.player.mods.is_empty() { Events.changed(s.player, .Mods) }
+        }
     }
     for i in 0..s.links.len() {
         // A player who is still on a server keeps talking to that one otherwise.

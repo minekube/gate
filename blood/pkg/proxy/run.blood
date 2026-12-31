@@ -37,6 +37,7 @@ pub fn run(config: Config)
     let mojang = std.enc.hex_decode_vec(gate.crypto.MOJANG_KEY) catch { _ => fail RunError.Crypto }
     Players.change { mut c => c = config.clone() }
     std.Log.info("listening on ${addr.text()} with $loops event loops")
+    Events.ready(addr.text())
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..loops {

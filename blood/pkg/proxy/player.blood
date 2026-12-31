@@ -225,7 +225,7 @@ priv fn Session.run_steps(mut s: Session, move steps: Vec<PackStep>) -> bool nee
 }
 
 /// Sends a server the answer it asked for, if it is still there.
-priv fn Session.tell(mut s: Session, to: Asker, kind: gate.proto.ids.Kind, body: std.bytes.Bytes) needs { gate.crypto.Sys } {
+fn Session.tell(mut s: Session, to: Asker, kind: gate.proto.ids.Kind, body: std.bytes.Bytes) needs { gate.crypto.Sys } {
     if s.links[to.link].attempt == to.attempt { s.links[to.link].conn.send(kind, body) }
 }
 
@@ -252,7 +252,7 @@ priv fn Session.server_pack(mut s: Session, i: u64, body: [u8]) needs { Events, 
 
 // Cookies
 
-priv fn Session.expect_cookie(mut s: Session, key: str, from: Option<Asker>) -> bool {
+fn Session.expect_cookie(mut s: Session, key: str, from: Option<Asker>) -> bool {
     if s.features.cookies.len() >= MAX_WAITS { return false }
     s.features.cookies.push(CookieWait { key: key.clone(), from })
     true
@@ -266,7 +266,7 @@ priv fn Session.cookie(mut s: Session, body: [u8]) -> bool needs { Events, Hub, 
         if s.features.cookies[i].key != c.key { continue }
         let from = s.features.cookies[i].from
         let _ = try s.features.cookies.remove(i)
-        if from is .Some(to) { s.tell(to, .CookieResponse, std.bytes.Bytes.from_vec(body.to_vec())) } else {
+        if from is .Some(to) { s.answer_cookie(to, move c) } else {
             Hub.answer(s.player.profile.id, .Some(Topic.Cookie { key: c.key.clone() }), Reply { data: c.data.clone() })
             Events.cookie(s.player, c.key, c.data)
         }
@@ -281,7 +281,7 @@ priv fn Session.cookie(mut s: Session, body: [u8]) -> bool needs { Events, Hub, 
 fn Session.from_server(mut s: Session, fixed: Fixed, i: u64, kind: gate.proto.ids.Kind, body: [u8]) -> bool needs { Events, Hub, gate.crypto.Sys } fails { gate.proto.wire.Error } {
     // The reader copies, so the many other packets leave first.
     match kind {
-        .ResourcePackRequest | .RemoveResourcePack | .Transfer | .CookieRequest | .KnownPacks | .BundleDelimiter | .ServerData => {},
+        .ResourcePackRequest | .RemoveResourcePack | .Transfer | .CookieRequest | .CookieStore | .KnownPacks | .BundleDelimiter | .ServerData => {},
         _ => return false,
     }
     let p = s.client.protocol
@@ -292,7 +292,11 @@ fn Session.from_server(mut s: Session, fixed: Fixed, i: u64, kind: gate.proto.id
             s.server_pack(i, body)?
             return true
         },
-        .RemoveResourcePack => s.features.packs.remove(if r.bool()? { .Some(r.uuid()?) } else { .None }),
+        .RemoveResourcePack => {
+            let id: Option<gate.proto.wire.Uuid> = if r.bool()? { .Some(r.uuid()?) } else { .None }
+            if !Events.pack_removed(s.player, id) { return true }
+            s.features.packs.remove(id)
+        },
         .Transfer => {
             let t = gate.proto.play.Transfer.decode(mut r, p)?
             let port = t.port.to_u16()
@@ -303,12 +307,13 @@ fn Session.from_server(mut s: Session, fixed: Fixed, i: u64, kind: gate.proto.id
             s.client.send(.Transfer, b)
             return true
         },
-        .CookieRequest => if gate.proto.play.cookie_key(r.str(gate.proto.wire.MAX_STRING)?) is .Some(key) { let _ = s.expect_cookie(key, .Some(from)) },
+        .CookieRequest => return s.server_cookie(.Request, body, from)?,
+        .CookieStore => return s.server_cookie(.Store, body, from)?,
         .KnownPacks => if s.features.known.len() < MAX_WAITS { s.features.known.push(from) },
         .BundleDelimiter => s.features.bundle = !s.features.bundle,
         .ServerData => {
             let st = s.describe(fixed)
-            Events.ping(mut st, s.player.host)
+            Events.ping(mut st, s.player)
             let own: Option<std.bytes.Bytes> = try gate.proto.play.server_data(body, st.motd, st.favicon, p)
             if own is .Some(b) { s.client.send(.ServerData, b) }
             return own.is_some()
@@ -326,7 +331,10 @@ fn Session.from_client(mut s: Session, kind: gate.proto.ids.Kind, body: [u8]) ->
     }
     let r = gate.proto.wire.Reader.new(body)
     match kind {
-        .ClientSettings => s.player.settings = gate.proto.play.Settings.decode(mut r, s.client.protocol)?,
+        .ClientSettings => {
+            s.player.settings = gate.proto.play.Settings.decode(mut r, s.client.protocol)?
+            Events.changed(s.player, .Settings)
+        },
         .ResourcePackResponse => {
             let a = gate.proto.play.PackAnswer.decode(mut r, s.client.protocol)?
             return !s.run_steps(s.features.packs.answer(a, s.client.protocol))
@@ -384,10 +392,13 @@ fn Session.server_brand(mut s: Session, fixed: Fixed, channel: str, data: [u8]) 
 
 /// Notes the brand or the mod list of a client. Answers the message for the server, which is empty
 /// when `introduce_client` will send it.
-fn Session.client_said(mut s: Session, channel: str, data: [u8]) -> Vec<u8> {
+fn Session.client_said(mut s: Session, channel: str, data: [u8]) -> Vec<u8> needs { Events } {
     let p = s.client.protocol
     let message = plugin_message(channel, data, p).into_vec()
-    if is_brand(channel) { s.player.brand = brand_of(data, p) }
+    if is_brand(channel) {
+        s.player.brand = brand_of(data, p)
+        Events.changed(s.player, .Brand)
+    }
     if s.client.state == .Play { return brand_message(channel, "${s.player.brand}$PROXY_BRAND", p).into_vec() }
     if is_brand(channel) { s.features.brand = message.clone() } else { s.features.mods = message.clone() }
     if s.target() is .Some(_) { message } else { [] }
