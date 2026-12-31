@@ -133,6 +133,12 @@ fn Packs.remove(mut p: Packs, id: Option<gate.proto.wire.Uuid>) {
     }
 }
 
+/// Whether this server waits for an answer.
+fn Packs.awaits(p: Packs, who: Asker) -> bool {
+    for o in p.open { if o.from is .Some(f) { if f == who { return true } } }
+    false
+}
+
 fn Packs.left(mut p: Packs, from: Asker) {
     for i in 0..p.open.len() { if p.open[i].from is .Some(f) { if f == from { p.open[i].stale = true } } }
 }

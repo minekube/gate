@@ -40,8 +40,10 @@ priv struct Link {
     target: Option<std.sys.SocketAddr> = .None,
     /// Addresses to try when the one being dialed does not answer.
     others: Vec<std.sys.SocketAddr> = [],
-    /// When connecting and logging in must be done, or `0`.
+    /// When the player must have joined, or `0`.
     deadline: u64 = 0,
+    /// The player has not accepted this server's code of conduct yet.
+    conduct: bool = false,
     seen: u64 = 0,
     /// Nothing is read while the client is still on its way to the configuration state.
     held: bool = false,
@@ -797,7 +799,6 @@ priv fn Session.server_login(mut s: Session, fixed: Fixed, i: u64, kind: gate.pr
             if success.options & OPTION_COMPRESSION != 0 { s.links[i].conn.threshold = s.links[i].threshold }
             s.links[i].conn.enter(.Config)
             s.links[i].stage = .Config
-            s.links[i].deadline = 0
             s.reconfigure(i)
         },
         _ => {},
@@ -859,6 +860,10 @@ priv fn Session.server_config(mut s: Session, fixed: Fixed, i: u64, kind: Option
             s.client.write(packet)
             s.finishing = true
             s.client.sends = .Play
+        },
+        .CodeOfConduct => {
+            s.links[i].conduct = true
+            s.client.write(packet)
         },
         .PluginMessage => s.server_message(fixed, i, packet, body)?,
         _ => s.client.write(packet),
@@ -1047,6 +1052,7 @@ priv fn Session.client_config(mut s: Session, fixed: Fixed, kind: Option<gate.pr
         if s.from_client(k, body)? { return }
         match k {
             .ClientSettings => s.settings = body.to_vec(),
+            .CodeOfConductAccept => { if to is .Some(i) { s.links[i].conduct = false } },
             .KeepAlive => {
                 s.pong(body)
                 return
@@ -1260,6 +1266,11 @@ fn Session.receive(mut s: Session, fixed: Fixed, move mail: Mail) needs { Events
     }
 }
 
+/// Whether server `i` waits in its configuration for the player to answer.
+priv fn Session.asking(s: Session, i: u64) -> bool {
+    s.links[i].stage == .Config && !s.finishing && (s.links[i].conduct || s.features.packs.awaits(Asker { link: i, attempt: s.links[i].attempt }))
+}
+
 /// Closes what took too long. Called about once a second.
 fn Session.tick(mut s: Session, fixed: Fixed, now: u64) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     if s.client.raw { return }
@@ -1270,6 +1281,8 @@ fn Session.tick(mut s: Session, fixed: Fixed, now: u64) needs { Events, Hub, gat
     }
     for i in 0..s.links.len() {
         if s.links[i].stage == .Idle { continue }
+        // The time is meant for the server, so it does not run while the player reads a question.
+        if s.links[i].deadline != 0 && s.asking(i) { s.links[i].deadline = now + fixed.config.connect_timeout_ms * MS }
         if s.links[i].deadline != 0 && now > s.links[i].deadline {
             s.link_lost(fixed, i, red("The server took too long to answer."))
         } else if !s.links[i].held && now > s.links[i].seen + limit {

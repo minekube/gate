@@ -18,6 +18,8 @@ allow-nether=false
 enforce-secure-profile=false
 motd=srv$i
 sync-chunk-writes=false
+white-list=false
+enforce-whitelist=false
 P
   printf '%s\n' "$PAPER_EXTRA" >> server.properties
   if [ $mode = legacy ]; then echo 'settings: {bungeecord: true, allow-end: false}' > spigot.yml; printf 'proxies: {bungee-cord: {online-mode: false}}\n' > config/paper-global.yml

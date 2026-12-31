@@ -121,7 +121,8 @@ config:
   #
   # This is the join budget: it covers dialing the backend, the backend login
   # and a server switch. It does not bound how long a single write to a
-  # backend may take - that is writeTimeout.
+  # backend may take - that is writeTimeout. It does not run while the player
+  # answers a resource pack request or a code of conduct of the backend.
   connectionTimeout: 5s
   # The time Gate waits to receive data from a server before timing out.
   # If you use Forge, you may need to increase this setting.
