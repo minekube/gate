@@ -553,7 +553,10 @@ jobs:
             # A bare digest or a repository-qualified reference. A source-side
             # miss carries the media type (`sha256:...: application/vnd...: not
             # found`) and must never be retried.
-            grep -qE '^Error response from registry: (sha256:[0-9a-f]{64}|[^[:space:]]+:[^[:space:]]+): not found$' "$1"
+            # A manifest can also be refused because a layer the registry has
+            # just accepted is still unknown to it (v0.88.1).
+            grep -qE -e '^Error response from registry: (sha256:[0-9a-f]{64}|[^[:space:]]+:[^[:space:]]+): not found$' \
+              -e '^Error from destination registry for "[^"]+": manifest blob unknown: blob unknown to registry: sha256:[0-9a-f]{64}$' "$1"
           }
 
           publish_staged_image() { # layout digest image label

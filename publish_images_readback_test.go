@@ -69,6 +69,12 @@ case "$STUB_MODE" in
       exit 1
     fi
     exit 0 ;;
+  blob-race-once)
+    if [[ "$*" == *gate-image.tar* ]] && [ "$(grep -c 'gate-image.tar' "$STUB_CALLS")" -eq 1 ]; then
+      echo 'Error from destination registry for "ghcr.io/minekube/gate:0a7d38e": manifest blob unknown: blob unknown to registry: sha256:8095effdecc86199e6c7eb56a262e8cec2e8edd94d5d040441e39ace820a5a9c'
+      exit 1
+    fi
+    exit 0 ;;
   race-always)
     echo "Error response from registry: sha256:7bb3450419fa83c7d70e55e20ff6ae000c7fe190538c773591e1d61d51908f44: not found"
     exit 1 ;;
@@ -198,21 +204,25 @@ func runPublishStep(t *testing.T, stepName, mode string) (string, []string, int)
 const publishAttemptBudget = "3"
 
 func TestPublishImagesRetriesOnlyTheRegistryReadAfterWriteRace(t *testing.T) {
-	output, _, code := runPublishStep(t, publishImagesStepName, "race-once")
-	if code != 0 {
-		t.Fatalf("a copy that lost the read-after-write race once must be retried to success, got exit %d:\n%s", code, output)
-	}
-	if !strings.Contains(output, "Published gate (ghcr.io/minekube/gate) on attempt 2.") {
-		t.Errorf("retried gate copy was not reported as attempt 2:\n%s", output)
-	}
-	if !strings.Contains(output, "::warning::gate: attempt 1/"+publishAttemptBudget+" lost the registry read-after-write race") {
-		t.Errorf("the retry must be announced with its attempt budget:\n%s", output)
-	}
-	if !strings.Contains(output, "Published gate-jre (ghcr.io/minekube/gate/jre) on attempt 1.") {
-		t.Errorf("the JRE copy must still run and succeed:\n%s", output)
-	}
-	if strings.Count(output, "::warning::") != 1 {
-		t.Errorf("exactly one retry was expected:\n%s", output)
+	for _, mode := range []string{"race-once", "blob-race-once"} {
+		t.Run(mode, func(t *testing.T) {
+			output, _, code := runPublishStep(t, publishImagesStepName, mode)
+			if code != 0 {
+				t.Fatalf("a copy that lost the read-after-write race once must be retried to success, got exit %d:\n%s", code, output)
+			}
+			if !strings.Contains(output, "Published gate (ghcr.io/minekube/gate) on attempt 2.") {
+				t.Errorf("retried gate copy was not reported as attempt 2:\n%s", output)
+			}
+			if !strings.Contains(output, "::warning::gate: attempt 1/"+publishAttemptBudget+" lost the registry read-after-write race") {
+				t.Errorf("the retry must be announced with its attempt budget:\n%s", output)
+			}
+			if !strings.Contains(output, "Published gate-jre (ghcr.io/minekube/gate/jre) on attempt 1.") {
+				t.Errorf("the JRE copy must still run and succeed:\n%s", output)
+			}
+			if strings.Count(output, "::warning::") != 1 {
+				t.Errorf("exactly one retry was expected:\n%s", output)
+			}
+		})
 	}
 }
 
