@@ -1,7 +1,8 @@
-/// The listener: a few tasks that each serve one connection at a time.
+/// The listener: one task for every connection, and in HTTP/2 one for every call.
 namespace gate.rpc
 
-priv const WORKERS: u64 = 16
+/// More connections wait until others are gone.
+priv const MAX_CONNECTIONS: u64 = 256
 priv const MAX_BODY: u64 = 1048576
 priv const IDLE: std.time.Duration = std.time.seconds(30)
 priv const SLOW: std.time.Duration = std.time.seconds(10)
@@ -16,26 +17,47 @@ pub fn serve(bind: str) needs { Methods, std.sys.Net, std.Log, std.tasks.Tasks }
     defer std.sys.Net.close_quiet(move listener)
     std.Log.info("answering RPC requests on ${addr.with_port(std.sys.Net.local_port(listener)?).text()}")
     let methods = Methods.list()
+    // A task cannot take a connection along, so each finds its own here.
+    let accepted = std.sync.Channel.new<std.os.Fd>(0)
+    defer std.sync.Channel.close_drain(move accepted) { move fd => std.sys.Net.close_quiet(move fd) }
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..WORKERS {
-            tasks.push_linear(fork {
-                while !std.tasks.scope_cancelled() {
-                    let fd: std.os.Fd = match (try std.sys.Net.accept(listener)) {
-                        .Ok(fd) => move fd,
-                        .Err(e) => {
-                            if !std.tasks.scope_cancelled() { std.Log.error("cannot accept RPC clients: $e") }
-                            let _ = try std.tasks.sleep(std.time.seconds(1))
-                            continue
-                        },
-                    }
-                    // A connection that fails concerns nobody else.
-                    let _ = try converse(fd, methods)
-                    std.sys.Net.close_quiet(move fd)
-                }
-            })
+        while !std.tasks.scope_cancelled() {
+            reap(mut tasks)
+            if tasks.len() >= MAX_CONNECTIONS {
+                let _ = try std.tasks.sleep(std.time.millis(100))
+                continue
+            }
+            let fd: std.os.Fd = match (try std.sys.Net.accept(listener)) {
+                .Ok(fd) => move fd,
+                .Err(e) => {
+                    if !std.tasks.scope_cancelled() { std.Log.error("cannot accept RPC clients: $e") }
+                    let _ = try std.tasks.sleep(std.time.seconds(1))
+                    continue
+                },
+            }
+            match accepted.try_send(move fd) {
+                .Ok(_) => {},
+                .Err(.Full { item }) | .Err(.Closed { item }) => std.sys.Net.close_quiet(move item),
+            }
+            tasks.push_linear(fork { serve_one(accepted, methods) })
         }
         Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => std.tasks.Task.join_ok(move t) }
+    }
+}
+
+priv fn serve_one(accepted: std.sync.Channel<std.os.Fd>, methods: Vec<Method>) needs { Methods, std.sys.Net, std.tasks.Tasks } {
+    let fd: std.os.Fd = accepted.recv() catch { _ => return }
+    // A connection that fails concerns nobody else.
+    let _ = try converse(fd, methods)
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Forgets the tasks that are done.
+priv fn reap(mut tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
+    let i = 0u64
+    while i < tasks.len() {
+        if std.tasks.Task.is_finished(tasks[i]) { std.tasks.Task.join_ok(tasks.swap_remove(i) catch { _ => return }) } else { i += 1 }
     }
 }
 
@@ -51,6 +73,13 @@ priv fn read(fd: std.os.Fd, mut rx: std.bytes.Bytes) needs { std.sys.Net, std.ta
     } catch { _ => fail Gone {} }
     if more.is_empty() { fail Gone {} }
     rx.push_bytes(more.view_of())
+}
+
+/// The same, however long it takes.
+priv fn read_more(fd: std.os.Fd, mut rx: std.bytes.Bytes) needs { std.sys.Net } fails { Gone } {
+    let had = rx.len()
+    let _ = try std.sys.Net.recv(fd, mut rx)
+    if rx.len() == had { fail Gone {} }
 }
 
 /// Sends all of `tx` and empties it.
@@ -106,10 +135,18 @@ priv fn http1(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>) need
             }
             if status == 0 {
                 keep = head.keep_alive
-                let a = answer(methods, head.method is .Post, http.path(rx.view_of(), head), field(rx, head, "content-type"), field(rx, head, "content-encoding"), body.view_of())
-                // gRPC needs the trailers of HTTP/2.
-                if a.outcome.is_some() { status = 505 } else { put_http1(a, keep, mut tx) }
+                let ask = Ask { post: head.method is .Post, path: http.path(rx.view_of(), head).clone(), headers: [], body: move body }
+                for name in HEADERS {
+                    let span = http.header(rx.view_of(), head, name) catch { _ => continue }
+                    if (try std.bytes.to_str(rx.view_span(span))) is .Ok(value) { ask.headers.push(http.H2Field.new(name, value)) }
+                }
+                let a = answer(methods, ask)
+                put_http1(a, keep, mut tx)
                 rx.consume(used)
+                if a.open {
+                    write(fd, mut tx)?
+                    loop { read_more(fd, mut rx)? }
+                }
             }
         }
         if status != 0 {
@@ -121,63 +158,106 @@ priv fn http1(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>) need
     }
 }
 
-priv fn field(rx: std.bytes.Bytes, head: http.RequestHead, name: str) -> str {
-    let span = http.header(rx.view_of(), head, name) catch { _ => return "" }
-    std.bytes.to_str(rx.view_span(span)) ?? ""
-}
+/// The headers that matter here.
+priv const HEADERS: [str; 9] = ["content-type", "content-encoding", "accept-encoding", "connect-protocol-version", "connect-timeout-ms", "grpc-encoding", "grpc-accept-encoding", "grpc-timeout", "traceparent"]
 
 priv fn put_http1(a: Answer, keep: bool, mut tx: std.bytes.Bytes) {
-    tx.push_str("HTTP/1.1 ${a.status} ${http.reason(a.status)}\r\ncontent-length: ${a.body.len()}\r\n")
-    if !a.content_type.is_empty() { tx.push_str("content-type: ${a.content_type}\r\n") }
-    if a.extra is .Some((name, value)) { tx.push_str("$name: $value\r\n") }
+    tx.push_str("HTTP/1.1 ${a.status} ${http.reason(a.status)}\r\n")
+    for h in a.headers { push_line(mut tx, h) }
     if !keep { tx.push_str("connection: close\r\n") }
+    if a.trailers.is_empty() && !a.open {
+        tx.push_str("content-length: ${a.body.len()}\r\n\r\n")
+        tx.push_bytes(a.body.view_of())
+        return
+    }
+    tx.push_str("transfer-encoding: chunked\r\n")
+    for t in a.trailers { push_line(mut tx, http.H2Field.new("trailer", std.bytes.to_str(t.name.view_of()) ?? "")) }
     tx.push_str("\r\n")
-    tx.push_bytes(a.body.view_of())
+    if !a.body.is_empty() {
+        tx.push_str("${std.text.fmt_hex_u64(a.body.len(), 1)}\r\n")
+        tx.push_bytes(a.body.view_of())
+        tx.push_str("\r\n")
+    }
+    if a.open { return }
+    tx.push_str("0\r\n")
+    for t in a.trailers { push_line(mut tx, t) }
+    tx.push_str("\r\n")
 }
+
+/// One HTTP/2 connection, which its calls share.
+priv struct Session { c: http.H2Conn, tx: std.bytes.Bytes, streams: Vec<u32> = [] }
 
 priv fn http2(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>) needs { Methods, std.sys.Net, std.tasks.Tasks } fails { Gone } {
     let tx = std.bytes.Bytes.new()
     let c = http.H2Conn.open(.Server, http.H2Config { max_body: MAX_BODY, max_send_body: 16 * MAX_BODY, max_send_buffered: 16 * MAX_BODY }, mut tx)
-    loop {
-        let at = 0u64
+    let shared = std.sync.Mutex.new(Session { c: move c, tx: move tx })
+    let asked = std.sync.Channel.new<(u32, Ask)>(0)
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         loop {
-            match (try c.receive(rx.view_of(), mut at, mut tx)) {
-                .Ok(.Some(.Message { stream, message })) => {
-                    let h = message.headers
-                    let target = sent(h, ":path")
-                    let path = target[0..target.find("?") ?? target.len()]
-                    let a = answer(methods, sent(h, ":method") == "POST", path, sent(h, "content-type"), sent(h, "content-encoding"), message.body.view_of())
-                    let _ = try c.respond(stream, http2_reply(move a), mut tx)
-                },
-                .Ok(.Some(_)) => {},
-                .Ok(.None) => break,
-                // The error of one stream, which has been reset.
-                .Err(e) => if e.stream == 0 {
-                    write(fd, mut tx)?
-                    return
-                },
-            }
+            let (calls, failed) = shared.with { mut s => receive(fd, mut rx, mut s, asked) }
+            for _ in 0..calls { tasks.push_linear(fork { answer_one(fd, shared, asked, methods) }) }
+            reap(mut tasks)
+            if failed { break }
+            let idle = tasks.is_empty() && shared.with { mut s => s.streams.is_empty() }
+            if (if idle { try read(fd, mut rx) } else { try read_more(fd, mut rx) }).is_err() { break }
         }
-        rx.consume(at)
-        write(fd, mut tx)?
-        read(fd, mut rx)?
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => std.tasks.Task.join_ok(move t) }
+    }
+    std.sync.Channel.release(move asked)
+    let s = std.sync.Mutex.into_inner(move shared)
+    s.c.drain(mut s.tx)
+    write(fd, mut s.tx)?
+}
+
+priv fn answer_one(fd: std.os.Fd, shared: std.sync.Mutex<Session>, asked: std.sync.Channel<(u32, Ask)>, methods: Vec<Method>) needs { Methods, std.sys.Net, std.tasks.Tasks } {
+    let (stream, ask) = asked.recv() catch { _ => return }
+    let a = answer(methods, ask)
+    shared.with { mut s =>
+        respond(mut s, stream, a)
+        // The reader notices when the client is gone.
+        let _ = try write(fd, mut s.tx)
     }
 }
 
-priv fn sent(headers: Vec<http.H2Field>, name: str) -> str { http.h2_text(headers, name) ?? "" }
-
-priv fn http2_reply(move a: Answer) -> http.H2Message {
-    let m = http.H2Message { headers: [http.H2Field.new(":status", "${a.status}")] }
-    if !a.content_type.is_empty() { m.headers.push(http.H2Field.new("content-type", a.content_type)) }
-    if a.extra is .Some((name, value)) { m.headers.push(http.H2Field.new(name, value)) }
-    if a.outcome is .Some((number, why)) {
-        m.trailers.push(http.H2Field.new("grpc-status", "$number"))
-        if !why.is_empty() {
-            let text = ""
-            std.enc.push_percent(mut text, why, .Component)
-            m.trailers.push(http.H2Field.new("grpc-message", text))
+/// Takes in what has been read. Answers the number of new calls, and whether the connection is of no
+/// more use.
+priv fn receive(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut s: Session, asked: std.sync.Channel<(u32, Ask)>) -> (u64, bool) needs { std.sys.Net, std.tasks.Tasks } {
+    let at = 0u64
+    let calls = 0u64
+    let failed = false
+    loop {
+        match (try s.c.receive(rx.view_of(), mut at, mut s.tx)) {
+            .Ok(.Some(.Message { stream, message })) => {
+                let target = http.h2_text(message.headers, ":path") ?? ""
+                let path = target[0..target.find("?") ?? target.len()].clone()
+                let post = (http.h2_text(message.headers, ":method") ?? "") == "POST"
+                calls += 1
+                let _ = asked.try_send((stream, Ask { post, path, headers: message.headers.clone(), body: std.bytes.Bytes.from_vec(message.body.clone()) }))
+            },
+            .Ok(.Some(.Reset { stream, .. })) => s.streams.retain { x => x != stream },
+            .Ok(.Some(_)) => {},
+            .Ok(.None) => break,
+            // The error of one stream, which has been reset, or of the connection.
+            .Err(e) => if e.stream == 0 {
+                failed = true
+                break
+            },
         }
     }
-    m.body = (move a.body).into_vec()
-    m
+    rx.consume(at)
+    (calls, failed || (try write(fd, mut s.tx)).is_err())
+}
+
+/// Queues an answer. A stream that is gone by now needs none.
+priv fn respond(mut s: Session, stream: u32, a: Answer) {
+    let headers: Vec<http.H2Field> = [http.H2Field.new(":status", "${a.status}")]
+    for h in a.headers { headers.push(h.clone()) }
+    if a.open {
+        s.streams.push(stream)
+        let _ = try s.c.respond_head(stream, headers, false, mut s.tx)
+        let _ = try s.c.respond_data(stream, a.body.view_of(), false, mut s.tx)
+    } else {
+        let _ = try s.c.respond(stream, http.H2Message { headers: move headers, body: a.body.view_of().to_vec(), trailers: a.trailers.clone() }, mut s.tx)
+    }
 }

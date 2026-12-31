@@ -2,7 +2,13 @@
 namespace gate.rpc
 
 /// One method: its path, such as `/package.Service/Method`, and its two messages.
-pub struct Method { pub path: str, pub request: Vec<Field>, pub reply: Vec<Field> }
+pub struct Method {
+    pub path: str,
+    pub request: Vec<Field>,
+    pub reply: Vec<Field>,
+    /// A streaming method. The stream stays open after its only reply, for values that never change.
+    pub stream: bool = false,
+}
 
 /// What a server answers.
 pub shareable service Methods {
@@ -12,7 +18,7 @@ pub shareable service Methods {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Code { InvalidArgument, NotFound, AlreadyExists, FailedPrecondition, Unimplemented, Internal }
+pub enum Code { InvalidArgument, NotFound, AlreadyExists, FailedPrecondition, Unimplemented, Internal, DeadlineExceeded }
 
 /// Why a method did not do what it was asked for.
 pub struct Refused { pub code: Code, pub message: str }
@@ -26,71 +32,163 @@ priv fn Code.facts(c: Code) -> (i32, str, u16) {
         .FailedPrecondition => (9, "failed_precondition", 400),
         .Unimplemented => (12, "unimplemented", 501),
         .Internal => (13, "internal", 500),
+        .DeadlineExceeded => (4, "deadline_exceeded", 504),
     }
 }
+
+priv struct Ask { post: bool, path: str, headers: Vec<http.H2Field>, body: std.bytes.Bytes }
+
+/// A header of a request, or an empty text.
+priv fn Ask.header(a: Ask, name: str) -> str { http.h2_text(a.headers, name) ?? "" }
 
 priv struct Answer {
     status: u16,
-    content_type: str = "",
-    /// One more header, such as `allow`.
-    extra: Option<(str, str)> = .None,
+    headers: Vec<http.H2Field> = [],
     body: std.bytes.Bytes = std.bytes.Bytes.new(),
-    /// Set for gRPC, which reports the outcome after the body.
-    outcome: Option<(i32, str)> = .None,
+    /// gRPC reports the outcome after the body.
+    trailers: Vec<http.H2Field> = [],
+    /// The body never ends.
+    open: bool = false,
 }
 
-priv fn answer(methods: Vec<Method>, post: bool, path: str, content_type: str, encoding: str, body: [u8]) -> Answer needs { Methods } {
-    let .Some(m) = methods.find { m => m.path == path } else { return Answer { status: 404 } }
-    if !post { return Answer { status: 405, extra: .Some(("allow", "POST")) } }
+priv enum Protocol { Connect, Grpc, Web }
+
+/// Shorter replies are sent as they are.
+priv const WORTH_PACKING: u64 = 1024
+priv const PACKED: u8 = 1
+/// Marks the trailers of gRPC-Web, which are part of the body.
+priv const TRAILERS: u8 = 0x80
+
+priv fn answer(methods: Vec<Method>, ask: Ask) -> Answer needs { Methods, std.tasks.Tasks } {
+    let .Some(m) = methods.find { m => m.path == ask.path } else { return Answer { status: 404 } }
+    if !ask.post { return Answer { status: 405, headers: [http.H2Field.new("allow", "POST")] } }
+    let content_type = ask.header("content-type")
     let end = content_type.find(";") ?? content_type.len()
     let media = content_type[0..end].trim().lower()
-    let grpc = media.starts_with("application/grpc")
-    let binary = match media {
-        "application/json" | "application/grpc+json" => false,
-        "application/proto" | "application/grpc" | "application/grpc+proto" => true,
-        _ => return Answer { status: 415, extra: .Some(("accept-post", "application/grpc, application/grpc+json, application/grpc+proto, application/json, application/proto")) },
+    let (protocol, binary) = match media {
+        "application/json" if !m.stream => (Protocol.Connect, false),
+        "application/proto" if !m.stream => (Protocol.Connect, true),
+        "application/grpc" | "application/grpc+proto" => (Protocol.Grpc, true),
+        "application/grpc+json" => (Protocol.Grpc, false),
+        "application/grpc-web" | "application/grpc-web+proto" => (Protocol.Web, true),
+        "application/grpc-web+json" => (Protocol.Web, false),
+        _ => return Answer { status: 415, headers: [http.H2Field.new("accept-post", "application/grpc, application/grpc+json, application/grpc+proto, application/grpc-web, application/grpc-web+json, application/grpc-web+proto, application/json, application/proto")] },
     }
-    let out = Answer { status: 200, content_type: move media }
+    let connect = protocol is .Connect
+    let prefix = if connect { "" } else { "grpc-" }
+    let encoding = ask.header(if connect { "content-encoding" } else { "grpc-encoding" })
+    let out = Answer { status: 200, headers: [http.H2Field.new("content-type", media), http.H2Field.new("${prefix}accept-encoding", "gzip")] }
     let done: Result<std.bytes.Bytes, Refused> = try {
-        let data = if grpc { message(body)? } else { body }
-        if !grpc && encoding != "" && encoding != "identity" {
-            fail Refused { code: .Unimplemented, message: "unknown compression \"$encoding\"" }
+        if encoding != "" && encoding != "identity" && encoding != "gzip" {
+            fail Refused { code: .Unimplemented, message: "unknown compression \"$encoding\": supported encodings are gzip" }
         }
-        run(m, binary, data)?
+        let version = ask.header("connect-protocol-version")
+        if connect && version != "" && version != "1" { fail invalid("connect-protocol-version must be \"1\": got \"$version\"") }
+        let limit = time_limit(ask, connect)?
+        let body = ask.body.view_of()
+        let packed = encoding == "gzip"
+        if !connect {
+            if body.len() < 5 || std.bytes.load_u32_be(body, 1).to_u64() != body.len() - 5 { fail malformed() }
+            packed = body[0] & PACKED != 0
+            body = body[5..body.len()]
+        }
+        let plain: Vec<u8> = if packed && !body.is_empty() { std.compress.gzip.decompress(body, MAX_BODY) catch { _ => fail malformed() } } else { body.to_vec() }
+        if limit is .Some(d) {
+            let done = with_timeout(d) { try run(m, binary, plain) } catch { _ => fail Refused { code: .DeadlineExceeded, message: "the time limit of the request has passed" } }
+            (move done)?
+        } else {
+            run(m, binary, plain)?
+        }
     }
     match done {
         .Ok(reply) => {
-            if grpc {
-                out.body.push_byte(0)
-                out.body.push_u32_be(reply.len().to_u32())
-                out.outcome = .Some((0, ""))
+            let zip = encoding == "gzip" || ask.header("${prefix}accept-encoding").split(",").any { e => e.trim() == "gzip" }
+            let packed = zip && reply.len() >= WORTH_PACKING
+            let data = (move reply).into_vec()
+            if packed { data = std.compress.gzip.compress(data) }
+            if connect {
+                if packed { out.headers.push(http.H2Field.new("content-encoding", "gzip")) }
+                out.body.push_bytes(data)
+            } else {
+                if zip { out.headers.push(http.H2Field.new("grpc-encoding", "gzip")) }
+                push_frame(mut out.body, if packed { PACKED } else { 0 }, data)
+                out.open = m.stream
+                if !m.stream { finish(mut out, protocol, 0, "") }
             }
-            out.body.push_bytes(reply.view_of())
         },
         .Err(e) => {
             let (number, name, status) = e.code.facts()
-            if grpc {
-                out.outcome = .Some((number, e.message.clone()))
-            } else {
+            if connect {
                 out.status = status
-                out.content_type = "application/json"
+                out.headers[0] = http.H2Field.new("content-type", "application/json")
                 let w = std.json.Writer.new()
                 w.object { mut o =>
                     o.field_str("code", name)
                     o.field_str("message", e.message)
                 }
                 out.body.push_str((move w).finish())
+            } else {
+                finish(mut out, protocol, number, e.message)
             }
         },
     }
     out
 }
 
-/// The only message in a gRPC body.
-priv fn message(body: [u8]) -> [u8] from { body } fails { Refused } {
-    if body.len() < 5 || std.bytes.load_u32_be(body, 1).to_u64() != body.len() - 5 { fail malformed() }
-    if body[0] != 0 { fail Refused { code: .Unimplemented, message: "compressed messages are not supported" } }
-    body[5..body.len()]
+priv fn invalid(message: str) -> Refused { Refused { code: .InvalidArgument, message: message.clone() } }
+
+/// One message of a gRPC body.
+priv fn push_frame(mut body: std.bytes.Bytes, flags: u8, data: [u8]) {
+    body.push_byte(flags)
+    body.push_u32_be(data.len().to_u32())
+    body.push_bytes(data)
+}
+
+/// Adds the outcome of a gRPC call.
+priv fn finish(mut out: Answer, protocol: Protocol, number: i32, why: str) {
+    let fields: Vec<http.H2Field> = [http.H2Field.new("grpc-status", "$number")]
+    if !why.is_empty() {
+        let text = ""
+        std.enc.push_percent(mut text, why, .Component)
+        fields.push(http.H2Field.new("grpc-message", text))
+    }
+    if protocol is .Grpc {
+        out.trailers = move fields
+    } else if out.body.is_empty() {
+        for f in fields { out.headers.push(f.clone()) }
+    } else {
+        let text = std.bytes.Bytes.new()
+        for f in fields { push_line(mut text, f) }
+        push_frame(mut out.body, TRAILERS, text.view_of())
+    }
+}
+
+/// `name: value`
+priv fn push_line(mut out: std.bytes.Bytes, f: http.H2Field) {
+    out.push_bytes(f.name.view_of())
+    out.push_str(": ")
+    out.push_bytes(f.value.view_of())
+    out.push_str("\r\n")
+}
+
+/// How long the client waits for the answer, if it says so.
+priv fn time_limit(ask: Ask, connect: bool) -> Option<std.time.Duration> fails { Refused } {
+    let text = ask.header(if connect { "connect-timeout-ms" } else { "grpc-timeout" })
+    if text.is_empty() { return .None }
+    let digits = if connect { text.len() } else { text.len() - 1 }
+    let n = std.num.parse_u64(text[0..digits]) catch { _ => fail invalid("invalid timeout \"$text\"") }
+    if digits > (if connect { 10 } else { 8 }) { fail invalid("timeout \"$text\" is too long") }
+    let unit = if connect { "m" } else { text[digits..text.len()] }
+    .Some(match unit {
+        "n" => std.time.nanos(n),
+        "u" => std.time.nanos(n * 1000),
+        "m" => std.time.millis(n.to_i64()),
+        "S" => std.time.seconds(n.to_i64()),
+        "M" => std.time.seconds(n.to_i64() * 60),
+        // More hours than fit into the clock are no limit.
+        "H" => if n > 100_000 { return .None } else { std.time.seconds(n.to_i64() * 3600) },
+        _ => fail invalid("invalid timeout \"$text\""),
+    })
 }
 
 priv fn run(m: Method, binary: bool, data: [u8]) -> std.bytes.Bytes needs { Methods } fails { Refused } {
