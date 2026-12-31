@@ -6,6 +6,7 @@
     "@connectrpc/connect-node": "^2.4.2",
     "@grpc/grpc-js": "^1.14.7",
     "@grpc/proto-loader": "^0.8.1",
+    "bedrock-protocol": "3.59.0",
     "minecraft-protocol": "^1.68.0",
     "mineflayer": "^4.39.1"
   }
