@@ -325,9 +325,9 @@ func writeStr(s string, b *strings.Builder, isKey bool) {
 		b.WriteString(s)
 	} else {
 		// Quote empty strings or that contain special characters.
-		// We cannot use strconv.Quote because we only want to escape " characters,
+		// We cannot use strconv.Quote because we only want to escape " and \ characters,
 		// but not \n, \t, etc.
-		escapedStr := strings.ReplaceAll(s, `"`, `\"`)
+		escapedStr := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s)
 		b.WriteString(`"` + escapedStr + `"`)
 	}
 }
@@ -345,11 +345,6 @@ func sliceToSNBT(s []any, b *strings.Builder) error {
 	}
 	b.WriteString("]")
 	return nil
-}
-
-// BinaryTagToJSON converts a binary tag to JSON.
-func BinaryTagToJSON(tag *nbt.RawMessage) (json.RawMessage, error) {
-	return SnbtToJSON(tag.String())
 }
 
 // SnbtToBinaryTag converts a stringified NBT to binary tag.
