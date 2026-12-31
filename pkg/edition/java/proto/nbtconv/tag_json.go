@@ -146,7 +146,7 @@ func (r *tagReader) compound(depth int) (any, error) {
 // unwrapElement returns what Java wrote as an element of a list. The elements of a
 // list have one type in NBT, so in a list of mixed types, such as texts and
 // components, Java wraps each one that is not a compound into {"": element}. It does
-// the same with a compound that looks like such a wrapper, so unwrapping once is exact.
+// the same with a compound that looks like such a wrapper, so only one level is unwrapped.
 func unwrapElement(v any) any {
 	if m, ok := v.(map[string]any); ok && len(m) == 1 {
 		if element, ok := m[""]; ok {
