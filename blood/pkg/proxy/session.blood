@@ -1167,7 +1167,7 @@ priv fn Session.pong(mut s: Session, body: [u8]) needs { Hub, gate.crypto.Sys, s
     }
 }
 
-priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body: [u8]) needs { Events, gate.crypto.Sys } fails { gate.proto.wire.Error } {
+priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body: [u8]) needs { Events, gate.crypto.Sys, std.Log } fails { gate.proto.wire.Error } {
     let r = gate.proto.wire.Reader.new(body)
     let channel = r.str(gate.proto.wire.MAX_STRING)?
     if is_bungee(channel) { return }
@@ -1204,6 +1204,7 @@ priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body:
     let _ = packet
     s.queued_bytes += out.len()
     if s.queued.len() >= MAX_QUEUED_MESSAGES || s.queued_bytes > MAX_QUEUED_BYTES {
+        std.Log.info("${s.player.profile.name} sent too many plugin messages before joining a server")
         s.client.disconnect(gate.proto.text.Text.plain("Too many plugin messages were sent before joining a server"))
         return
     }
