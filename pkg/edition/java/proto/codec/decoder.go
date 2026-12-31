@@ -274,21 +274,30 @@ func (d *Decoder) decompress(claimedUncompressedSize int, rd *bytes.Buffer) (dec
 
 	// decompress payload
 	decompressed = make([]byte, claimedUncompressedSize)
-	_, err = io.ReadFull(d.zrd, decompressed)
-	if err != nil {
+	var read, n int
+	for read < len(decompressed) && err == nil {
+		n, err = d.zrd.Read(decompressed[read:])
+		read += n
+	}
+	if read < len(decompressed) {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
 		return nil, false, fmt.Errorf("error decompressing payload: %w", err)
 	}
-
-	// Read on to the end of the stream. An error that the read above already
-	// ran into comes back without consuming input and fails the packet, as
-	// Close did before. Anything new only means that the stream is not reused.
-	var extra [1]byte
-	unread := rd.Len()
-	n, endErr := d.zrd.Read(extra[:])
-	intact = n == 0 && endErr == io.EOF && rd.Len() == 0
-	if endErr != nil && endErr != io.EOF && rd.Len() == unread {
-		return decompressed, false, endErr
+	ended := err == io.EOF
+	if err = d.zrd.Close(); err != nil {
+		return decompressed, false, err
 	}
+
+	// The end of the stream may still have to be read. If anything is wrong with
+	// it, the packet stays valid and only its stream is not reused.
+	if !ended {
+		var extra [1]byte
+		n, err = d.zrd.Read(extra[:])
+		ended = n == 0 && err == io.EOF
+	}
+	intact = ended && rd.Len() == 0
 	return decompressed, intact, nil
 }
 
