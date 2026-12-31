@@ -80,6 +80,8 @@ jobs:
       - run: ./gate_windows_amd64.exe --version
       # Without the suites ext, which builds in Bash, and download, whose made-up program is a shell script.
       - shell: bash
+        env:
+          LIMIT: 400
         run: tests/e2e/run.sh gate_windows_amd64.exe lobby.exe versions online lite commands forge bungee api player stock stop cli patience telemetry connect floodgate abuse
       - uses: actions/upload-artifact@v5
         with:
