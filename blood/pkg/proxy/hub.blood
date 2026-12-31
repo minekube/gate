@@ -6,6 +6,8 @@ pub struct Online {
     pub id: gate.proto.wire.Uuid,
     pub name: str,
     pub server: str,
+    /// The session server knows this player.
+    pub authenticated: bool = false,
     priv at: Address,
 }
 
@@ -92,6 +94,9 @@ priv shareable service Hub {
     fn changed(mut seen: u64) -> Option<Config>
     /// Claims the player's name and id. Answers who already holds one of them otherwise.
     fn enter(id: gate.proto.wire.Uuid, name: str, at: Address) -> Option<Address>
+    /// Notes that the session server knows this player.
+    fn vouch(id: gate.proto.wire.Uuid)
+    fn named(name: str) -> Option<Online>
     fn moved(id: gate.proto.wire.Uuid, server: str)
     fn leave(id: gate.proto.wire.Uuid, at: Address)
     /// Frees a name and id for the session that replaces their holder.
@@ -275,6 +280,12 @@ pub layer gate.proxy.Players.Live: Players, Hub {
                 .None
             }
         }
+    }
+    fn vouch(id: gate.proto.wire.Uuid) {
+        shared.with_mutex { mut s => if s.by_id.get_cloned(id) is .Some(i) { s.online[i].authenticated = true } }
+    }
+    fn named(name: str) -> Option<Online> {
+        shared.with_mutex { mut s => if s.by_name.get_cloned(name.lower()) is .Some(i) { .Some(s.online[i].clone()) } else { .None } }
     }
     fn moved(id: gate.proto.wire.Uuid, server: str) {
         shared.with_mutex { mut s => if s.by_id.get_cloned(id) is .Some(i) { s.online[i].server = server.clone() } }

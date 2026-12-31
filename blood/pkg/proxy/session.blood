@@ -209,6 +209,8 @@ priv fn Session.status(mut s: Session, fixed: Fixed, kind: Option<gate.proto.ids
             s.lite_ping(fixed)
             return
         }
+        let asked = "${s.player.address} asked for the status of \"${s.player.host}\" with version ${s.player.protocol}"
+        if fixed.config.log_pings { std.Log.info(asked) } else { std.Log.debug(asked) }
         let st = s.describe(fixed)
         if fixed.config.announce_forge { s.forge_ping(fixed, move st) } else { s.answer_ping(move st) }
         return
@@ -325,7 +327,22 @@ priv fn Session.start(mut s: Session, fixed: Fixed, move start: gate.proto.login
         return
     }
     s.chat_key = start.key.clone()
-    if !fixed.config.online_mode {
+    let online = match Events.pre_login(s.player) {
+        .Default => fixed.config.online_mode,
+        .Online => true,
+        .Offline => false,
+        .Deny(reason) => {
+            s.client.disconnect(reason)
+            return
+        },
+    }
+    if !online {
+        for n in fixed.config.reserved_names {
+            if n.eq_ignore_ascii_case(start.name) {
+                s.client.disconnect(fixed.config.reserved_reason)
+                return
+            }
+        }
         s.player.profile.id = gate.proto.wire.Uuid.offline(start.name)
         s.complete(fixed)
         return
@@ -444,6 +461,12 @@ priv fn Session.complete(mut s: Session, fixed: Fixed) needs { Events, Hub, gate
     let held = Hub.enter(id, s.player.profile.name, s.at)
     if held is .Some(other) {
         if !(fixed.config.kick_existing && s.player.online) {
+            if fixed.config.reserve_online_names && !s.player.online && Hub.named(s.player.profile.name) is .Some(o) {
+                if o.authenticated && o.id != id {
+                    s.client.disconnect(fixed.config.reserved_reason)
+                    return
+                }
+            }
             s.client.disconnect(gate.proto.text.Text.plain("You are already connected to this server!"))
             return
         }
@@ -455,6 +478,7 @@ priv fn Session.complete(mut s: Session, fixed: Fixed) needs { Events, Hub, gate
         }
     }
     s.registered = true
+    if s.player.online { Hub.vouch(id) }
     let p = s.client.protocol
     let success = gate.proto.login.Success { id, name: s.player.profile.name.clone(), properties: s.player.profile.properties.clone(), session: fixed.instance }
     s.client.level = fixed.config.compression_level
