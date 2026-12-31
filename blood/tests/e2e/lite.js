@@ -213,7 +213,7 @@ print('up',flush=True); time.sleep(100)`]); kids.push(hole); await new Promise(r
     await sleep(1100); const n = await burst(p, '127.0.5.1', 6); check('it refills', n >= 1 && n <= 3, n)
     const q = p + 2; await start(q, `  proxyProtocol: true\n  quota: {connections: {ops: 1, burst: 3}}\n${lite}`)
     check('the quota counts the address in the header', await burst(q, undefined, 8, proxyV2('203.0.113.7', 1)) === 3); check('another player behind the same proxy', await burst(q, undefined, 3, proxyV2('198.51.100.1', 1)) === 3)
-    const l = p + 3; const g = await start(l, `  quota: {connections: {enabled: false}, logins: {ops: 0.1, burst: 3}}\n  servers: {s: 127.0.0.1:${DEAD}}\n  try: [s]\n`)
+    const l = p + 3; const g = await start(l, `  quota: {connections: {enabled: false}, logins: {ops: 0.01, burst: 3}}\n  servers: {s: 127.0.0.1:${DEAD}}\n  try: [s]\n`)
     const k = []; for (let i = 0; i < 5; i++) k.push((await kick(l, Buffer.concat([hs('x', 2), login('Player' + i)]))).text)
     check('login quota', k.filter(x => x && x.includes('too fast')).length === 2 && !k.slice(0, 3).some(x => x && x.includes('too fast')), k); check('pings are not logins', !!await status(l, 'x')); check('it is logged', g.out.includes('logs in too often')); s.close()
   },
