@@ -1,0 +1,339 @@
+# Gate proxy configuration for Minecraft Java Edition
+config:
+  # The bind address to listen for Minecraft client connections.
+  bind: 0.0.0.0:25565
+  # Whether to use the proxy in online (authenticate players with Mojang API) or offline mode (not recommended).
+  onlineMode: true
+  # Reserve authenticated account names on offline-mode login paths. Matching is
+  # case-insensitive; authenticated online-mode joins with these names remain allowed.
+  offlineModeUsernameBlacklist: []
+  # Also reserve the name of every authenticated player while they are online. An offline-mode player who joined before them is not disconnected.
+  # Default: false
+  offlineModeUsernameBlacklistOnlinePlayers: false
+  # Either simple legacy '§' text or a modern text component JSON object.
+  offlineModeUsernameBlacklistReason: "§cThis username is reserved for its authenticated owner."
+  # Registers servers with the proxy by giving the address of backend server a custom reference name.
+  servers:
+    # Server name: server address
+    server1: localhost:25566
+    server2: localhost:25567
+    server3: localhost:25568
+    server4: localhost:25569
+  # The list of servers to try (ordered) to connect a player to
+  # upon login or fallback when a player is kicked from a server.
+  try:
+    - server1
+    - server2
+    - server3
+    - server4
+  # Configure the response for server list pings.
+  status:
+    # The message of the day in legacy '§' format or modern text component '{"text":"...", ...}' json.
+    motd: |
+      §bA Gate Proxy
+      §bVisit ➞ §fgithub.com/minekube/gate
+    # The maximum players shown (is not the actual player limit!).
+    showMaxPlayers: 1000
+    # The version name shown for this server in the client's server list.
+    # Empty advertises Gate's supported version range, e.g. "Gate 1.7.2-1.7.5-26.3".
+    # versionName: "Minekube Network"
+    # The server icon: a path of a 64x64 PNG file or a base64 data uri. Default: the Gate logo.
+    #favicon: server-icon.png
+    # Whether to log ping requests in the console.
+    logPingRequests: false
+    # Whether the proxy should present itself as Forge/FML-compatible server.
+    # The mod list comes from the first server that reports one, out of the
+    # servers a player joining through the same host would try. Answers are
+    # reused for 10 seconds.
+    announceForge: false
+  # Appended to the server brand a backend reports before the client sees it
+  # (the proxy label on the debug screen, F3). Set it to "" to send the
+  # backend's brand unchanged. `Events.server_brand` can also change it per player.
+  # Default: " (Gate by Minekube)"
+  brandSuffix: " (Gate by Minekube)"
+  # Allows players transferred from other hosts via the
+  # Transfer packet (Minecraft 1.20.5) to be received.
+  # Default: false
+  acceptTransfers: false
+  # Whether the proxy should support bungee plugin channels.
+  # (Disable this if your backend servers are untrusted.)
+  bungeePluginChannelEnabled: true
+  # Whether to register builtin commands on proxy start.
+  # Default: true
+  builtinCommands: true
+  # Whether players require permissions to
+  # execute a builtin proxy command like /server.
+  # Ignore this if `builtinCommands` is set to false.
+  # (This should be set to true in production environments.)
+  # Default: false
+  requireBuiltinCommandPermissions: false
+  # The message sent to a player who may not execute a builtin proxy command
+  # because a permission node is missing (only used if
+  # `requireBuiltinCommandPermissions` is true).
+  # The token {node} is replaced with the permission node the command requires,
+  # e.g. "gate.command.server". A message without the token is sent as-is.
+  # Either in simple legacy '§' format or modern text component '{"text":"...", ...}' json.
+  # Default: §cYou don't have permission to use this command (requires "{node}").
+  builtinCommandRefusedMessage: "§cYou don't have permission to use this command (requires \"{node}\")."
+  # Declares the proxy commands to 1.13+ clients.
+  # Default: true
+  announceProxyCommands: true
+  # Builtin command permissions per player.
+  # Only used if `requireBuiltinCommandPermissions` is true.
+  #   default: granted to every player with no entry under players
+  #   players: a listed player REPLACES default
+  #   deny:    explicit denials win over every grant
+  # Keys are player UUIDs (usernames are accepted case-insensitively as a
+  # convenience only). Values are permission nodes like gate.command.server,
+  # a trailing wildcard prefix like gate.command.*, or *.
+  # An invalid key or pattern fails startup validation.
+  # Example:
+  # permissions:
+  #   default:
+  #     - gate.command.server
+  #   players:
+  #     "<player-uuid>":
+  #       - gate.command.server
+  #       - gate.command.glist
+  #   deny:
+  #     "<player-uuid>":
+  #       - gate.command.send
+  # Should the proxy enforce the new public key
+  # security standard added in Minecraft 1.19?
+  # Default: true
+  forceKeyAuthentication: true
+  # The default disconnect reason to kick player on proxy shutdown when no other reason was given.
+  # Either in simple legacy '§' format or modern text component '{"text":"...", ...}' json.
+  shutdownReason: |
+    §cGate proxy is shutting down...
+    Please reconnect in a moment!
+  # Packet compression settings.
+  compression:
+    # The minimum size (in bytes) a packet must be before the proxy compresses it.
+    # The Minecraft vanilla server uses 256 by default.
+    threshold: 256
+    # Indicates what zlib compression level Gate should use.
+    # It goes from -1 to 9 where zero means no compression and -1 the default.
+    # With -1, packets from servers that are already compressed and that Gate does
+    # not change are passed on as they are, which saves CPU.
+    level: -1
+  # The time Gate waits to connect to a server before timing out.
+  #
+  # This is the join budget: it covers dialing the backend, the backend login
+  # and a server switch. It does not bound how long a single write to a
+  # backend may take - that is writeTimeout.
+  connectionTimeout: 5s
+  # The time Gate waits to receive data from a server before timing out.
+  # If you use Forge, you may need to increase this setting.
+  readTimeout: 30s
+  # How long a single flush to a backend server or client may fail to drain
+  # before the connection is closed.
+  #
+  # This is the "the other side stopped reading" budget, not a response time:
+  # it counts only time spent with data buffered and not accepted by the peer.
+  # A backend that is slow to answer a join is bounded by connectionTimeout.
+  # A flush that cannot drain for this long closes the connection and is
+  # logged as a write deadline close, so it is countable in production.
+  # Set to 0 to disable the per-flush deadline.
+  writeTimeout: 10s
+  # Whether to reconnect the player when disconnected from a server.
+  failoverOnUnexpectedServerDisconnect: true
+  # Whether to kick existing connected player when an online-mode player with the same name joins.
+  # This is useful for scenarios where the real Minecraft account takes precedence over the cracked one.
+  # Note that enabling this would allow real Minecraft account players to bully cracked players by
+  # taking the cracked player's name and block them from joining the server, while the online player is connected.
+  # Default: false
+  onlineModeKickExistingPlayers: false
+  # Enabled extra debug logging (only for debugging purposes).
+  debug: false
+  # This allows you to customize how player information such as IPs and UUIDs are forwarded to your server.
+  forwarding:
+    # Options: legacy, none, bungeeguard, velocity
+    mode: legacy
+    # The secret used if the mode is velocity.
+    # Can also be set via environment variable: GATE_VELOCITY_SECRET
+    #velocitySecret: secret_here
+    # The secret used if the mode is bungeeguard.
+    # Can also be set via environment variable: GATE_BUNGEEGUARD_SECRET
+    #bungeeGuardSecret: secret_here
+  # Proxy protocol (HA-Proxy) determines whether Gate should support proxy protocol for players.
+  # Do not enable this if you don't know what it is.
+  proxyProtocol: false
+  # The upstreams (IP addresses or CIDR blocks) whose proxy protocol header is trusted
+  # to carry the real client address. A header from any other peer is rejected, so a
+  # player connecting to Gate directly cannot claim to come from somebody else's IP.
+  # Used for client connections when proxyProtocol is enabled. Entries are still
+  # validated while it is disabled. Defaults to the loopback, private and
+  # link-local networks a proxy protocol sender is normally deployed in:
+  #   127.0.0.0/8, ::1/128, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
+  #   169.254.0.0/16, fc00::/7, fe80::/10
+  # Set this to the address of your load balancer if it has a public IP.
+  #proxyProtocolTrustedProxies:
+  #  - 203.0.113.7
+  #  - 198.51.100.0/24
+  # ForcedHosts routes players to specific servers based on the hostname they connect with.
+  # This allows you to have multiple domains pointing to the same Gate proxy but route players
+  # to different servers based on which domain they used to connect.
+  # Available in classic mode only (when lite.enabled: false).
+  #
+  # Key features:
+  # - Hostname-only matching (port is ignored)
+  # - Case-insensitive matching
+  # - Supports multiple servers per hostname for load balancing
+  # - Falls back to 'try' list if no forced host matches
+  #
+  # Examples:
+  # forcedHosts:
+  #   "creative.example.com": ["server2"]           # Route creative.example.com to server2
+  #   "survival.example.com": ["server1", "server3"] # Route survival.example.com to server1 or server3
+  #   "lobby.example.com": ["server1"]              # Route lobby.example.com to server1
+  #
+  # Note: Players connecting via IP address or unmatched hostnames will use the 'try' list above.
+  # For lightweight deployments, see Gate Lite mode which provides similar host-based routing.
+  forcedHosts: {}
+  # The quota settings allow rate-limiting IP address ranges for certain operations.
+  # IPv4 addresses share a /24 bucket; IPv6 addresses share a /64 bucket.
+  # IPv4-mapped IPv6 addresses use the IPv4 /24 bucket.
+  # ops: The allowed operations per second.
+  # burst: The maximum operations per second (queue like). One burst unit per seconds is refilled.
+  # maxEntries: The maximum IPs to keep track of in cache for rate-limiting (if full, deletes oldest).
+  quota:
+    # Limit how many new connections can be established by the same IP range.
+    connections:
+      enabled: true
+      ops: 5
+      burst: 10
+      maxEntries: 1000
+    # Limit how many login requests can be made by the same IP range.
+    logins:
+      enabled: true
+      burst: 3
+      ops: 0.4
+      maxEntries: 1000
+  # Per-connection serverbound packet rate limiting. Unlike quota (which limits
+  # new connections/logins per IP), this bounds how many packets/bytes a single
+  # already-connected client may send, mitigating packet floods. The connection
+  # is closed when a limit is exceeded.
+  packetLimiter:
+    # The sliding window the rates are measured over.
+    interval: 7s
+    # Max serverbound packets per second per connection. Set to 0 (or below) to disable.
+    packetsPerSecond: 500
+    # Max serverbound bytes per second per connection. Set to 0 (or below) to disable.
+    bytesPerSecond: -1
+  # Whether and how Gate should reply to GameSpy 4 (Minecraft query protocol on UDP) requests.
+  query:
+    enabled: false
+    port: 25577
+    showPlugins: false
+  auth:
+    # Customize the base URL for the Mojang session server to authenticate online mode players using different authentication servers.
+    # Defaults to https://sessionserver.mojang.com/session/minecraft/hasJoined
+    #sessionServerUrl: https://example.com/mitm/session/minecraft/hasJoined
+    # The bit size of the RSA key Gate generates at startup to encrypt the login handshake
+    # of online mode players. Allowed values: 1024-8192.
+    # Defaults to 1024, the size vanilla Minecraft servers use, and is only generated once
+    # at startup, so a change takes effect on the next restart.
+    #privateKeyBits: 2048
+
+  # Lite mode is a lightweight reverse proxy mode that acts as thin layer between the client and the backend server.
+  #
+  # It efficiently routes client connections based on the virtual host address received in the handshake packet.
+  # This allows to protect multiple backend servers behind a single port Gate Lite proxy instance.
+  # Player connections (including ping requests and player authentication) is forwarded to the destined backend server.
+  # This means Lite mode supports proxy behind proxy setups, but advanced features like server switching or proxy commands are no longer available
+  #.
+  lite:
+    # Enable Lite mode.
+    # If disabled, the proxy will act as a full proxy with all features enabled just like BungeeCord/Velocity.
+    # If enabled, the proxy will act as a lightweight reverse proxy to support new types of deployment architecture.
+    # Default: false
+    enabled: false
+    # The message for a player who joins with an address that matches none of the routes.
+    # Either simple legacy '§' text or a modern text component JSON object.
+    # Default: not set, which closes the connection without a message, also for port scanners.
+    #noRouteMessage: "§cThere is no server at this address."
+    # The message for a player who joins while all backends of the matched route are offline.
+    # A route can override it with its own noBackendMessage, "" closes without a message.
+    # Default: not set, which closes the connection without a message.
+    #noBackendMessage: "§cThis server is currently offline.\n§7Please try again later."
+    # The routes that the proxy redirects player connections to based on matching the virtual host address.
+    # The routes are matched in order of appearance.
+    # Examples:
+    routes:
+      # Match the virtual host address to the backend server.
+      - host: localhost
+        # The backend server to connect to if matched.
+        backend: localhost:25566
+        # The optional message for a player who joins while all backends of this route are offline.
+        # Overrides the noBackendMessage above.
+        #noBackendMessage: "§cLocalhost server is offline."
+        # The optional fallback status response when all backends of this route are offline.
+        fallback:
+          motd: |
+            §cLocalhost server is offline.
+            §eCheck back later!
+          version:
+            name: '§cTry again later!'
+            protocol: -1
+          #players:
+          #  online: 0
+          #  max: 1000
+          # The optional icon: a path of a 64x64 PNG file or a base64 data uri.
+          #favicon: server-icon.png
+      # You can also use * wildcard to match any subdomain.
+      - host: '*.example.com'
+        backend: 172.16.0.12:25566
+        proxyProtocol: true # Use proxy protocol to connect to backend.
+        tcpShieldRealIP: true # Optionally you can also use TCPShield's RealIP protocol.
+      # Use hostname parameters in backend addresses with $1, $2, etc.
+      # Extract parts of the hostname and use them in the backend address.
+      # Example: abc.domain.com → abc.servers.svc:25565
+      - host: '*.domain.com'
+        backend: '$1.servers.svc:25565'
+      # You can also match to multiple hosts to one or multiple backends.
+      - host: [127.0.0.1, localhost]
+        backend: [172.16.0.12:25566, backend.example.com:25566]
+        # Load balancing strategy when multiple backends are available.
+        # Options: sequential, random, round-robin, least-connections, lowest-latency
+        # Default: sequential
+        strategy: random
+        # To disable motd caching set it to -1.
+        # Default: 10s
+        cachePingTTL: 60s
+        # Modifies the virtual host to match the backend address in the handshake request.
+        # This is useful when backends require players to connect with a specific domain.
+        # Lite will modify the player's handshake packet's virtual host field from `localhost` -> `backend.example.com`
+        # before forwarding the connection to the backend.
+        # Default: false
+        modifyVirtualHost: true
+      # Match all as last item routes any other host to a default backend.
+      - host: '*'
+        backend: 10.0.0.10:25565
+        fallback:
+          motd: §eNo server available for this host.
+          version:
+            name: §eTry example.com
+            protocol: -1
+          #players:
+          #  online: 0
+          #  max: 1000
+          #favicon: server-icon.png
+
+# Gate HTTP API configuration.
+api:
+  # Whether to enable the API for Gate.
+  # Default: false
+  enabled: false
+  # The bind address to listen for API connections.
+  # Default: localhost:8080
+  bind: localhost:8080
+
+# gRPC health check.
+healthService:
+  enabled: false
+  bind: 0.0.0.0:9090
+
+# Whether to ignore changes to this file while the proxy runs. Only the routes and
+# messages of Lite mode can change without a restart.
+noAutoReload: false
