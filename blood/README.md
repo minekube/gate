@@ -28,13 +28,13 @@ blood build gate.main -o gate
 ./gate config.yml
 ```
 
-Without an argument the proxy reads `config.yml` in the current folder. `blood check` checks the
-code and `blood test` runs the tests.
+Without an argument the proxy reads `config.yml` in the current folder. `./gate --help` lists the
+options. On SIGINT and SIGTERM every player gets the shutdown message before the proxy ends.
 
 ## Config
 
-The file format is Gate's, and the stock
-[`config.yml`](https://github.com/minekube/gate/blob/master/config.yml) of Gate works. A small one:
+[`config.yml`](config.yml) explains every setting and shows its default. Configs written for Gate work
+as they are. A small one:
 
 ```yaml
 config:
@@ -88,12 +88,24 @@ connects, kicks, and `act` does the rest: titles, action bars, tab list texts, r
 transfers and cookies. All hooks are in `pkg/proxy/api.blood`. They run on the event loop that serves
 the player, so they must not block.
 
+## Work on it
+
+`blood check` checks the code and `blood test` runs the unit tests.
+
+- **A new Minecraft version:** add it to [`tools/protocol.txt`](tools/protocol.txt), which explains its
+  format, and run `python3 tools/gen_protocol.py`. Packets whose content changed are in `pkg/proto`.
+- **The API:** `pkg/api/gate_service.proto` describes it, for making clients. The server side is
+  written by hand in `pkg/api`, so change both.
+- **End-to-end tests:** `tests/e2e/run.sh` plays whole sessions with bots, also on real Paper servers.
+  It needs Node.js.
+- **Benchmarks:** `tests/bench/run.sh` puts the same load on several builds. It needs Go.
+
 ## Not ported
 
 - Bedrock players (Geyser and Floodgate), Connect, and Via version translation
 - Boss bars, sounds and tab list entries of the proxy itself
 - Hooks for plugin messages, and changing a player's profile at login
-- Gate's telemetry, its command line options, its config generator and TOML configs
+- Gate's telemetry, its config generator and TOML configs
 
 ## License
 
