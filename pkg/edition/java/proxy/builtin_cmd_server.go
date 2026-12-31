@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"sync"
 
 	"go.minekube.com/brigodier"
 	. "go.minekube.com/common/minecraft/color"
@@ -47,20 +46,14 @@ func connectPlayersToServer(c *command.Context, proxy *Proxy, serverName string,
 			Content: fmt.Sprintf("Server %q doesn't exist.", serverName)})
 	}
 
-	go func() {
-		ctx, cancel := withConnectionTimeout(context.Background(), proxy.config())
-		defer cancel()
-
-		wg := new(sync.WaitGroup)
-		wg.Add(len(players))
-		for _, player := range players {
-			go func(player Player) {
-				defer wg.Done()
-				player.CreateConnectionRequest(server).ConnectWithIndication(ctx)
-			}(player)
-		}
-		wg.Wait()
-	}()
+	for _, player := range players {
+		go func(player Player) {
+			// Each join has a timeout of its own, since it waits for the answers of its player.
+			ctx, cancel := withConnectionTimeout(context.Background(), proxy.config())
+			defer cancel()
+			player.CreateConnectionRequest(server).ConnectWithIndication(ctx)
+		}(player)
+	}
 
 	return nil
 }
