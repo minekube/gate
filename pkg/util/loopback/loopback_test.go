@@ -117,22 +117,43 @@ func TestReservedAddressIsNeverHandedToAListener(t *testing.T) {
 	}
 }
 
+// fullAllocator returns an allocator whose two-port range is held by the test.
+// Test binaries run in parallel and draw from the same bridge range, so any fixed
+// pair of ports can be busy: it takes the first pair that can be bound.
+func fullAllocator(t *testing.T) *Allocator {
+	t.Helper()
+	for start := BridgeRangeStart; start < BridgeRangeEnd; start += 2 {
+		a := mustAllocator(t, Range{Start: start, End: start + 1})
+		first, err := a.Listen()
+		if errors.Is(err, ErrExhausted) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("first Listen: %v", err)
+		}
+		second, err := a.Listen()
+		if err != nil {
+			_ = first.Close()
+			if errors.Is(err, ErrExhausted) {
+				continue
+			}
+			t.Fatalf("second Listen: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = first.Close()
+			_ = second.Close()
+		})
+		return a
+	}
+	t.Fatalf("no two free ports in %d-%d", BridgeRangeStart, BridgeRangeEnd)
+	return nil
+}
+
 // TestAllocatorFailsClosedWhenTheRangeIsFull pins the rule that an exhausted
 // range is an error, never a fallback to a kernel-chosen ephemeral port: the
 // fallback re-opens the collision window the allocator exists to close.
 func TestAllocatorFailsClosedWhenTheRangeIsFull(t *testing.T) {
-	a := mustAllocator(t, Range{Start: 30000, End: 30001})
-
-	first, err := a.Listen()
-	if err != nil {
-		t.Fatalf("first Listen: %v", err)
-	}
-	defer first.Close()
-	second, err := a.Listen()
-	if err != nil {
-		t.Fatalf("second Listen: %v", err)
-	}
-	defer second.Close()
+	a := fullAllocator(t)
 
 	third, err := a.Listen()
 	if err == nil {
