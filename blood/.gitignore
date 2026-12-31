@@ -7,3 +7,4 @@
 *.o
 *.obj
 /gate
+/lobby
