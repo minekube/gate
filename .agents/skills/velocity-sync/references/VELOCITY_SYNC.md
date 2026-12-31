@@ -351,6 +351,23 @@ log:
       the pearl and crumple dependency swaps, #1891 late client settings, #1926 locale matcher,
       #1942 kick reason, #1944 play flushes, #1941 native encryption, #1947 JLine and the
       AGENTS/CONTRIBUTING docs) are not ported here. The verified sync point is unchanged.
+  - date: 2026-12-31
+    kind: review
+    upstream_range: e91d99da3b8f62f3e668799ea81037338589d08a..e1dd10a395fbdc6b5f0b9335472167bff90383ff
+    upstream_commit_count: 3
+    ported: none
+    summary: >-
+      Upstream check for the legacy resource pack handler deadlock fix (#1343), read at the
+      dev/4.0.0 head e1dd10a3. LegacyResourcePackHandler keeps the previous response as a nullable
+      Boolean, so no answer yet differs from a decline, and takes no lock. Gate's fix takes over the
+      three states and fires events and writes packets outside its lock. Deliberate differences:
+      an answer goes to the backend that asked, also after a switch and for an automatic decline
+      (upstream writes to the connection in flight or forwards to the current server), and an
+      answer without an open request is dropped instead of forwarded. The range holds a release,
+      a snapshot bump and b50b9093 (packets during state transitions): Gate already acknowledges
+      each StartUpdate once (pendingConfigurationSwitch), the encoder change is about netty
+      reference counts, and dropping CustomClickAction for a backend outside CONFIG is not part of
+      this change. The verified sync point is unchanged.
 
 ```
 
