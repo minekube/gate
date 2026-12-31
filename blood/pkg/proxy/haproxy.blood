@@ -1,0 +1,118 @@
+/// The PROXY protocol, which carries a player's address through a load balancer.
+namespace gate.proxy
+
+priv const SIGNATURE: [u8; 12] = [0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a]
+priv const MAX_V1: u64 = 107
+
+/// Who may send a PROXY header when the config names nobody: loopback and private networks.
+pub const TRUSTED_PROXIES: [str; 8] = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"]
+
+/// Whether `address` lies in one of `networks`, each an address or `address/bits`.
+priv fn in_networks(address: str, networks: Vec<str>) -> bool {
+    let ip = std.sys.IpAddr.parse(address) catch { _ => return false }
+    let bits = ip_bytes(ip)
+    for n in networks {
+        let cut = n.len()
+        for i in 0..n.len() { if n.byte(i) == '/' { cut = i } }
+        let base = std.sys.IpAddr.parse(n[0..cut]) catch { _ => continue }
+        let want = ip_bytes(base)
+        if want.len() != bits.len() { continue }
+        let len = want.len() * 8
+        if cut < n.len() {
+            let parsed: Option<u16> = try std.num.parse_u16(n[cut + 1..n.len()])
+            let .Some(p) = parsed else { continue }
+            if p.to_u64() > len { continue }
+            len = p.to_u64()
+        }
+        let same = true
+        for i in 0..len { if (bits[i / 8] ^ want[i / 8]) >> (7 - (i % 8).to_u8()) & 1 != 0 { same = false } }
+        if same { return true }
+    }
+    false
+}
+
+priv fn ip_bytes(ip: std.sys.IpAddr) -> Vec<u8> {
+    match ip {
+        .V4(a) => a.octets().to_vec(),
+        .V6(a) => a.octets().to_vec(),
+    }
+}
+
+/// What the first bytes of a connection say about a PROXY header.
+enum Header {
+    /// Not enough bytes yet to tell.
+    Partial,
+    Absent,
+    /// `size` bytes of header. The address is empty when the header names none.
+    Present { size: u64, address: str, port: u16 },
+    Invalid,
+}
+
+fn read_header(data: [u8]) -> Header {
+    if data.is_empty() { return .Partial }
+    let n = std.num.min(data.len(), 12)
+    let v2 = true
+    for i in 0..n { if data[i] != SIGNATURE[i] { v2 = false } }
+    if v2 { return if n < 12 { .Partial } else { read_v2(data) } }
+    let v1 = b"PROXY "
+    for i in 0..std.num.min(data.len(), 6) { if data[i] != v1[i] { return .Absent } }
+    if data.len() < 6 { return .Partial }
+    let end = std.bytes.find(data, 0, std.num.min(data.len(), MAX_V1), b"\r\n")
+    if end >= std.num.min(data.len(), MAX_V1) { return if data.len() >= MAX_V1 { .Invalid } else { .Partial } }
+    let line = std.text.from_utf8(data[0..end].to_vec()) catch { std.Malformed { .. } => return .Invalid }
+    let parts = line.split(" ")
+    if parts.len() >= 2 && parts[1] == "UNKNOWN" { return .Present { size: end + 2, address: "", port: 0 } }
+    if parts.len() != 6 || (parts[1] != "TCP4" && parts[1] != "TCP6") { return .Invalid }
+    let ip = std.sys.IpAddr.parse(parts[2]) catch { _ => return .Invalid }
+    let port: Option<u16> = try std.num.parse_u16(parts[4])
+    .Present { size: end + 2, address: ip.text(), port: port ?? 0 }
+}
+
+priv fn read_v2(data: [u8]) -> Header {
+    if data.len() < 16 { return .Partial }
+    if data[12] >> 4 != 2 { return .Invalid }
+    let len = (data[14].to_u64() << 8) | data[15].to_u64()
+    if data.len() < 16 + len { return .Partial }
+    let size = 16 + len
+    let d = data[16..size]
+    // LOCAL connections are the balancer's own, such as health checks.
+    if data[12] & 15 == 0 { return .Present { size, address: "", port: 0 } }
+    match data[13] >> 4 {
+        1 => {
+            if len < 12 { return .Invalid }
+            let ip = std.sys.Ipv4Addr.from_octets([d[0], d[1], d[2], d[3]])
+            .Present { size, address: ip.text(), port: (d[8].to_u16() << 8) | d[9].to_u16() }
+        },
+        2 => {
+            if len < 36 { return .Invalid }
+            let o = [0u8; 16]
+            for i in 0..16u64 { o[i] = d[i] }
+            .Present { size, address: std.sys.Ipv6Addr.from_octets(o).text(), port: (d[32].to_u16() << 8) | d[33].to_u16() }
+        },
+        _ => .Present { size, address: "", port: 0 },
+    }
+}
+
+/// A version 2 header saying `from` connects to `to`.
+fn put_header(mut out: std.bytes.Bytes, from: std.sys.SocketAddr, to: std.sys.SocketAddr) {
+    let a = ip_bytes(from.ip())
+    let b = ip_bytes(to.ip())
+    let v6 = a.len() == 16 || b.len() == 16
+    out.push_bytes(SIGNATURE)
+    out.push_byte(0x21)
+    out.push_byte(if v6 { 0x21 } else { 0x11 })
+    out.push_u16_be(if v6 { 36 } else { 12 })
+    if v6 { put_mapped(mut out, a) } else { out.push_bytes(a.view_of()) }
+    if v6 { put_mapped(mut out, b) } else { out.push_bytes(b.view_of()) }
+    out.push_u16_be(from.port())
+    out.push_u16_be(to.port())
+}
+
+/// `ip` as IPv6, which holds IPv4 addresses too.
+priv fn put_mapped(mut out: std.bytes.Bytes, ip: Vec<u8>) {
+    if ip.len() == 4 {
+        out.push_bytes([0u8; 10])
+        out.push_bytes([255u8, 255])
+    }
+    out.push_bytes(ip.view_of())
+}
