@@ -291,6 +291,41 @@ config:
 
 :::
 
+## Disconnect messages
+
+The fallback status answers the server list. A player who joins anyway is disconnected, and you can
+tell them why:
+
+::: code-group
+
+```yaml [config.yml]
+config:
+  lite:
+    enabled: true
+    # The address matches none of the routes.
+    noRouteMessage: '§cThere is no server at this address.' # [!code ++]
+    # All backends of the matched route are offline.
+    noBackendMessage: '§cThis server is currently offline.' # [!code ++]
+    routes:
+      - host: abc.example.com
+        backend: 10.0.0.3:25568
+        # Overrides the message above for this route.
+        noBackendMessage: '{"text":"ABC is restarting","color":"gold"}' # [!code ++]
+      - host: internal.example.com
+        backend: 10.0.0.4:25568
+        noBackendMessage: '' # no message for this route [!code ++]
+```
+
+:::
+
+A message is either simple legacy `§` text or a JSON text component.
+
+Without a message Gate Lite closes the connection silently, which is the default. A message is only sent
+to a client that has sent its login packet, but it still tells a port scanner that a Minecraft proxy
+answers here. Leave `noRouteMessage` unset if you do not want that.
+
+Changes to the messages are [applied live](/guide/config/reload).
+
 ## Modify virtual host
 
 Modifies the virtual host to match the backend address in the handshake request.
