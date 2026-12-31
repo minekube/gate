@@ -18,6 +18,7 @@ import (
 	"go.minekube.com/gate/pkg/edition/java/proto/util"
 	"go.minekube.com/gate/pkg/edition/java/proto/version"
 	"go.minekube.com/gate/pkg/gate/proto"
+	"go.minekube.com/gate/pkg/util/loopback"
 	"go.minekube.com/gate/pkg/util/netutil"
 )
 
@@ -44,7 +45,9 @@ type forgeStatusBackend struct {
 
 func newForgeStatusBackend(t *testing.T, status string, trailing ...byte) *forgeStatusBackend {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ports, err := loopback.Default()
+	require.NoError(t, err)
+	ln, err := ports.Listen()
 	require.NoError(t, err)
 	b := &forgeStatusBackend{addr: ln.Addr().String()}
 	var wg sync.WaitGroup
