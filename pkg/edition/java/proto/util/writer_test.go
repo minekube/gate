@@ -242,3 +242,39 @@ func TestWriteBytes17_1_7_x_EncryptionRequest(t *testing.T) {
 		t.Error("No data was written to buffer")
 	}
 }
+
+// TestBytes17Wire checks the 1.7 length prefix on the wire: an unsigned short,
+// plus one more byte above 32767 (FML ByteBufUtils.writeVarShort).
+func TestBytes17Wire(t *testing.T) {
+	for _, tt := range []struct {
+		length int
+		prefix []byte
+	}{
+		{0, []byte{0x00, 0x00}},
+		{2, []byte{0x00, 0x02}},
+		{162, []byte{0x00, 0xA2}},
+		{300, []byte{0x01, 0x2C}},
+		{32767, []byte{0x7F, 0xFF}},
+		{32768, []byte{0x80, 0x00, 0x01}},
+		{50000, []byte{0xC3, 0x50, 0x01}},
+	} {
+		data := bytes.Repeat([]byte{0xAB}, tt.length)
+		var buf bytes.Buffer
+		if err := WriteBytes17(&buf, data, true); err != nil {
+			t.Fatalf("write %d bytes: %v", tt.length, err)
+		}
+		if want := append(bytes.Clone(tt.prefix), data...); !bytes.Equal(buf.Bytes(), want) {
+			t.Errorf("length %d: got prefix %x, want %x", tt.length, buf.Bytes()[:len(tt.prefix)], tt.prefix)
+		}
+		wire := buf.Bytes()
+		got, err := ReadBytes17(bytes.NewReader(wire))
+		if err != nil || !bytes.Equal(got, data) {
+			t.Errorf("read back %d bytes: got %d bytes, %v", tt.length, len(got), err)
+		}
+		if tt.length > 0 {
+			if _, err := ReadBytes17(bytes.NewReader(wire[:len(wire)-1])); err == nil {
+				t.Errorf("length %d: truncated data was accepted", tt.length)
+			}
+		}
+	}
+}
