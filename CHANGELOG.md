@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.88.1](https://github.com/minekube/gate/compare/v0.88.0...v0.88.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* check the reserved name when the player registers ([6017430](https://github.com/minekube/gate/commit/60174305ec497fde0b9c0ec973490048279e0045))
+* reserve connected authenticated player names from offline logins ([0245970](https://github.com/minekube/gate/commit/0245970bf5b63204525dbab5a530a2e3f1f9a745))
+
 ## [0.88.0](https://github.com/minekube/gate/compare/v0.87.7...v0.88.0) (2026-12-31)
 
 
