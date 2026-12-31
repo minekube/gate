@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.88.4](https://github.com/minekube/gate/compare/v0.88.3...v0.88.4) (2026-12-31)
+
+
+### Performance Improvements
+
+* **codec:** forward unchanged compressed packets without compressing again ([#1504](https://github.com/minekube/gate/issues/1504)) ([fc023b7](https://github.com/minekube/gate/commit/fc023b70461e5a580f84eb237d8f28a860756622))
+
 ## [0.88.3](https://github.com/minekube/gate/compare/v0.88.2...v0.88.3) (2026-12-31)
 
 
