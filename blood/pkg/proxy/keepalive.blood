@@ -1,17 +1,16 @@
 /// TCP keep-alives find peers that vanished without a word.
 namespace gate.proxy
 
-// Linux
-priv const SO_KEEPALIVE: i32 = 9
-priv const TCP_KEEPIDLE: i32 = 4
-priv const TCP_KEEPINTVL: i32 = 5
-priv const TCP_KEEPCNT: i32 = 6
+/// `SO_KEEPALIVE`, and TCP's time before the first probe, time between probes, and number of probes.
+/// The numbers of Linux mean other things on macOS: 4 there holds small packets back for 5 seconds.
+priv fn options() -> (i32, i32, i32, i32) { if std.os.linux() { (9, 4, 5, 6) } else { (8, 0x10, 0x101, 0x102) } }
 
 /// Probes a silent peer after 15 seconds and gives up after 9 probes, as Go does. Connections take
 /// this over from their listener.
 fn keep_alive(fd: std.os.Fd) needs { std.os.Libc } {
-    let _ = try std.os.set_option(fd, std.os.SOL_SOCKET, SO_KEEPALIVE, 1)
-    let _ = try std.os.set_option(fd, std.os.IPPROTO_TCP, TCP_KEEPIDLE, 15)
-    let _ = try std.os.set_option(fd, std.os.IPPROTO_TCP, TCP_KEEPINTVL, 15)
-    let _ = try std.os.set_option(fd, std.os.IPPROTO_TCP, TCP_KEEPCNT, 9)
+    let (on, idle, between, count) = options()
+    let _ = try std.os.set_option(fd, std.os.SOL_SOCKET, on, 1)
+    let _ = try std.os.set_option(fd, std.os.IPPROTO_TCP, idle, 15)
+    let _ = try std.os.set_option(fd, std.os.IPPROTO_TCP, between, 15)
+    let _ = try std.os.set_option(fd, std.os.IPPROTO_TCP, count, 9)
 }
