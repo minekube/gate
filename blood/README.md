@@ -72,7 +72,7 @@ a process of its own, also with `mode: embedded`. How well versions go together 
 With `bedrock: true` players of Bedrock Edition may join, too. The proxy downloads
 [Geyserite](https://github.com/minekube/geyserite) and runs it next to itself. Geyserlite, Geyser's own
 jar, or a Geyser that runs elsewhere with the same Floodgate key work as well. Geyserlite always is a
-process of its own, also with `mode: embedded`, and Floodgate keys must have 16 or 32 bytes.
+process of its own, also with `mode: embedded`.
 
 With `connect: {enabled: true}` players come through tunnels that the proxy opens to the
 [Connect](https://connect.minekube.com/) network, so it needs no open port. The proxy then registers
@@ -82,9 +82,8 @@ and become its servers.
 A `favicon` may be a data URL or the path of a PNG or JPEG file. Files above 64x64 pixels are made
 smaller.
 
-The proxy refuses a config for the same mistakes as Gate. Three things differ: `velocity` and
-`bungeeguard` forwarding need a secret, text for players may use translation keys, and
-`players.sample` of a Lite fallback has no effect.
+The proxy refuses a config for the same mistakes as Gate. Two things differ: `velocity` and
+`bungeeguard` forwarding need a secret, and text for players may use translation keys.
 
 ## Use it as a library
 
@@ -125,7 +124,9 @@ layer Mine: gate.proxy.Events needs { gate.proxy.Players } {
 connects, kicks, and `act` does the rest: titles, action bars, boss bars, sounds, the texts and
 entries of the player list, resource packs, transfers, cookies, plugin messages, and chat lines in a
 player's name. Nothing happens on clients too old for one of them. `adopt` takes over a connection you
-accepted yourself, such as the end of a tunnel, with what you know about its player.
+accepted yourself, such as the end of a tunnel, with what you know about its player. `packs` and
+`tab_list` tell what a player's client has right now. They wait for an answer, so call them from a
+task of your own, and the second one needs `keep_tab_list` in the config.
 
 The hooks are in `pkg/proxy/api.blood`. They run on the event loop that serves the player, so they must
 not block. A parameter marked `mut` is yours to change.

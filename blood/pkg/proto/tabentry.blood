@@ -7,6 +7,7 @@ priv const DISPLAY: i32 = 3
 
 // From 1.19.3 on one packet can change several things, one bit each.
 priv const SET_ADD: u8 = 1
+priv const SET_CHAT: u8 = 2
 priv const SET_GAMEMODE: u8 = 4
 priv const SET_LISTED: u8 = 8
 priv const SET_LATENCY: u8 = 16

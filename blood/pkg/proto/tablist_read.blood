@@ -1,0 +1,97 @@
+/// Everything the client sees in its player list, read from the packets that fill it.
+namespace gate.proto.tablist
+
+pub struct List { pub entries: Vec<Entry> = [] }
+
+priv fn List.place(l: List, id: gate.proto.wire.Uuid) -> Option<u64> {
+    for i in 0..l.entries.len() { if l.entries[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn List.put(mut l: List, move e: Entry) {
+    if l.place(e.id) is .Some(i) { l.entries[i] = move e } else { l.entries.push(move e) }
+}
+
+priv fn List.change(mut l: List, id: gate.proto.wire.Uuid, edit: Edit) { if l.place(id) is .Some(i) { l.entries[i].change(edit) } }
+
+/// Takes the data of a packet for the client. 1.7 lists names without ids, so those stay nil.
+pub fn List.note(mut l: List, kind: gate.proto.ids.Kind, body: [u8], protocol: i32) fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(body)
+    match kind {
+        .PlayerInfoRemove => {
+            for _ in 0..count(mut r)? {
+                let id = r.uuid()?
+                l.entries.retain { e => e.id != id }
+            }
+        },
+        .PlayerInfoUpsert => l.upsert(mut r, protocol)?,
+        .PlayerListItem => if protocol < gate.proto.ids.V1_8 { l.item17(mut r)? } else { l.item(mut r, protocol)? },
+        _ => {},
+    }
+}
+
+priv fn List.item17(mut l: List, mut r: gate.proto.wire.Reader) fails { gate.proto.wire.Error } {
+    let name = r.str(gate.proto.wire.MAX_STRING)?
+    let online = r.bool()?
+    let latency_ms = r.u16()?.to_i32()
+    if online {
+        for i in 0..l.entries.len() {
+            if l.entries[i].name == name {
+                l.entries[i].latency_ms = latency_ms
+                return
+            }
+        }
+        l.entries.push(Entry { id: gate.proto.wire.Uuid {}, name: move name, latency_ms })
+    } else {
+        l.entries.retain { e => e.name != name }
+    }
+}
+
+priv fn List.item(mut l: List, mut r: gate.proto.wire.Reader, protocol: i32) fails { gate.proto.wire.Error } {
+    let action = r.varint()?
+    for _ in 0..count(mut r)? {
+        let id = r.uuid()?
+        match action {
+            ADD => {
+                let e = Entry { id, name: r.str(gate.proto.wire.MAX_STRING)?, properties: gate.proto.login.read_properties(mut r)?, gamemode: r.varint()?, latency_ms: r.varint()? }
+                e.display = optional_text(mut r, protocol)?
+                if protocol >= gate.proto.ids.V1_19 && r.bool()? { skip_key(mut r)? }
+                l.put(move e)
+            },
+            GAMEMODE => l.change(id, Edit { gamemode: .Some(r.varint()?) }),
+            LATENCY => l.change(id, Edit { latency_ms: .Some(r.varint()?) }),
+            DISPLAY => l.change(id, Edit { display: .Some(optional_text(mut r, protocol)?) }),
+            REMOVE => l.entries.retain { e => e.id != id },
+            _ => fail .BadLength,
+        }
+    }
+}
+
+priv fn optional_text(mut r: gate.proto.wire.Reader, protocol: i32) -> Option<gate.proto.text.Text> fails { gate.proto.wire.Error } {
+    if r.bool()? { .Some(gate.proto.text.Text.decode(mut r, protocol)?) } else { .None }
+}
+
+/// From 1.19.3 on. A bit set says which fields every entry carries, in this order.
+priv fn List.upsert(mut l: List, mut r: gate.proto.wire.Reader, protocol: i32) fails { gate.proto.wire.Error } {
+    let set = r.u8()?
+    for _ in 0..count(mut r)? {
+        let id = r.uuid()?
+        if set & SET_ADD != 0 {
+            // The client keeps an entry it has as it is.
+            let e = Entry { id, name: r.str(gate.proto.wire.MAX_STRING)?, properties: gate.proto.login.read_properties(mut r)?, listed: false, hat: false }
+            if l.place(id) is .None { l.entries.push(move e) }
+        }
+        if set & SET_CHAT != 0 && r.bool()? {
+            r.skip(16)?
+            skip_key(mut r)?
+        }
+        let edit = Edit {}
+        if set & SET_GAMEMODE != 0 { edit.gamemode = .Some(r.varint()?) }
+        if set & SET_LISTED != 0 { edit.listed = .Some(r.bool()?) }
+        if set & SET_LATENCY != 0 { edit.latency_ms = .Some(r.varint()?) }
+        if set & SET_DISPLAY != 0 { edit.display = .Some(optional_text(mut r, protocol)?) }
+        if set & SET_ORDER != 0 { edit.order = .Some(r.varint()?) }
+        if set & SET_HAT != 0 { edit.hat = .Some(r.bool()?) }
+        l.change(id, edit)
+    }
+}

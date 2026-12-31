@@ -97,6 +97,8 @@ pub struct Config {
     /// Servers that run Floodgate, which learn from the handshake who a Bedrock player is. They need
     /// the same key as Geyser. Works without forwarding and with Velocity's.
     pub floodgate_servers: Vec<str> = [],
+    /// Remembers every player's list for `Players.tab_list`, which takes some memory.
+    pub keep_tab_list: bool = false,
     /// Event loops. `0` takes one per CPU.
     pub workers: u64 = 0,
 }

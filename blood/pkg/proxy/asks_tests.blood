@@ -16,10 +16,11 @@ test "whoever asks waits for the answer" {
         Hub.post(at, Mail.Say { message: gate.proto.text.Text.plain("") })
         let _ = Hub.collect(0)
         assert Hub.enter(ID, "A", at) is .None
-        let answers: [(Topic, Reply); 3] = [
+        let answers: [(Topic, Reply); 4] = [
             (.Cookie { key: "a:b" }, Reply { data: b"hi".to_vec() }),
             (.Move, Reply {}),
             (.Move, Reply { failed: "no" }),
+            (.Tabs, Reply { failed: "keep_tab_list is off" }),
         ]
         for (topic, reply) in answers {
             let (got, _) = all { try ask(topic, limit), play_session(topic, reply) }
@@ -38,5 +39,7 @@ priv fn ask(topic: Topic, limit: std.time.Duration) -> Vec<u8> needs { Players }
     match topic {
         .Cookie { key } => Players.cookie(ID, key, limit)?,
         .Move => { Players.move_to(ID, "x", limit)?; [] },
+        .Tabs => { let _ = Players.tab_list(ID, limit)?; [] },
+        .Packs => { let _ = Players.packs(ID, limit)?; [] },
     }
 }

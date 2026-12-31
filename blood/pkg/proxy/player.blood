@@ -183,6 +183,7 @@ fn Session.freshen(mut s: Session, again: bool, first: bool) needs { Events, gat
 /// The client starts to configure.
 fn Session.configuring(mut s: Session) needs { Events, gate.crypto.Sys, std.Log } {
     s.client.sends = .Config
+    s.features.extras.forget_tabs()
     if s.client.protocol == gate.proto.ids.V1_20_2 && !s.features.packs.applied.is_empty() {
         s.features.packs.lost = .Some(s.features.packs.applied[0].pack.clone())
         s.features.packs.applied = []

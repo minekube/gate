@@ -98,7 +98,7 @@ async function one (version, base) {
     if (v('1.21.2') && !entries().some(e => e.listPriority === 7)) throw new Error('order ' + JSON.stringify(entries()))
     run('edit'); await until('edited', () => entries().some(e => (e.latency ?? e.ping) === 500))
     const removed = () => v('1.19.3') ? c.seen('player_remove').some(d => d.players.includes(LINE)) : c.seen(...LIST).some(d => (d.action === 4 || d.action === 'remove_player') ? d.data.some(e => (e.uuid ?? e.UUID) === LINE) : d.online === false && d.playerName === 'a line')
-    c.got = c.got.filter(([n]) => n !== 'player_info' && n !== 'player_remove'); run('remove'); await until('removed', removed)
+    c.got = c.got.filter(([n]) => n !== 'player_info' && n !== 'player_remove'); run('remove'); await until('removed', removed); await until('list told', () => /Renamed list \[(Line|a line)\][^]*Renamed list \[\]/.test(out))
     run('entry'); await until('entry again', () => entries().length)
     if (v('1.8')) { run('subtitle'); await until('subtitle', () => c.has('only this', ...TITLES)); run('hide'); await until('title hidden', () => v('1.17') ? c.seen('clear_titles').some(d => d.reset === false) : c.seen('title').some(d => d.action === (v('1.11') ? 4 : 3))) }
     // completion and the command tree

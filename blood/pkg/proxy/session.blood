@@ -546,6 +546,7 @@ priv fn Session.complete(mut s: Session, fixed: Fixed) needs { Events, Hub, gate
     }
     s.registered = true
     Hub.describe(s.player)
+    if fixed.config.keep_tab_list { s.features.extras.tabs = .Some(gate.proto.tablist.List {}) }
     let p = s.client.protocol
     let success = gate.proto.login.Success { id, name: s.player.profile.name.clone(), properties: s.player.profile.properties.clone(), session: fixed.instance }
     s.client.level = fixed.config.compression_level
@@ -1003,7 +1004,10 @@ priv fn Session.server_play(mut s: Session, fixed: Fixed, i: u64, kind: Option<g
                     return
                 },
                 .BossBar if old => s.note_bar(body)?,
-                .PlayerListItem | .PlayerInfoUpsert | .PlayerInfoRemove if old => s.listed.note(k, body, s.client.protocol)?,
+                .PlayerListItem | .PlayerInfoUpsert | .PlayerInfoRemove => {
+                    s.features.extras.keep(k, body, s.client.protocol)
+                    if old { s.listed.note(k, body, s.client.protocol)? }
+                },
                 _ => {},
             }
             s.client.relay(packet, s.links[i].conn)
@@ -1041,6 +1045,7 @@ priv fn Session.switch_world(mut s: Session, i: u64, packet: [u8], body: [u8]) n
             s.client.send(.BossBar, b)
         }
         for m in s.listed.clear(s.client.protocol) { s.client.send(if s.client.protocol >= gate.proto.ids.V1_19_3 { .PlayerInfoRemove } else { .PlayerListItem }, m) }
+        s.features.extras.forget_tabs()
         if s.forge.loader == .Legacy {
             s.forge_switch(body, sw.respawn)
         } else {
@@ -1351,6 +1356,7 @@ fn Session.receive(mut s: Session, fixed: Fixed, move mail: Mail) needs { Events
         },
         .Kick(reason) => s.client.disconnect(reason),
         .Act(action) => s.act(move action),
+        .Tell(topic) => s.tell_about(topic),
         .ToPlugins { server, data } => s.to_plugins(server, data.view_of()),
         .TellAddress { to, server } => s.tell_address(to, server),
     }

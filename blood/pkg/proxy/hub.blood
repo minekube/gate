@@ -36,6 +36,10 @@ pub shareable service Players {
     fn move_to(id: gate.proto.wire.Uuid, server: str, limit: std.time.Duration) fails { Unanswered }
     /// Asks the player's client for a cookie and waits for it. Empty when the client has none.
     fn cookie(id: gate.proto.wire.Uuid, key: str, limit: std.time.Duration) -> Vec<u8> fails { Unanswered }
+    /// What the player sees in the player list, from the server and the proxy. Needs `Config.keep_tab_list`.
+    fn tab_list(id: gate.proto.wire.Uuid, limit: std.time.Duration) -> Vec<gate.proto.tablist.Entry> fails { Unanswered }
+    /// The resource packs the player has or was asked about.
+    fn packs(id: gate.proto.wire.Uuid, limit: std.time.Duration) -> PackList fails { Unanswered }
     /// The connections a Lite proxy passes on right now.
     fn piped() -> u64
     /// The settings in use.
@@ -78,6 +82,7 @@ priv enum Mail {
     Move { server: str },
     Kick { reason: gate.proto.text.Text },
     Act { action: Action },
+    Tell { topic: Topic },
     /// A BungeeCord channel message for `server`, which the player should be on.
     ToPlugins { server: str, data: Vec<u8> },
     /// Asks for the player's address, for the plugins on another player's `server`.
@@ -294,7 +299,17 @@ pub layer gate.proxy.Players.Live: Players, Hub needs { std.sys.Net } {
         let .Some(full) = gate.proto.play.cookie_key(key) else { fail Unanswered { why: "invalid key" } }
         let c = std.sync.Channel.new<Reply>(1)
         shared.with_mutex { mut s => s.ask(id, .Cookie { key: full.clone() }, Mail.Act { action: Action.RequestCookie { key: full.clone() } }, c.sink()) }
-        await_reply(move c, limit)?
+        await_reply(move c, limit)?.data
+    }
+    fn tab_list(id: gate.proto.wire.Uuid, limit: std.time.Duration) -> Vec<gate.proto.tablist.Entry> fails { Unanswered } {
+        let c = std.sync.Channel.new<Reply>(1)
+        shared.with_mutex { mut s => s.ask(id, .Tabs, Mail.Tell { topic: .Tabs }, c.sink()) }
+        await_reply(move c, limit)?.tabs
+    }
+    fn packs(id: gate.proto.wire.Uuid, limit: std.time.Duration) -> PackList fails { Unanswered } {
+        let c = std.sync.Channel.new<Reply>(1)
+        shared.with_mutex { mut s => s.ask(id, .Packs, Mail.Tell { topic: .Packs }, c.sink()) }
+        await_reply(move c, limit)?.packs
     }
     fn answer(id: gate.proto.wire.Uuid, topic: Option<Topic>, reply: Reply) { shared.with_mutex { mut s => s.answer(id, topic, reply) } }
     fn adopt(move conn: std.os.Fd, move read: Vec<u8>, move origin: Origin) {

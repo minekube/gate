@@ -14,6 +14,7 @@ pub fn main() -> u8 {
                     online_mode: false,
                     force_key: false,
                     accept_transfers: true,
+                    keep_tab_list: true,
                     workers: 2,
                     forwarding: .Off,
                     servers: [server("lobby", port + 1), server("game", port + 2)],
@@ -21,11 +22,32 @@ pub fn main() -> u8 {
                     connection_quota: gate.proxy.QuotaConfig { enabled: false, per_second: 0.0, burst: 0 },
                     login_quota: gate.proxy.QuotaConfig { enabled: false, per_second: 0.0, burst: 0 },
                 }
-                if (try gate.proxy.run(config)).is_err() { return 1 }
+                scope {
+                    let watcher = fork { watch() }
+                    let ended = try gate.proxy.run(config)
+                    std.tasks.Task.cancel(watcher)
+                    if ended.is_err() { return 1 }
+                }
                 std.Log.info("stopped")
                 0
             }
         }
+    }
+}
+
+/// Says what every player sees, whenever that changes.
+priv fn watch() needs { gate.proxy.Players, std.Log, std.tasks.Tasks } {
+    let said: Map<str, str> = Map.new()
+    let limit = std.time.seconds(1)
+    while !std.tasks.scope_cancelled() {
+        for p in gate.proxy.Players.list() {
+            let .Ok(tabs) = (try gate.proxy.Players.tab_list(p.id, limit)) else { continue }
+            let .Ok(packs) = (try gate.proxy.Players.packs(p.id, limit)) else { continue }
+            let now = "list [${std.text.join([e.name.clone() for e in tabs], " ")}] packs [${std.text.join([o.url.clone() for o in packs.pending], " ")}] [${std.text.join([o.url.clone() for o in packs.applied], " ")}]"
+            if said.get_cloned(p.name) != .Some(now.clone()) { std.Log.info("${p.name} $now") }
+            said.insert(p.name.clone(), now)
+        }
+        let _ = try std.tasks.sleep(std.time.millis(20))
     }
 }
 

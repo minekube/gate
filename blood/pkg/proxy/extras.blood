@@ -6,6 +6,8 @@ struct Extras {
     bars: Vec<gate.proto.play.BossBar> = [],
     /// The proxy's entries on this server.
     entries: Vec<gate.proto.tablist.Entry> = [],
+    /// All that is in the player list, if `Config.keep_tab_list` wants it.
+    tabs: Option<gate.proto.tablist.List> = .None,
     /// The player's own number on this server.
     entity: i32 = 0,
     sounds: i64 = 0,
@@ -39,10 +41,22 @@ fn Session.hide_bar(mut s: Session, id: gate.proto.wire.Uuid) needs { gate.crypt
 
 // Tab list entries
 
+fn Extras.keep(mut e: Extras, kind: gate.proto.ids.Kind, body: [u8], protocol: i32) {
+    if e.tabs is .None { return }
+    let l = std.mem.replace<Option<gate.proto.tablist.List>>(mut e.tabs, .None) ?? gate.proto.tablist.List {}
+    // Something the client understands and this does not is no reason to disconnect anybody.
+    let _ = try l.note(kind, body, protocol)
+    e.tabs = .Some(move l)
+}
+
+/// The client forgot its player list.
+fn Extras.forget_tabs(mut e: Extras) { if e.tabs is .Some(_) { e.tabs = .Some(gate.proto.tablist.List {}) } }
+
 /// Before 1.20.2 the list also remembers who must go when the player changes servers.
 priv fn Session.list(mut s: Session, packet: gate.proto.play.Packet) needs { gate.crypto.Sys } {
     let p = s.client.protocol
     if p < gate.proto.ids.V1_20_2 { let _ = try s.listed.note(packet.kind, packet.body.view_of(), p) }
+    s.features.extras.keep(packet.kind, packet.body.view_of(), p)
     s.send_packet(packet)
 }
 
@@ -65,7 +79,7 @@ fn Session.edit_entry(mut s: Session, id: gate.proto.wire.Uuid, edit: gate.proto
             s.list(packet)
         }
     }
-    if p >= gate.proto.ids.V1_8 { for packet in edit.packets(id, p)? { s.send_packet(packet) } }
+    if p >= gate.proto.ids.V1_8 { for packet in edit.packets(id, p)? { s.list(packet) } }
 }
 
 fn Session.remove_entry(mut s: Session, id: gate.proto.wire.Uuid) needs { gate.crypto.Sys } {
@@ -88,7 +102,7 @@ fn Session.show_extras(mut s: Session, again: bool) needs { gate.crypto.Sys } {
         if (try s.features.extras.bars[i].add(p)) is .Ok(b) { s.client.send(.BossBar, b) }
     }
     for i in 0..s.features.extras.entries.len() {
-        if (try s.features.extras.entries[i].add(p)) is .Ok(packet) { s.send_packet(packet) }
+        if (try s.features.extras.entries[i].add(p)) is .Ok(packet) { s.list(packet) }
     }
 }
 
