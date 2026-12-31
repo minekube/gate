@@ -3,6 +3,7 @@ Package {
     name: "gate.proxy"
     version: "0.1.0"
     src: "."
+    ffi: Ffi {}
     deps: [
         Dep { name: "gate.proto" }
         Dep { name: "gate.crypto", allow_ffi: true }
