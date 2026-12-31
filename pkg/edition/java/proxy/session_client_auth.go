@@ -30,6 +30,8 @@ type authSessionHandler struct {
 	profile      *profile.GameProfile
 	onlineMode   bool
 	serverIDHash string
+	// authenticated is copied to connectedPlayer.authenticated.
+	authenticated bool
 
 	loginState *atomic.Pointer[authLoginState] // 1.20.2+
 
@@ -62,7 +64,7 @@ func newAuthSessionHandler(
 	onlineMode bool,
 	serverIDHash string,
 	sessionHandlerDeps *sessionHandlerDeps,
-) netmc.SessionHandler {
+) *authSessionHandler {
 	var defaultState atomic.Pointer[authLoginState]
 	defaultState.Store(&startAuthLoginState)
 	return &authSessionHandler{
@@ -118,9 +120,10 @@ func (a *authSessionHandler) Activated() {
 		a.inbound.IdentifiedKey(),
 		a.sessionHandlerDeps,
 	)
+	player.authenticated = a.authenticated
 	a.connectedPlayer.Store(player)
 	if !a.registrar.canRegisterConnection(player) {
-		player.Disconnect(alreadyConnected)
+		a.refuseRegistration(player)
 		return
 	}
 
@@ -138,6 +141,15 @@ func (a *authSessionHandler) Activated() {
 	if player.Active() {
 		a.startLoginCompletion(player)
 	}
+}
+
+// refuseRegistration disconnects a player whose registration was refused.
+func (a *authSessionHandler) refuseRegistration(player *connectedPlayer) {
+	if a.proxy != nil && a.proxy.nameReservedByOnlinePlayer(player) {
+		player.Disconnect(offlineModeUsernameBlacklistReason(a.config()))
+		return
+	}
+	player.Disconnect(alreadyConnected)
 }
 
 func (a *authSessionHandler) startLoginCompletion(player *connectedPlayer) {
@@ -220,7 +232,7 @@ func (a *authSessionHandler) completeLoginProtocolPhaseAndInitialize(player *con
 	}
 
 	if !a.registrar.registerConnection(player) {
-		player.Disconnect(alreadyConnected)
+		a.refuseRegistration(player)
 		return
 	}
 

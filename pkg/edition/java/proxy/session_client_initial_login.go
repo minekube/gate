@@ -174,17 +174,9 @@ func (l *initialLoginSessionHandler) handleServerLogin(login *packet.ServerLogin
 		_ = l.inbound.disconnect(e.Reason())
 		return
 	}
-
-	existing := l.proxy.playerByName(l.login.Username)
-	authenticatedNameInUse := existing != nil && existing.OnlineMode()
-
 	if offlineModeUsernameBlocked(l.config(), e.Result(),
-		connectTunnelIngress(l.conn), l.login.Username, sessionIdentity(l.conn), authenticatedNameInUse) {
-		reason := l.config().OfflineModeUsernameBlacklistReason
-		if reason == nil {
-			reason = config.DefaultConfig.OfflineModeUsernameBlacklistReason
-		}
-		_ = l.inbound.disconnect(reason.T())
+		connectTunnelIngress(l.conn), l.login.Username, sessionIdentity(l.conn)) {
+		_ = l.inbound.disconnect(offlineModeUsernameBlacklistReason(l.config()))
 		return
 	}
 
@@ -269,6 +261,14 @@ func isOfflineIdentity(username string, identity *profile.GameProfile) bool {
 	return identity.Name != "" && identity.ID == uuid.OfflinePlayerUUID(identity.Name)
 }
 
+func offlineModeUsernameBlacklistReason(cfg *config.Config) component.Component {
+	reason := cfg.OfflineModeUsernameBlacklistReason
+	if reason == nil {
+		reason = config.DefaultConfig.OfflineModeUsernameBlacklistReason
+	}
+	return reason.T()
+}
+
 // offlineModeUsernameBlocked reports whether the reserved-name list applies to
 // this login. A login is "effectively offline mode" when the player is not
 // authenticated: either the proxy runs offline mode, or the session's identity
@@ -281,7 +281,6 @@ func offlineModeUsernameBlocked(
 	connectIngress bool,
 	username string,
 	identity *profile.GameProfile,
-	authenticatedNameInUse bool,
 ) bool {
 	offline := result == ForceOfflineModePreLogin ||
 		(result != ForceOnlineModePreLogin && !cfg.OnlineMode) ||
@@ -291,9 +290,6 @@ func offlineModeUsernameBlocked(
 	}
 	if cfg.OfflineModeUsernameBlacklistScope == config.OfflineModeUsernameBlacklistScopeConnect && !connectIngress {
 		return false
-	}
-	if cfg.OfflineModeUsernameBlacklistOnlinePlayers && authenticatedNameInUse {
-		return true
 	}
 	for _, blocked := range cfg.OfflineModeUsernameBlacklist {
 		if strings.EqualFold(blocked, username) {
@@ -309,13 +305,15 @@ func (l *initialLoginSessionHandler) newAuthSessionHandler(
 	onlineMode bool,
 	serverIDHash string,
 ) netmc.SessionHandler {
-	return newAuthSessionHandler(
+	sh := newAuthSessionHandler(
 		inbound,
 		profile,
 		onlineMode,
 		serverIDHash,
 		l.sessionHandlerDeps,
 	)
+	sh.authenticated = onlineMode || !isOfflineIdentity(l.login.Username, profile)
+	return sh
 }
 
 // keyExchangeServerID is the server id the 26.4 key exchange names side A of the
