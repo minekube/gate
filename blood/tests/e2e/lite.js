@@ -4,7 +4,8 @@ const [gate, base, ...only] = [process.argv[2], +process.argv[3], ...process.arg
 const DEAD = base + 99, dir = `${__dirname}/run/lite-${base}`; fs.mkdirSync(dir, { recursive: true })
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const WINDOWS = process.platform === 'win32', portOf = c => WINDOWS ? 0 : c.localPort // Blood does not tell a client's port on Windows
-const SPARE = WINDOWS ? 10 : 0 // Windows counts more handles than sockets, and CPU time in steps of 16 ms
+const SPARE = WINDOWS ? 10 : 0 // Windows counts more handles than sockets
+const CPU = WINDOWS ? 200 : 0 // and CPU time in steps of 16 ms, over the second that measuring takes. A busy loop needs 1000 ms
 const kids = []; let bad = 0, good = 0
 const check = (what, ok, extra = '') => { if (ok) { good++; if (process.env.V) console.log('ok  ', what) } else { bad++; console.log('FAIL', what, typeof extra === 'string' ? extra : JSON.stringify(extra)) } return ok }
 const until = async (f, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { const v = f(); if (v) return v; await sleep(10) } return f() }
@@ -135,7 +136,7 @@ const parts = {
     const back = await until(() => g.fds() <= before + SPARE, 6000); check('no descriptors leak over 600 connections', back, `${before} -> ${g.fds()}`)
     check('every server is left alone again', await until(() => !a.live.size && !b.live.size && !c.live.size), [a, b, c].map(x => x.live.size))
     const still = await join(p, 'least-connections.test'); check('connection counts are back to zero', still === 'a', still)
-    const cpu = g.cpu(); await sleep(1500); check('idle', g.cpu() - cpu <= 30 + SPARE, `${g.cpu() - cpu} ms in 1.5 s`)
+    const cpu = g.cpu(); await sleep(1500); check('idle', g.cpu() - cpu <= 30 + CPU, `${g.cpu() - cpu} ms in 1.5 s`)
     ;[a, b, c, own, slow].forEach(x => x.close())
   },
   async silent () {
@@ -164,11 +165,11 @@ const parts = {
     await until(() => got.up && c.ended, 20000); clearInterval(w); check('40 MB up', got.up === want, got.up); check('40 MB down to a slow reader', m.digest('hex') === want, n); check('memory stays bounded', peak - rss < 12, `${rss} -> ${peak} MB`)
     // A client that never reads is the server's problem, as in Go, and must cost neither memory nor CPU
     const lazy = [...Array(8)].map(() => { const x = dial(p, hello('h4'), { quiet: 1 }); x.pause(); return x }); await sleep(1500); const r1 = g.rss(), u1 = g.cpu(); await sleep(2500)
-    check('clients that never read stay bounded', g.rss() - r1 < 4 && g.cpu() - u1 <= 40, `${r1} -> ${g.rss()} MB, ${g.cpu() - u1} ms`); check('and stay connected', s4.live.size === 8, s4.live.size)
+    check('clients that never read stay bounded', g.rss() - r1 < 4 && g.cpu() - u1 <= 40 + CPU, `${r1} -> ${g.rss()} MB, ${g.cpu() - u1} ms`); check('and stay connected', s4.live.size === 8, s4.live.size)
     lazy.forEach(x => x.destroy()); check('and are let go', await until(() => !s4.live.size), s4.live.size)
     c = dial(p, hello('h5')); c.write(big.subarray(0, MB)); await over(c); check('what a server sent before a reset arrives', c.got.length === 2 * MB, c.got.length)
-    c = dial(p, hello('h6'), { half: 1 }); await over(c); check('a reset server ends the client', !!c.ended || !!c.gone); const u2 = g.cpu(); c.end(); await sleep(1500); check('no busy loop after a reset', g.cpu() - u2 <= 40, `${g.cpu() - u2} ms`)
-    c = dial(p, hello('h7'), { half: 1 }); await until(() => c.got.length); c.end('x'); const z = [...Array(24).keys()].map(i => { const x = dial(p, hello('h7'), { half: 1 }); x.end(big.subarray(0, (i + 2) * MB / 2)); return x }); await sleep(500); const u3 = g.cpu(); await sleep(1000); check('a half closed pipe with a deaf server is quiet', g.cpu() - u3 <= 30 + SPARE, `${g.cpu() - u3} ms`)
+    c = dial(p, hello('h6'), { half: 1 }); await over(c); check('a reset server ends the client', !!c.ended || !!c.gone); const u2 = g.cpu(); c.end(); await sleep(1500); check('no busy loop after a reset', g.cpu() - u2 <= 40 + CPU, `${g.cpu() - u2} ms`)
+    c = dial(p, hello('h7'), { half: 1 }); await until(() => c.got.length); c.end('x'); const z = [...Array(24).keys()].map(i => { const x = dial(p, hello('h7'), { half: 1 }); x.end(big.subarray(0, (i + 2) * MB / 2)); return x }); await sleep(500); const u3 = g.cpu(); await sleep(1000); check('a half closed pipe with a deaf server is quiet', g.cpu() - u3 <= 30 + CPU, `${g.cpu() - u3} ms`)
     check('and is closed in the end', await until(() => z.some(x => x.gone || x.ended), 5000) && /h7|stopped reading/.test(g.out)); check('one with nothing left to send stays', !c.ended && !c.gone); z.push(c); z.forEach(x => x.destroy()); s7.live.forEach(x => x.destroy())
     check('nothing is left', await until(() => ![s1, s2, s3, s4, s5, s6].some(s => s.live.size)), [s1, s2, s3, s4, s5, s6].map(s => s.live.size)); [s1, s2, s3, s4, s5, s6, s7].forEach(s => s.close())
   },
@@ -181,7 +182,7 @@ print('up',flush=True); time.sleep(100)`]); kids.push(hole); await new Promise(r
     const ok = serve(p + 2, 'ok')
     const g = await start(p, NOQ + `  connectionTimeout: 1s\n  lite:\n    enabled: true\n    noBackendMessage: Gone\n    routes:\n    - {host: hole, backend: 127.0.0.1:${p + 1}}\n    - {host: next, backend: ['127.0.0.1:${p + 1}', '127.0.0.1:${p + 2}']}\n`)
     await sleep(500); const before = g.fds(); const z = [...Array(100)].map(() => dial(p, Buffer.concat([hs('hole', 2), login()]))); const y = [...Array(50)].map(() => dial(p, Buffer.concat([hs('hole', 1), frame(0)]))); await until(() => g.fds() >= before + 250, 700); const mid = g.fds(); const u = g.cpu()
-    z.forEach((c, i) => i & 1 ? c.destroy() : c.resetAndDestroy()); y.forEach(c => c.destroy()); await sleep(700); check('waiting for a silent server costs nothing', g.cpu() - u <= 60, `${g.cpu() - u} ms`)
+    z.forEach((c, i) => i & 1 ? c.destroy() : c.resetAndDestroy()); y.forEach(c => c.destroy()); await sleep(700); check('waiting for a silent server costs nothing', g.cpu() - u <= 60 + CPU, `${g.cpu() - u} ms`)
     check('clients that vanish while connecting are cleaned up', mid > before + 150 && await until(() => g.fds() <= before + SPARE, 6000), `${before} -> ${mid} -> ${g.fds()}`)
     const t = Date.now(); const k = await kick(p, Buffer.concat([hs('hole', 2), login()])); check('a silent server times out with the message', k.text && k.text.includes('Gone') && Date.now() - t < 3500, k)
     check('a silent server is skipped', await join(p, 'next') === 'ok'); ok.close()
@@ -241,7 +242,7 @@ print('up',flush=True); time.sleep(100)`]); kids.push(hole); await new Promise(r
     check('a client that stops reading is closed', /Tester left/.test(g.out) && took < 4500, `${took} ms ${g.out.slice(-300)}`)
     check('a server that stops reading is left', await until(() => s[2].logins === 1, 5000), d.out.slice(-400)); check('and the player stays', !c3.gone && !c3.ended, d.out.slice(-600))
     check('0 turns it off', !/Tester left/.test(off.out), off.out.slice(-300)); check('so does a negative one', s[2].logins === 1 && !/Tester left/.test(neg.out), neg.out.slice(-300))
-    const u = off.cpu() + neg.cpu(); await sleep(1000); check('stalled connections cost no CPU', off.cpu() + neg.cpu() - u <= 40, `${off.cpu() + neg.cpu() - u} ms`)
+    const u = off.cpu() + neg.cpu(); await sleep(1000); check('stalled connections cost no CPU', off.cpu() + neg.cpu() - u <= 40 + CPU, `${off.cpu() + neg.cpu() - u} ms`)
     ;[c1, c2, c3, c4].forEach(c => c.destroy()); s.forEach(x => { x.live.forEach(c => c.destroy()); x.close() })
   },
   async evil () {
