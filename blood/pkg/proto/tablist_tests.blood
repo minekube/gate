@@ -1,0 +1,57 @@
+namespace gate.proto.tablist
+
+priv fn uuid(n: u64) -> gate.proto.wire.Uuid { gate.proto.wire.Uuid { hi: 0, lo: n } }
+
+test "1.12 entries are added, removed and cleared" {
+    let t = Tracker {}
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut b, 0)
+    gate.proto.wire.put_len(mut b, 2)
+    for n in 1..3u64 {
+        gate.proto.wire.put_uuid(mut b, uuid(n))
+        gate.proto.wire.put_str(mut b, "p$n")
+        gate.proto.login.put_properties(mut b, [gate.proto.login.Property { name: "textures", value: "v", signature: "s" }])
+        gate.proto.wire.put_varint(mut b, 0)
+        gate.proto.wire.put_varint(mut b, 200)
+        gate.proto.wire.put_bool(mut b, true)
+        gate.proto.wire.put_str(mut b, "{}")
+    }
+    t.note(.PlayerListItem, b.view_of(), 340)?
+    assert t.len() == 2
+    // Latency updates change nothing here.
+    t.note(.PlayerListItem, [2u8, 0], 340)?
+    let out = t.clear(340)
+    assert out.len() == 1 && t.len() == 0
+    t.note(.PlayerListItem, b.view_of(), 340)?
+    t.note(.PlayerListItem, out[0].view_of(), 340)?
+    assert t.len() == 0
+}
+
+test "1.20.1 upserts and 1.7 names" {
+    let t = Tracker {}
+    let b = std.bytes.Bytes.new()
+    b.push_byte(63)
+    gate.proto.wire.put_len(mut b, 1)
+    gate.proto.wire.put_uuid(mut b, uuid(7))
+    gate.proto.wire.put_str(mut b, "p")
+    b.push_byte(0)
+    gate.proto.wire.put_bool(mut b, true)
+    gate.proto.wire.put_uuid(mut b, uuid(8))
+    b.push_u64_be(1)
+    gate.proto.wire.put_bytes(mut b, [1u8])
+    gate.proto.wire.put_bytes(mut b, [2u8])
+    b.push_byte(0)
+    b.push_byte(1)
+    b.push_byte(5)
+    b.push_byte(0)
+    t.note(.PlayerInfoUpsert, b.view_of(), 763)?
+    assert t.len() == 1
+    let out = t.clear(763)
+    t.note(.PlayerInfoUpsert, b.view_of(), 763)?
+    t.note(.PlayerInfoRemove, out[0].view_of(), 763)?
+    assert t.len() == 0
+    t.note(.PlayerListItem, [1u8, 'a', 1, 0, 5], 5)?
+    assert t.len() == 1
+    t.note(.PlayerListItem, t.clear(5)[0].view_of(), 5)?
+    assert t.len() == 0
+}

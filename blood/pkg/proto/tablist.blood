@@ -1,0 +1,119 @@
+/// Remembers who a server put in the tab list. Before 1.20.2 the client keeps those entries when
+/// it changes servers, so the proxy has to take them out again.
+namespace gate.proto.tablist
+
+priv const MAX_ENTRIES: i32 = 65536
+
+priv const ADD: i32 = 0
+priv const REMOVE: i32 = 4
+
+pub struct Tracker {
+    priv ids: Vec<gate.proto.wire.Uuid> = [],
+    /// 1.7 lists names without ids.
+    priv names: Vec<str> = [],
+}
+
+pub fn Tracker.new() -> Tracker { Tracker {} }
+pub fn Tracker.len(t: Tracker) -> u64 { t.ids.len() + t.names.len() }
+
+priv fn Tracker.add(mut t: Tracker, id: gate.proto.wire.Uuid) { if !t.ids.contains(id) { t.ids.push(id) } }
+priv fn Tracker.drop(mut t: Tracker, id: gate.proto.wire.Uuid) { t.ids.retain { x => x != id } }
+
+/// Takes the data of a tab list packet a server sent.
+pub fn Tracker.note(mut t: Tracker, kind: gate.proto.ids.Kind, body: [u8], protocol: i32) fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(body)
+    match kind {
+        .PlayerInfoRemove => {
+            for _ in 0..count(mut r)? { t.drop(r.uuid()?) }
+        },
+        .PlayerInfoUpsert => t.upsert(mut r)?,
+        .PlayerListItem => if protocol < gate.proto.ids.V1_8 { t.item17(mut r)? } else { t.item(mut r, protocol)? },
+        _ => {},
+    }
+}
+
+priv fn count(mut r: gate.proto.wire.Reader) -> i32 fails { gate.proto.wire.Error } {
+    let n = r.varint()?
+    if n < 0 || n > MAX_ENTRIES { fail .BadLength }
+    n
+}
+
+priv fn skip_optional_text(mut r: gate.proto.wire.Reader) fails { gate.proto.wire.Error } {
+    if r.bool()? { let _ = r.bytes(262144 * 4)? }
+}
+
+priv fn skip_key(mut r: gate.proto.wire.Reader) fails { gate.proto.wire.Error } {
+    r.skip(8)?
+    let _ = r.bytes(512)?
+    let _ = r.bytes(4096)?
+}
+
+priv fn Tracker.item17(mut t: Tracker, mut r: gate.proto.wire.Reader) fails { gate.proto.wire.Error } {
+    let name = r.str(gate.proto.wire.MAX_STRING)?
+    let online = r.bool()?
+    if !online {
+        t.names.retain { x => x != name }
+    } else if !t.names.contains(name) {
+        t.names.push(move name)
+    }
+}
+
+priv fn Tracker.item(mut t: Tracker, mut r: gate.proto.wire.Reader, protocol: i32) fails { gate.proto.wire.Error } {
+    let action = r.varint()?
+    if action != ADD && action != REMOVE { return }
+    for _ in 0..count(mut r)? {
+        let id = r.uuid()?
+        if action == REMOVE {
+            t.drop(id)
+            continue
+        }
+        t.add(id)
+        let _ = r.str(gate.proto.wire.MAX_STRING)?
+        let _ = gate.proto.login.read_properties(mut r)?
+        let _ = r.varint()?
+        let _ = r.varint()?
+        skip_optional_text(mut r)?
+        if protocol >= gate.proto.ids.V1_19 && r.bool()? { skip_key(mut r)? }
+    }
+}
+
+/// 1.19.3 to 1.20.1. A bit set says which fields every entry carries, in this order.
+priv fn Tracker.upsert(mut t: Tracker, mut r: gate.proto.wire.Reader) fails { gate.proto.wire.Error } {
+    let set = r.u8()?
+    if set & 1 == 0 { return }
+    for _ in 0..count(mut r)? {
+        t.add(r.uuid()?)
+        let _ = r.str(16)?
+        let _ = gate.proto.login.read_properties(mut r)?
+        if set & 2 != 0 && r.bool()? {
+            r.skip(16)?
+            skip_key(mut r)?
+        }
+        if set & 4 != 0 { let _ = r.varint()? }
+        if set & 8 != 0 { let _ = r.bool()? }
+        if set & 16 != 0 { let _ = r.varint()? }
+        if set & 32 != 0 { skip_optional_text(mut r)? }
+    }
+}
+
+/// The data of the packets that empty the list: `PlayerInfoRemove` from 1.19.3, `PlayerListItem` before.
+pub fn Tracker.clear(mut t: Tracker, protocol: i32) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    for name in t.names {
+        let b = std.bytes.Bytes.new()
+        gate.proto.wire.put_str(mut b, name)
+        gate.proto.wire.put_bool(mut b, false)
+        b.push_u16_be(0)
+        out.push(move b)
+    }
+    if !t.ids.is_empty() {
+        let b = std.bytes.Bytes.new()
+        if protocol < gate.proto.ids.V1_19_3 { gate.proto.wire.put_varint(mut b, REMOVE) }
+        gate.proto.wire.put_len(mut b, t.ids.len())
+        for id in t.ids { gate.proto.wire.put_uuid(mut b, id) }
+        out.push(move b)
+    }
+    t.ids = []
+    t.names = []
+    out
+}
