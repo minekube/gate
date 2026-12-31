@@ -128,3 +128,20 @@ func TestBinaryTagToJSON_KeepsLargeIntegersNextToFractions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, string(got))
 }
+
+// The shortest digits that identify a float can be those of another integer.
+func TestBinaryTagToJSON_KeepsLargeWholeNumbers(t *testing.T) {
+	for snbt, want := range map[string]string{
+		`{a:123456792f}`:           `{"a":123456792}`,
+		`{a:1000000000000000128d}`: `{"a":1000000000000000128}`,
+		`{a:-0.0d}`:                `{"a":-0}`,
+	} {
+		tag, err := SnbtToBinaryTag(snbt)
+		require.NoError(t, err)
+		got, err := BinaryTagToJSON(&tag)
+		require.NoError(t, err)
+		require.Equal(t, want, string(got))
+		_, err = JsonToBinaryTag(got)
+		require.NoError(t, err)
+	}
+}

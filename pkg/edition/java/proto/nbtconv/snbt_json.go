@@ -155,6 +155,22 @@ func formatSNBT(snbt string) string {
 	return result.String()
 }
 
+// snbtTokenRe matches a quoted string, a value that is a number with a type suffix, or
+// any other unquoted text, which keeps the second from matching the end of a longer one.
+var snbtTokenRe = regexp.MustCompile(
+	`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(-?(?:\d+\.?\d*|\.\d+))[bBsSlLfFdD](\s*[,\]}])|[^\s,:\[\]{}"']+`)
+
+// dropNumberSuffixes removes the type suffixes of numbers, which YAML would read as text.
+// Example: {a:0.5d,b:"0.5d"} -> {a:0.5,b:"0.5d"}
+func dropNumberSuffixes(snbt string) string {
+	return snbtTokenRe.ReplaceAllStringFunc(snbt, func(token string) string {
+		if m := snbtTokenRe.FindStringSubmatch(token); m[1] != "" {
+			return m[1] + m[2]
+		}
+		return token
+	})
+}
+
 // SnbtToJSON converts a stringified NBT to JSON.
 // Example: {a:1,b:hello,c:"world",d:true} -> {"a":1,"b":"hello","c":"world","d":true}
 func SnbtToJSON(snbt string) (json.RawMessage, error) {
@@ -183,7 +199,7 @@ func SnbtToJSON(snbt string) (json.RawMessage, error) {
 	}
 
 	// Add spaces after colons that are not within quotes
-	snbt = formatSNBT(snbt)
+	snbt = formatSNBT(dropNumberSuffixes(snbt))
 
 	// Parse non-standard json with yaml, which is a superset of json.
 	// We use YAML parser, since it's a superset of JSON and quotes are optional.
