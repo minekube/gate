@@ -1,0 +1,45 @@
+namespace gate.connect
+
+priv const ASKS: str = "GET /tunnel?x=1 HTTP/1.1\r\nHost: a\r\nUpgrade: WebSocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nConnect-Session: s1\r\n\r\n"
+
+test "a request becomes a WebSocket" {
+    let s = Served {}
+    let events: Vec<http.WsEvent> = []
+    // It arrives in two pieces, and the first frame right behind it.
+    s.receive(ASKS[0..40], mut events)
+    assert s.request is .None && !s.over
+    s.receive(ASKS[40..ASKS.len()], mut events)
+    s.receive(http.ws_encode_frame(false, 2, "ab", .Some([1, 2, 3, 4])).view_of(), mut events)
+    let .Some(r) = s.request else { assert false; return }
+    assert r.path == "/tunnel" && r.header("connect-session") == "s1" && r.header("nothing").is_empty()
+    assert events.is_empty() && s.accept(mut events)
+    assert s.tx.to_str()?.starts_with("HTTP/1.1 101 ") && s.tx.to_str()?.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n")
+    s.tx.clear()
+    s.receive(http.ws_encode_frame(true, 9, "hi", .Some([1, 2, 3, 4])).view_of(), mut events)
+    s.receive(http.ws_encode_frame(true, 0, "c", .Some([1, 2, 3, 4])).view_of(), mut events)
+    assert events == [.Message(.Binary([97, 98, 99]))]
+    assert s.tx.view_of() == [0x8a, 2, 104, 105]
+    s.tx.clear()
+    s.receive(http.ws_encode_frame(true, 8, [3, 232], .Some([1, 2, 3, 4])).view_of(), mut events)
+    assert s.over && s.tx.view_of() == [0x88, 2, 3, 232]
+}
+
+test "what is no WebSocket is refused" {
+    let events: Vec<http.WsEvent> = []
+    let plain = Served {}
+    plain.receive("GET /watch HTTP/1.1\r\nHost: a\r\n\r\n", mut events)
+    assert !plain.accept(mut events) && plain.over && plain.tx.to_str()?.starts_with("HTTP/1.1 426 ")
+    let bad = Served {}
+    bad.receive("hello\r\n\r\n", mut events)
+    assert bad.over && bad.tx.to_str()?.starts_with("HTTP/1.1 400 ")
+    let long = Served {}
+    long.receive(Vec.filled(20000, 97u8).view_of(), mut events)
+    assert long.over
+    // Frames of a client are always masked.
+    let open = Served {}
+    open.receive(ASKS, mut events)
+    assert open.accept(mut events)
+    open.tx.clear()
+    open.receive(http.ws_encode_frame(true, 2, "a", .None).view_of(), mut events)
+    assert events.is_empty() && open.closing && open.tx.view_of()[0] == 0x88
+}

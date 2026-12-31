@@ -1,0 +1,24 @@
+namespace gate.config
+
+priv fn read_connect(section: str) -> Settings fails { BadConfig } { parse("connect: {$section}")? }
+
+test "the connect section is read" {
+    assert read_connect("name: a")?.connect is .None
+    let .Some(d) = read_connect("enabled: true")?.connect else { assert false; return }
+    assert d == gate.connect.Config {}
+    let s = read_connect("enabled: true, name: a, allowOfflineModePlayers: true, enforcePassthrough: true, watchServiceAddr: 'ws://b', tokenFilePath: c, service: {enabled: true, addr: ':1', publicTunnelServiceAddr: '', overrideRegistration: true}")?
+    let service = gate.connect.Service { bind: ":1", tunnel: "", replace: true }
+    assert s.connect == .Some(gate.connect.Config { name: "a", allow_offline: true, enforce_passthrough: true, watch_service: "ws://b", token_file: "c", service: .Some(service) })
+    let .Some(own) = read_connect("enabled: true, service: {enabled: true}")?.connect else { assert false; return }
+    assert own.service == .Some(gate.connect.Service {})
+}
+
+test "a mistake in the connect section only keeps Connect off" {
+    let quiet = read_connect("enabled: false")?.warnings.len()
+    let key = "diQm8c6MI-Zwn1nie8hq4wqf3mYLuI96uJBC6NHCTDg"
+    for (principal, ok) in [("mode: require, issuer: a, trustDomain: b, audience: c, keys: {k: $key}", true), ("mode: 'off'", true), ("mode: maybe", false), ("mode: require", false), ("mode: require, issuer: a, trustDomain: b, audience: c", false), ("mode: require, issuer: a, trustDomain: b, audience: c, keys: {k: AAAA}", false)] {
+        let s = read_connect("enabled: true, bedrockPrincipal: {$principal}")?
+        assert s.connect.is_some() == ok && s.warnings.len() == quiet + (if ok { 0 } else { 1 })
+    }
+    assert read_connect("enabled: true, watchServiceAddr: ''")?.connect is .None
+}

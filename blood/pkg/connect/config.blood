@@ -15,6 +15,20 @@ pub struct Config {
     pub token_file: str = "connect.json",
     /// Takes only Bedrock players with a signed principal from this issuer.
     pub principal: Option<Trust> = .None,
+    /// Runs a small network of your own.
+    pub service: Option<Service> = .None,
+}
+
+/// A watch service and a tunnel service in one, for other proxies. Each that watches becomes a
+/// server of this one, named after its endpoint.
+@derive(Eq)
+pub struct Service {
+    /// Where to listen, without TLS.
+    pub bind: str = "localhost:8443",
+    /// Where the other proxies find the tunnel service.
+    pub tunnel: str = "ws://localhost:8080/tunnel",
+    /// Lets an endpoint take the place of a server with the same name.
+    pub replace: bool = false,
 }
 
 /// Whose signed principals to trust, for what, and with which Ed25519 keys.

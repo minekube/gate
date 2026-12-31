@@ -1,0 +1,250 @@
+/// A small network of one's own: proxies that watch it become servers of this one, and open a
+/// tunnel for each player who joins them.
+namespace gate.connect
+
+priv const DOOR: u64 = 0xffff_fffe
+/// How long a client may take to ask for something.
+priv const HASTE: u64 = 10 * SECOND
+/// Some web proxies drop connections that are quiet for a minute.
+priv const PING: u64 = 50 * SECOND
+/// How long an endpoint may take to open a tunnel.
+priv const PATIENCE: u64 = 300 * SECOND
+
+/// A connection to the service.
+struct Peer {
+    link: Link,
+    mask: u8 = 0,
+    /// The name of the endpoint that watches, or empty.
+    endpoint: str = "",
+    ping_at: u64 = 0,
+    /// When the connection is dropped, or `0`.
+    until: u64,
+}
+
+priv fn Peer.close(move p: Peer) needs { std.sys.Net, tls.Tls } {
+    let Peer { link, .. } = move p
+    link.close()
+}
+
+/// Says goodbye, for the reason `why`.
+priv fn Peer.deny(mut p: Peer, why: str, now: u64) {
+    p.link.served { mut s => s.close(1002, why) }
+    p.until = now + GOODBYE
+}
+
+/// A player whose session was proposed to `endpoint`.
+linear struct Pending { id: str, endpoint: str, call: gate.proxy.Call, until: u64 }
+
+priv fn Pending.close(move p: Pending) needs { std.sys.Net } {
+    let Pending { call, .. } = move p
+    call.close()
+}
+
+/// Runs both services until the task is cancelled.
+fn serve(c: Service) needs { gate.proxy.Players, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks, tls.Tls } fails { std.sys.IoError } {
+    let local = if c.bind.starts_with("localhost:") { "127.0.0.1${c.bind[9..c.bind.len()]}" } else if c.bind.starts_with(":") { "[::]${c.bind}" } else { c.bind.clone() }
+    let addr = std.sys.SocketAddr.parse(local) catch { _ => fail std.sys.io(.Invalid, c.bind) }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { v6_only: if addr.is_v6() { .Some(false) } else { .None } })?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poller = std.sys.Poll.open()?
+    defer close_poller(mut poller)
+    let opened = poller.waker(std.sys.Token { raw: WAKE })?
+    defer std.sys.Waker.release(move opened)
+    let fresh = std.sync.Channel.new<Tunnel>(0)
+    defer std.sync.Channel.close_drain(move fresh) { move t => t.close() }
+    std.Log.info("Connect service started", [.Str("addr", c.bind)])
+    scope {
+        let desk = fork { attend(c, listener, fresh, opened)? }
+        pump(mut poller, fresh)
+        std.tasks.Task.join(move desk)?
+    }
+}
+
+struct Desk {
+    peers: Vec<Option<Peer>> = Vec.new_linear<Option<Peer>>(),
+    pending: Vec<Pending> = Vec.new_linear<Pending>(),
+}
+
+/// Talks to everyone who connects, and hands over those who open a tunnel.
+priv fn attend(c: Service, listener: std.os.Fd, fresh: std.sync.Channel<Tunnel>, opened: std.sys.Waker) needs { gate.proxy.Players, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks, tls.Tls } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    defer close_poller(mut p)
+    watch(mut p, listener.borrow(), DOOR, 0, READ)?
+    gate.proxy.Players.answer_calls(p.waker(std.sys.Token { raw: WAKE })?)
+    let d = Desk {}
+    let events: Vec<std.sys.PollEvent> = []
+    let tick = 0u64
+    while !std.tasks.scope_cancelled() {
+        let _ = try std.sys.Poll.wait(mut p, mut events, .Some(TICK))
+        let now = std.sys.Clock.now()
+        let turns: Vec<u64> = []
+        for e in events { if e.token.raw == DOOR { d.accept(listener, now, mut turns) } else if e.token.raw != WAKE { turns.push(e.token.raw) } }
+        Vec.drain_with<gate.proxy.Call>(gate.proxy.Players.calls()) { move call => d.propose(c, move call, now, mut turns) }
+        if now >= tick {
+            tick = now + SECOND
+            for slot in 0..d.peers.len() { turns.push(slot) }
+            d.give_up { x => now > x.until }
+        }
+        for slot in turns {
+            if move d.take(slot) is .Some(peer) {
+                let q = move peer
+                if d.turn(c, mut q, now) is .Some(call) {
+                    let _ = try q.link.watch(mut p, slot, q.mask, 0)
+                    let Peer { link, .. } = move q
+                    match fresh.try_send(Tunnel { link, near: .Some(call.take()) }) {
+                        .Ok(_) => {},
+                        .Err(.Full { item }) | .Err(.Closed { item }) => item.close(),
+                    }
+                    opened.wake()
+                    continue
+                }
+                let drop = (q.link.over() && q.link.queued() == 0) || (q.until != 0 && now >= q.until)
+                let want = if drop { 0 } else if q.link.queued() > 0 { READ | WRITE } else { READ }
+                if !(try q.link.watch(mut p, slot, q.mask, want)).is_err() { q.mask = want }
+                if drop {
+                    d.leave(mut q)
+                    q.close()
+                } else { d.put(slot, move q) }
+            }
+        }
+    }
+    let Desk { peers, pending } = move d
+    Vec.drain_with<Pending>(move pending) { move x => x.close() }
+    Vec.drain_with<Option<Peer>>(move peers) { move held =>
+        if move held is .Some(peer) {
+            let q = move peer
+            if !q.endpoint.is_empty() { gate.proxy.Players.remove_server(q.endpoint) }
+            q.link.finish()
+            q.link.flush()
+            q.close()
+        }
+    }
+}
+
+priv fn Desk.take(mut d: Desk, slot: u64) -> Option<Peer> { if slot < d.peers.len() { std.mem.replace<Option<Peer>>(mut d.peers[slot], .None) } else { .None } }
+
+priv fn Desk.put(mut d: Desk, slot: u64, move p: Peer) needs { std.sys.Net, tls.Tls } {
+    if slot == d.peers.len() { d.peers.push_linear(.None) }
+    let old = std.mem.replace<Option<Peer>>(mut d.peers[slot], .Some(move p))
+    if move old is .Some(left) { left.close() }
+}
+
+priv fn Desk.accept(mut d: Desk, listener: std.os.Fd, now: u64, mut turns: Vec<u64>) needs { std.sys.Net, tls.Tls } {
+    while (try std.sys.Net.accept_nonblocking(listener)) is .Ok(fd) {
+        let slot = 0u64
+        while slot < d.peers.len() && d.peers[slot].is_some() { slot += 1 }
+        d.put(slot, Peer { link: Link { wire: .Clear { fd: move fd }, ws: .Server { ws: Served {} } }, until: now + HASTE })
+        turns.push(slot)
+    }
+}
+
+/// Sends the players away for whom `which` holds.
+priv fn Desk.give_up(mut d: Desk, which: (Pending) -> bool) needs { std.sys.Net } {
+    let i = 0u64
+    while i < d.pending.len() {
+        if !which(d.pending[i]) { i += 1; continue }
+        if move d.pending.try_remove(i) is .Some(x) { x.close() }
+    }
+}
+
+/// The slot of the endpoint called `name`.
+priv fn Desk.find(d: Desk, name: str) -> Option<u64> {
+    for slot in 0..d.peers.len() { if d.peers[slot] is .Some(p) { if !name.is_empty() && p.endpoint.eq_ignore_ascii_case(name) { return .Some(slot) } } }
+    .None
+}
+
+/// Asks the endpoint of the server a player wants to join for a tunnel.
+priv fn Desk.propose(mut d: Desk, c: Service, move call: gate.proxy.Call, now: u64, mut turns: Vec<u64>) needs { std.sys.Net, std.sys.Random, std.Log, tls.Tls } {
+    let slot = d.find(call.server) ?? d.peers.len()
+    let id = random_text(20) ?? ""
+    if move d.take(slot) is .Some(peer) {
+        let q = move peer
+        std.Log.info("proposing session for player", [.Str("endpoint", q.endpoint), .Str("username", call.player.profile.name), .Str("session", id)])
+        q.link.send(write_proposal(id, if c.tunnel.is_empty() { c.bind } else { c.tunnel }, call.player))
+        d.pending.push_linear(Pending { id, endpoint: q.endpoint.clone(), call: move call, until: now + PATIENCE })
+        d.put(slot, move q)
+        turns.push(slot)
+    } else { call.close() }
+}
+
+/// An endpoint is gone, and so is its server.
+priv fn Desk.leave(mut d: Desk, mut q: Peer) needs { gate.proxy.Players, std.sys.Net, std.Log } {
+    if q.endpoint.is_empty() { return }
+    std.Log.info("endpoint left", [.Str("endpoint", q.endpoint)])
+    gate.proxy.Players.remove_server(q.endpoint)
+    d.give_up { x => x.endpoint == q.endpoint }
+    q.endpoint = ""
+}
+
+/// Handles what `q` sent. Answers the player whose tunnel it turned out to be.
+priv fn Desk.turn(mut d: Desk, c: Service, mut q: Peer, now: u64) -> Option<gate.proxy.Call> needs { gate.proxy.Players, std.sys.Net, std.sys.Random, std.Log, tls.Tls } {
+    while q.link.receive() {}
+    if q.link.request() is .Some(r) {
+        match r.path {
+            "/watch" => d.watch(c, mut q, r.header("connect-endpoint"), now),
+            "/tunnel" => {
+                let id = r.header("connect-session")
+                if id.is_empty() { q.link.served { mut s => s.refuse("400 Bad Request", "missing request connect-session header") } } else if q.link.accept() {
+                    for i in 0..d.pending.len() {
+                        if d.pending[i].id != id { continue }
+                        if move d.pending.try_remove(i) is .Some(x) {
+                            let Pending { call, .. } = move x
+                            return .Some(move call)
+                        }
+                    }
+                    q.deny("did not accept tunnel: rpc error: code = NotFound desc = could not found session id, the session proposal might be canceled already", now)
+                }
+            },
+            _ => q.link.served { mut s => s.refuse("404 Not Found", "404 page not found") },
+        }
+    }
+    for e in std.mem.take(mut q.link.events) {
+        if q.endpoint.is_empty() { break }
+        if e is .Message(.Binary(data)) {
+            match (try read_rejection(data)) {
+                .Ok(.Some((id, why))) => {
+                    std.Log.info("session proposal rejected by server", [.Str("endpoint", q.endpoint), .Str("session", id), .Str("reason", why)])
+                    d.give_up { x => x.id == id && x.endpoint == q.endpoint }
+                },
+                .Ok(.None) => {},
+                .Err(_) => q.deny("malformed message", now),
+            }
+        }
+    }
+    if !q.endpoint.is_empty() && now >= q.ping_at {
+        q.link.served { mut s => s.put(9, "") }
+        q.ping_at = now + PING
+    }
+    q.link.flush()
+    if q.link.over() && q.until == 0 { q.until = now + GOODBYE }
+    .None
+}
+
+/// Makes a server of an endpoint that wants to watch.
+priv fn Desk.watch(mut d: Desk, c: Service, mut q: Peer, name: str, now: u64) needs { gate.proxy.Players, std.sys.Net, std.sys.Random, std.Log, tls.Tls } {
+    if name.is_empty() {
+        q.link.served { mut s => s.refuse("400 Bad Request", "missing request connect-endpoint header") }
+        return
+    }
+    if !q.link.accept() { return }
+    if c.replace {
+        let slot = d.find(name) ?? d.peers.len()
+        if move d.take(slot) is .Some(peer) {
+            let old = move peer
+            d.leave(mut old)
+            old.deny("did not accept endpoint: rpc error: code = Canceled desc = another endpoint with the same name has registered", now)
+            old.link.flush()
+            d.put(slot, move old)
+        }
+        gate.proxy.Players.remove_server(name)
+    }
+    if !gate.proxy.Players.add_server(gate.proxy.Server { name: name.clone(), address: "$name:25565", way: .Called }) {
+        q.deny("did not accept endpoint: rpc error: code = AlreadyExists desc = another endpoint with the same name is already registered", now)
+        return
+    }
+    std.Log.info("endpoint registered", [.Str("endpoint", name)])
+    q.endpoint = name.clone()
+    q.until = 0
+    q.ping_at = now + PING
+}

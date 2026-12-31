@@ -32,6 +32,13 @@ fn Node.connect(top: Node, mut notes: Notes) -> Option<gate.connect.Config> fail
             _ => flaw = "connect.bedrockPrincipal.mode must be \"off\" or \"require\", got \"$mode\"",
         }
     }
+    if n.section("service")? is .Some(s) {
+        let d = gate.connect.Service {}
+        d.bind = s.str_or("addr", d.bind)?
+        d.tunnel = s.str_or("publicTunnelServiceAddr", d.tunnel)?
+        d.replace = s.bool_or("overrideRegistration", d.replace)?
+        if s.bool_or("enabled", false)? { c.service = .Some(d) }
+    }
     if !enabled { return .None }
     if !flaw.is_empty() {
         notes.warnings.push("Connect stays off: $flaw")

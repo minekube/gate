@@ -7,9 +7,15 @@ priv const CHUNK: u64 = 16384
 
 enum Wire { Clear { fd: std.os.Fd }, Tls { stream: tls.io.Stream } }
 
+/// Our side of the protocol.
+enum Ws { Client { ws: http.WsClient }, Server { ws: Served } }
+
 struct Link {
     wire: Wire,
-    ws: http.WsClient,
+    ws: Ws,
+    /// What still has to be sent, from `sent` on.
+    tx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    sent: u64 = 0,
     /// What arrived and nobody has looked at yet.
     events: Vec<http.WsEvent> = [],
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
@@ -48,11 +54,16 @@ fn Link.watch(l: Link, mut p: std.sys.Poller, token: u64, had: u8, want: u8) nee
 }
 
 /// Whether nothing can be sent or will arrive any more.
-fn Link.over(l: Link) -> bool { l.ws.phase() == .Closed }
+fn Link.over(l: Link) -> bool {
+    match l.ws {
+        .Client { ws } => ws.phase() == .Closed,
+        .Server { ws } => ws.over,
+    }
+}
 
 /// How much still has to be sent.
 fn Link.queued(l: Link) -> u64 {
-    l.ws.tx_view().len + match l.wire {
+    l.tx.len() - l.sent + match l.wire {
         .Clear { .. } => 0,
         .Tls { stream } => stream.pending_write(),
     }
@@ -79,25 +90,59 @@ fn Link.receive(mut l: Link) -> bool needs { std.sys.Net, std.sys.Random, tls.Tl
     }
     let some = !l.scratch.is_empty()
     if some {
-        match (try l.ws.receive(l.scratch.view_of(), mut l.events)) {
-            .Ok(_) => {},
-            .Err(.BadUpgrade { status, .. }) => l.refused = .Some(NotReached { why: "the server answered with status $status", status }),
-            // The socket is over, which is all that matters.
-            .Err(_) => {},
+        l.ws = match move l.ws {
+            .Client { ws } => {
+                let c = move ws
+                match (try c.receive(l.scratch.view_of(), mut l.events)) {
+                    .Ok(_) => {},
+                    .Err(.BadUpgrade { status, .. }) => l.refused = .Some(NotReached { why: "the server answered with status $status", status }),
+                    // The socket is over, which is all that matters.
+                    .Err(_) => {},
+                }
+                while c.has_pending_reply() { c.encode_next_reply(mask()) }
+                Ws.Client { ws: c }
+            },
+            .Server { ws } => {
+                let s = move ws
+                s.receive(l.scratch.view_of(), mut l.events)
+                Ws.Server { ws: s }
+            },
         }
     }
-    if ended { l.ws.on_eof(mut l.events) }
-    while l.ws.has_pending_reply() { l.ws.encode_next_reply(mask()) }
+    if ended { l.lost() }
     some
+}
+
+/// Takes over what the protocol wants to send.
+priv fn Link.collect(mut l: Link) {
+    if l.sent == l.tx.len() || l.sent >= FULL {
+        l.tx.consume(l.sent)
+        l.sent = 0
+    }
+    l.ws = match move l.ws {
+        .Client { ws } => {
+            let c = move ws
+            l.tx.push_bytes(c.tx_view())
+            c.consume_tx(c.tx_view().len)
+            Ws.Client { ws: c }
+        },
+        .Server { ws } => {
+            let s = move ws
+            l.tx.push_bytes(s.tx.view_of())
+            s.tx.clear()
+            Ws.Server { ws: s }
+        },
+    }
 }
 
 /// Sends what can be sent now. Answers whether anything was.
 fn Link.flush(mut l: Link) -> bool needs { std.sys.Net, tls.Tls } {
+    l.collect()
     let before = l.queued()
     let failed = false
     let blocked = false
     while !blocked && !failed && l.queued() > 0 {
-        let tx = l.ws.tx_view()
+        let tx = l.tx.view_range(l.sent, l.tx.len())
         let taken = 0u64
         l.wire = match move l.wire {
             .Clear { fd } => {
@@ -129,16 +174,82 @@ fn Link.flush(mut l: Link) -> bool needs { std.sys.Net, tls.Tls } {
                 }
             },
         }
-        l.ws.consume_tx(taken)
+        l.sent += taken
     }
-    if failed { l.ws.on_eof(mut l.events) }
+    if failed { l.lost() }
     l.queued() < before
 }
 
-fn Link.send(mut l: Link, data: [u8]) needs { std.sys.Random } { let _ = try l.ws.send_binary(data, mask()) }
+fn Link.send(mut l: Link, data: [u8]) needs { std.sys.Random } {
+    l.ws = match move l.ws {
+        .Client { ws } => {
+            let c = move ws
+            let _ = try c.send_binary(data, mask())
+            Ws.Client { ws: c }
+        },
+        .Server { ws } => {
+            let s = move ws
+            s.put(2, data)
+            Ws.Server { ws: s }
+        },
+    }
+}
+
+/// Lets `edit` change the server's side of a WebSocket.
+fn Link.served(mut l: Link, edit: (mut Served) -> ()) {
+    l.ws = match move l.ws {
+        .Client { ws } => Ws.Client { ws },
+        .Server { ws } => {
+            let s = move ws
+            edit(mut s)
+            Ws.Server { ws: s }
+        },
+    }
+}
+
+/// What a client asked for and nobody has answered yet.
+fn Link.request(l: Link) -> Option<Request> { if l.ws is .Server { ws } && !ws.open && !ws.over { ws.request.clone() } else { .None } }
+
+/// Turns the client's connection into a WebSocket, if it asked for one.
+fn Link.accept(mut l: Link) -> bool {
+    let ok = false
+    let events: Vec<http.WsEvent> = []
+    l.served { mut s => ok = s.accept(mut events) }
+    for e in move events { l.events.push(e) }
+    ok
+}
 
 /// Says that nothing more will be sent.
-fn Link.finish(mut l: Link) needs { std.sys.Random } { let _ = try l.ws.close(http.WsClose.normal(), mask()) }
+fn Link.finish(mut l: Link) needs { std.sys.Random } {
+    l.ws = match move l.ws {
+        .Client { ws } => {
+            let c = move ws
+            let _ = try c.close(http.WsClose.normal(), mask())
+            Ws.Client { ws: c }
+        },
+        .Server { ws } => {
+            let s = move ws
+            s.close(1000, "closed serverside")
+            Ws.Server { ws: s }
+        },
+    }
+}
+
+/// Notes that the socket is of no more use.
+priv fn Link.lost(mut l: Link) {
+    l.ws = match move l.ws {
+        .Client { ws } => {
+            let c = move ws
+            c.on_eof(mut l.events)
+            Ws.Client { ws: c }
+        },
+        .Server { ws } => {
+            let s = move ws
+            s.over = true
+            Ws.Server { ws: s }
+        },
+    }
+}
 
 fn Link.close(move l: Link) needs { std.sys.Net, tls.Tls } {
     let Link { wire, .. } = move l
@@ -168,7 +279,7 @@ fn Link.dial(url: str, headers: Vec<(str, str)>) -> Link needs { std.sys.Net, st
     defer close_poller(mut poller)
     let fd = connect(u.host, u.port, until)?
     let wire: Wire = if secure { handshake(move fd, u.host, until, mut poller)? } else { .Clear { fd } }
-    let l = Link { wire, ws }
+    let l = Link { wire, ws: .Client { ws } }
     let why = ""
     while why.is_empty() {
         l.flush()

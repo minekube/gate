@@ -5,8 +5,6 @@ namespace gate.connect
 priv const OPENERS: u64 = 16
 /// A connection that lasted this long was fine, so the next pause is a short one again.
 priv const HEALTHY: u64 = 60 * SECOND
-/// The pause after the network refused the token several times in a row.
-priv const REFUSED: u64 = 900 * SECOND
 
 /// A proposal or a rejection, and the connection to the watch service it belongs to.
 struct Proposed { turn: u64, session: Session }
@@ -55,7 +53,9 @@ pub fn run(config: Config, auth_token: Option<str>) needs { gate.proxy.Players, 
                 }
             })
         }
+        let service = fork { if c.service is .Some(own) { serve(own) catch { e => std.Log.error("the Connect service stopped: $e") } } }
         pump(mut poller, fresh)
+        std.tasks.Task.join_ok(move service)
         Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move openers) { move t => std.tasks.Task.join_ok(move t) }
         std.tasks.Task.join_ok(move watcher)
     }
@@ -91,7 +91,7 @@ priv fn watch_on(c: Config, auth_token: Option<str>, proposals: std.sync.Channel
         }
         failures += 1
         if e.status == 401 { refusals += 1 } else { refusals = 0 }
-        let pause = jitter(if refusals >= 3 { REFUSED } else { backoff(failures) })
+        let pause = jitter(backoff(failures, refusals))
         let after = "${pause / SECOND}s"
         let fields: Vec<std.log.Field> = [.Str("error", e.why), .Str("retryAfter", after)]
         if failures <= 5 { std.Log.info("no connection to the watch service, retrying", fields) } else { std.Log.debug("no connection to the watch service, retrying", fields) }
@@ -99,8 +99,11 @@ priv fn watch_on(c: Config, auth_token: Option<str>, proposals: std.sync.Channel
     }
 }
 
-/// The pause after the `n`th failure in a row.
-priv fn backoff(n: u64) -> u64 { if n > 5 { 120 * SECOND } else { (5 << (n - 1)) * SECOND } }
+/// The pause after `failures` in a row, of which the last `refusals` were about the token.
+fn backoff(failures: u64, refusals: u64) -> u64 {
+    if refusals >= 3 { return 900 * SECOND }
+    if failures > 5 { 120 * SECOND } else { (5 << (failures - 1)) * SECOND }
+}
 
 /// Up to a fifth more or less, so that proxies which lost the network together do not return together.
 priv fn jitter(pause: u64) -> u64 needs { std.sys.Random } {
@@ -159,7 +162,9 @@ priv fn open_tunnel(c: Config, s: Session, vault: std.sync.Mutex<Vault>) -> Tunn
         fail Refusal { code: "Aborted", why: "$e" }
     }, }
     std.Log.info("established tunnel for session", [.Str("session", s.id)])
-    let at = s.address.rfind(":") ?? s.address.len()
+    // An IPv6 address without a port has colons too.
+    let bare = !s.address.starts_with("[") && s.address.split(":").len() > 2
+    let at = if bare { s.address.len() } else { s.address.rfind(":") ?? s.address.len() }
     let port: u16 = if at < s.address.len() { std.num.parse_u16(s.address[at + 1..s.address.len()]) ?? 0 } else { 0 }
     let host = if s.address.starts_with("[") && at > 2 { s.address[1..at - 1].clone() } else { s.address[0..at].clone() }
     let authenticated = profile.is_some()

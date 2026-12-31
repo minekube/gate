@@ -1,0 +1,113 @@
+/// The server's side of a WebSocket, from the HTTP request on. It never touches a socket.
+namespace gate.connect
+
+priv const MAX_REQUEST: u64 = 16384
+priv const MAX_MESSAGE: u64 = 16 << 20
+
+/// What a client asked for. The names of headers are in lower case.
+struct Request { path: str, headers: Vec<(str, str)> }
+
+struct Served {
+    rx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// What to send.
+    tx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    request: Option<Request> = .None,
+    /// The answer to the request went out, and frames follow.
+    open: bool = false,
+    /// The first frames of a message that is not complete yet.
+    part: Vec<u8> = [],
+    /// We said goodbye.
+    closing: bool = false,
+    over: bool = false,
+}
+
+fn Request.header(r: Request, name: str) -> str {
+    for (n, value) in r.headers { if n == name { return value.clone() } }
+    ""
+}
+
+/// The request in `text`, which goes up to the empty line, if it is one.
+fn Request.parse(text: str) -> Option<Request> {
+    let lines: Vec<str> = [l.clone() for l in text.split("\r\n")]
+    let first: Vec<str> = [w.clone() for w in lines[0].split(" ")]
+    if first.len() != 3 || first[0] != "GET" || first[2] != "HTTP/1.1" { return .None }
+    let path = first[1][0..first[1].find("?") ?? first[1].len()].clone()
+    let headers: Vec<(str, str)> = []
+    for l in lines[1..lines.len()] {
+        let at = l.find(":") ?? return .None
+        headers.push((l[0..at].lower(), l[at + 1..l.len()].trim().clone()))
+    }
+    .Some(Request { path, headers })
+}
+
+/// Takes what arrived and adds what it means to `events`.
+fn Served.receive(mut s: Served, data: [u8], mut events: Vec<http.WsEvent>) {
+    s.rx.push_bytes(data)
+    if s.request is .None {
+        let text = s.rx.to_str() catch { _ => { s.over = true; return } }
+        let end = text.find("\r\n\r\n") ?? { s.over = s.rx.len() > MAX_REQUEST; return }
+        s.request = Request.parse(text[0..end].clone())
+        s.rx.consume(end + 4)
+        if s.request is .None { s.refuse("400 Bad Request", "bad request") }
+    }
+    if s.open { s.frames(mut events) }
+}
+
+priv fn Served.frames(mut s: Served, mut events: Vec<http.WsEvent>) {
+    let at = 0u64
+    while !s.over {
+        match http.ws_decode_frame(s.rx.view_range(at, s.rx.len()), MAX_MESSAGE) {
+            .Incomplete => break,
+            .Frame { frame, consumed } => {
+                at += consumed
+                if !frame.masked || s.part.len() + frame.payload.len() > MAX_MESSAGE { s.close(1002, ""); break }
+                match frame.opcode {
+                    0 | 1 | 2 => {
+                        s.part.append_copy(frame.payload)
+                        if frame.fin { events.push(.Message(.Binary(std.mem.take(mut s.part)))) }
+                    },
+                    8 => {
+                        s.close(1000, "")
+                        s.over = true
+                    },
+                    9 => s.put(10, frame.payload),
+                    _ => {},
+                }
+            },
+            _ => { s.close(1002, ""); break },
+        }
+    }
+    s.rx.consume(at)
+}
+
+fn Served.put(mut s: Served, opcode: u8, data: [u8]) { if !s.closing { http.ws_encode_frame_into(mut s.tx, true, opcode, data, .None) } }
+
+/// Says goodbye, for the reason `why`.
+fn Served.close(mut s: Served, code: u16, why: str) {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_be(code)
+    // A frame like this has room for no more.
+    b.push_str(why[0..if why.len() < 123 { why.len() } else { 123 }])
+    s.put(8, b.view_of())
+    s.closing = true
+}
+
+/// Turns the connection into a WebSocket. Answers `false` when the client did not ask for one.
+fn Served.accept(mut s: Served, mut events: Vec<http.WsEvent>) -> bool {
+    let .Some(r) = s.request else { return false }
+    let key = http.websocket_accept_key(r.header("sec-websocket-key"))
+    if key.is_empty() || !r.header("upgrade").eq_ignore_ascii_case("websocket") || r.header("sec-websocket-version") != "13" {
+        s.refuse("426 Upgrade Required", "this is a WebSocket")
+        return false
+    }
+    s.tx.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $key\r\n\r\n")
+    s.open = true
+    s.frames(mut events)
+    true
+}
+
+/// Answers the request with an error and ends the connection.
+fn Served.refuse(mut s: Served, status: str, why: str) {
+    s.tx.push_str("HTTP/1.1 $status\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: ${why.len() + 1}\r\n\r\n$why\n")
+    s.over = true
+}

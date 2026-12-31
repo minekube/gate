@@ -131,6 +131,50 @@ priv fn read_profile(data: [u8]) -> Claimed fails { BadMessage } {
     out
 }
 
+/// What a watch service sends to propose a session: `player` wants to join through the tunnel that
+/// begins at `tunnel`.
+fn write_proposal(id: str, tunnel: str, player: gate.proxy.Player) -> Vec<u8> {
+    let profile = std.bytes.Bytes.new()
+    put_field(mut profile, 1, player.profile.id.dashed())
+    put_field(mut profile, 2, player.profile.name)
+    for p in player.profile.properties {
+        let b = std.bytes.Bytes.new()
+        put_field(mut b, 1, p.name)
+        put_field(mut b, 2, p.value)
+        put_field(mut b, 3, p.signature)
+        put_field(mut profile, 3, b.view_of())
+    }
+    let who = std.bytes.Bytes.new()
+    put_field(mut who, 1, profile.view_of())
+    put_field(mut who, 2, player.address)
+    let session = std.bytes.Bytes.new()
+    put_field(mut session, 1, id)
+    put_field(mut session, 2, tunnel)
+    put_field(mut session, 3, who.view_of())
+    let out = std.bytes.Bytes.new()
+    put_field(mut out, 1, session.view_of())
+    out.view_of().to_vec()
+}
+
+/// The session an endpoint rejects with `data`, and why.
+fn read_rejection(data: [u8]) -> Option<(str, str)> fails { BadMessage } {
+    let out: Option<(str, str)> = .None
+    let f = Fields { data: data.to_vec() }
+    while f.next()? is .Some(field) {
+        if field.number != 1 { continue }
+        let (id, why) = ("", "")
+        let r = Fields { data: field.data.clone() }
+        while r.next()? is .Some(part) {
+            if part.number == 1 { id = part.text()? }
+            if part.number != 2 { continue }
+            let status = Fields { data: part.data.clone() }
+            while status.next()? is .Some(s) { if s.number == 2 { why = s.text()? } }
+        }
+        out = .Some((id, why))
+    }
+    out
+}
+
 /// Why a session is refused. `code` is the name of one of gRPC's status codes.
 struct Refusal { code: str, why: str }
 

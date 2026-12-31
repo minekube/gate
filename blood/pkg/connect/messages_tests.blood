@@ -31,16 +31,17 @@ test "a proposed session is read" {
     assert (try read_proposal(message.view_of()[0..9])).is_err()
 }
 
-test "a rejection is written" {
+test "a rejection is written and read" {
     let sent = write_rejection("ab", Refusal { code: "Aborted", why: "no" })
-    let f = Fields { data: sent }
-    let .Some(rejection) = f.next()? else { assert false; return }
-    f = Fields { data: rejection.data }
-    let .Some(id) = f.next()? else { assert false; return }
-    let .Some(status) = f.next()? else { assert false; return }
-    assert id.number == 1 && id.text()? == "ab" && status.number == 2
-    f = Fields { data: status.data }
-    let .Some(code) = f.next()? else { assert false; return }
-    let .Some(why) = f.next()? else { assert false; return }
-    assert code.value == 2 && why.text()? == "rpc error: code = Aborted desc = no"
+    // What the Go proxy sends for the same.
+    assert sent.view_of()[0..8] == [10, 45, 10, 2, 97, 98, 18, 39]
+    assert read_rejection(sent)? == .Some(("ab", "rpc error: code = Aborted desc = no")) && read_rejection([])?.is_none()
+}
+
+test "a proposal is written" {
+    let profile = gate.proxy.Profile { id: gate.proto.wire.Uuid { hi: 0, lo: 1 }, name: "Ann", properties: [gate.proto.login.Property { name: "a", value: "b", signature: "c" }] }
+    let .Some(s) = read_proposal(write_proposal("s1", "ws://a", gate.proxy.Player { profile, protocol: 765, host: "h", address: "::1" }))? else { assert false; return }
+    let .Some(p) = s.profile else { assert false; return }
+    assert s.id == "s1" && s.tunnel == "ws://a" && s.address == "::1" && !s.passthrough
+    assert p.id == "00000000-0000-0000-0000-000000000001" && p.name == "Ann" && p.properties[0].signature == "c"
 }

@@ -3,9 +3,9 @@
 namespace gate.connect
 
 /// Above this much unsent data the other side is not read.
-priv const FULL: u64 = 262_144
+const FULL: u64 = 262_144
 /// How long either side may take to say goodbye.
-priv const GOODBYE: u64 = 5 * SECOND
+const GOODBYE: u64 = 5 * SECOND
 const TICK: u64 = SECOND / 4
 const WAKE: u64 = 0xffff_ffff
 
@@ -66,8 +66,8 @@ priv fn Tunnel.step(mut t: Tunnel, mut p: std.sys.Poller, now: u64) -> bool need
                 },
             }
         }
-        if t.sent == t.inbox.len() {
-            t.inbox.clear()
+        if t.sent == t.inbox.len() || t.sent >= FULL {
+            t.inbox.consume(t.sent)
             t.sent = 0
         }
         if t.link.over() {

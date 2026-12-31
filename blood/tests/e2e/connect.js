@@ -1,8 +1,8 @@
 // node connect.js GATE PORT : players who come through the tunnels of a Connect network, which this script plays
 const mc = require('minecraft-protocol'); const fs = require('fs'); const net = require('net'); const http = require('http'); const crypto = require('crypto'); const { spawn } = require('child_process')
 const [gate, base] = [process.argv[2], +process.argv[3]]; const dir = `${__dirname}/run/connect`; fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true })
-const version = '1.21.4', data = require('minecraft-data')(version); let proc, out = ''
-const done = (code, m) => { console.log(m); proc?.kill('SIGKILL'); process.exit(code) }
+const version = '1.21.4', data = require('minecraft-data')(version); let proc, out = '', house
+const done = (code, m) => { console.log(m); proc?.kill('SIGKILL'); house?.kill('SIGKILL'); process.exit(code) }
 const fail = m => done(1, `FAIL connect: ${m}\n   ${out.trim().split('\n').slice(-10).join('\n   ')}`)
 const until = async (what, f, ms = 8000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) fail('timeout: ' + what); await new Promise(r => setTimeout(r, 10)) } }
 setTimeout(() => fail('timeout'), 60000)
@@ -54,7 +54,7 @@ s.on('connection', c => c.on('set_protocol', p => { host = p.serverHost }))
 s.on('playerJoin', c => { peer = c; c.on('error', () => {}); c.write('login', { ...data.loginPacket, entityId: 1, enforceSecureChat: false }); c.on('custom_payload', p => { if (p.channel === 'test:up') c.write('custom_payload', { channel: 'test:down', data: p.data }) }) })
 const join = (port, username = 'Ann') => { const c = mc.createClient({ host: '127.0.0.1', port, version, username, auth: 'offline', hideErrors: true }); c.on('error', () => {}); c.on('login', () => { c.joined = 1 }); for (const e of ['disconnect', 'kick_disconnect']) c.on(e, d => { c.why = JSON.stringify(d) }); c.on('end', () => { c.gone = 1 }); return c }
 const start = async (name, root, extra, env = {}) => {
-  if (proc) { const p = proc; p.kill('SIGKILL'); await until('old gate ends', () => p.signalCode) } out = ''; watch = null
+  if (proc) { const p = proc; p.kill('SIGKILL'); await until('old gate ends', () => p.signalCode) } out = ''; watch = null; await until('network', () => network.listening)
   fs.writeFileSync(`${dir}/${name}.yml`, `config:\n  bind: 127.0.0.1:${base}\n  servers: {a: 127.0.0.1:${base + 1}}\n  try: [a]\n  shutdownReason: "see you soon"\n  quota: {connections: {enabled: false}, logins: {enabled: false}}\n${extra}connect:\n  enabled: true\n  name: test-endpoint\n  watchServiceAddr: ws://127.0.0.1:${base + 2}/watch\n  tokenFilePath: ${dir}/token.json\n${root}`)
   proc = spawn(gate, [`${dir}/${name}.yml`], { env: { ...process.env, CONNECT_TOKEN: '', ...env } }); proc.stderr.on('data', d => { out += d }); await until('watch', () => watch); await until('listening', () => /listening/.test(out))
 }
@@ -97,11 +97,33 @@ const start = async (name, root, extra, env = {}) => {
   console.log('ok a clean end')
 
   // names reserved for tunnels, a token from the environment, and only players who prove themselves
+  refuse = 1
   await start('offline', '  enforcePassthrough: true\n', '  onlineMode: false\n  offlineModeUsernameBlacklist: [Ann]\n  offlineModeUsernameBlacklistScope: connect\n  offlineModeUsernameBlacklistReason: Not you\n', { CONNECT_TOKEN: 'secret' })
-  if (watches.at(-1).headers.authorization !== 'Bearer secret') fail('CONNECT_TOKEN'); if (watches.at(-1).headers['connect-endpoint-offline-mode']) fail('offline mode header')
+  if (!/status 401.*retryAfter=[456]s/.test(out)) fail('no pause after 401'); if (watches.at(-1).headers.authorization !== 'Bearer secret') fail('CONNECT_TOKEN'); if (watches.at(-1).headers['connect-endpoint-offline-mode']) fail('offline mode header')
   const own = join(base); await until('own port', () => own.joined || own.why); if (own.why) fail('own port: ' + own.why); own.end()
   propose('p1', {}); await until('pass-through', () => rejected.p1); if (!/Unauthenticated.*pass-through/.test(rejected.p1)) fail(rejected.p1)
   options = { passthrough: true }; const e = join(base + 3); await until('reserved', () => e.why || e.joined); if (!e.why?.includes('Not you')) fail('reserved name: ' + e.why)
   const g = join(base + 3, 'Bob'); await until('Bob', () => g.joined || g.why); if (g.why) fail('Bob: ' + g.why); if (host.split('\0')[1] !== '10.1.2.3') fail('address ' + host)
+  console.log('ok reserved names and pass-through')
+
+  // a network of one's own: another proxy watches this one and becomes its server
+  await start('own', `  service: {enabled: true, addr: 127.0.0.1:${base + 5}, publicTunnelServiceAddr: ws://127.0.0.1:${base + 5}/tunnel}\n`, '  onlineMode: false\n')
+  const ask = (path, headers = {}) => new Promise(done => http.get({ host: '127.0.0.1', port: base + 5, path, headers, agent: false }, r => { let b = ''; r.on('data', d => { b += d }); r.on('end', () => done(`${r.statusCode} ${b.trim()}`)) }).on('error', e => done(String(e))))
+  for (const [path, headers, want] of [['/watch', {}, '400 missing request connect-endpoint header'], ['/tunnel', {}, '400 missing request connect-session header'], ['/', {}, '404 404 page not found'], ['/watch', { 'connect-endpoint': 'x' }, '426 this is a WebSocket']]) { const got = await ask(path, headers); if (got !== want) fail(`${path}: ${got}`) }
+  const s2 = mc.createServer({ 'online-mode': false, port: base + 7, host: '127.0.0.1', version, registryCodec: data.loginPacket?.dimensionCodec, hideErrors: true }); let guests = 0, seen
+  s2.on('connection', c => c.on('set_protocol', p => { seen = p.serverHost.split('\0') })); s2.on('playerJoin', c => { guests++; c.on('error', () => {}); c.write('login', { ...data.loginPacket, entityId: 1, enforceSecureChat: false }) })
+  const open = async more => {
+    if (house) { const h = house; h.kill('SIGTERM'); await until('house ends', () => h.exitCode !== null); await until('house left', () => /endpoint left/.test(out)) } out = ''
+    fs.writeFileSync(`${dir}/house.yml`, `config:\n  bind: 127.0.0.1:${base + 6}\n  onlineMode: true\n  servers: {b: 127.0.0.1:${base + 7}}\n  try: [b]\n  quota: {connections: {enabled: false}, logins: {enabled: false}}\nconnect:\n  enabled: true\n  name: house\n  watchServiceAddr: ws://127.0.0.1:${base + 5}/watch\n  tokenFilePath: ${dir}/house.json\n${more}`)
+    house = spawn(gate, [`${dir}/house.yml`]); let log = ''; house.stderr.on('data', d => { log += d }); house.log = () => log; await until('house registers', () => /endpoint registered/.test(out))
+  }
+  await open('')
+  const v = join(base, 'Cid'); await until('lobby', () => v.joined || v.why); if (v.why) fail('lobby: ' + v.why)
+  const say = []; v.on('systemChat', m => say.push(m.formattedMessage)); const go = () => v.write('chat_command', { command: 'server house' })
+  go(); await until('house', () => guests, 5000); if (seen[1] !== '127.0.0.1' || seen.length < 4 || !/established tunnel/.test(house.log())) fail('through the house: ' + seen)
+  await new Promise(r => setTimeout(r, 300)); if (v.gone) fail('left: ' + v.why)
+  v.end(); await open('  enforcePassthrough: true\n')
+  const w = join(base, 'Dan'); await until('lobby again', () => w.joined || w.why); w.on('systemChat', m => say.push(m.formattedMessage)); w.write('chat_command', { command: 'server house' })
+  await until('refused', () => /rejected by server.*pass-through/.test(out) && say.some(m => /house/.test(m) && /closed|connect/i.test(m))); if (w.gone || guests !== 1) fail('after a refusal: ' + w.why)
   done(0, 'PASS connect')
 })().catch(e => fail(e.stack))

@@ -9,6 +9,8 @@ Package {
         Dep { name: "gate.proxy", allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        // For the test over TLS.
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
         Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
     ]
 }

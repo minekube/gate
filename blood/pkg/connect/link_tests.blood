@@ -1,0 +1,80 @@
+namespace gate.connect
+
+/// Accepts one client over TLS and sends back its first message.
+priv fn echo(listener: std.os.Fd, cert: str, key: str) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks, tls.Tls } fails { std.sys.IoError, tls.Error, tls.ServerConfigError, tls.io.HandshakeError } {
+    let server = tls.Tls.open_server(tls.ServerConfig { identities: [tls.ServerIdentity.from_pem(cert, key, ["localhost"])?], fallback: .Some(0) })?
+    defer tls.Tls.close_server(move server)
+    let fd = std.sys.Net.accept(listener)?
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let hs = tls.io.Handshake.server(server, move fd, [7u8; 32], 0, 5000)?
+    let l = loop (h: tls.io.Handshake = move hs) {
+        match move h.drive(0)? {
+            .Open { stream } => break Link { wire: .Tls { stream }, ws: .Server { ws: Served {} } },
+            .Waiting { hs: next } => {
+                let _ = try std.tasks.sleep(std.time.millis(2))
+                continue(move next)
+            },
+        }
+    }
+    let token = ""
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while !l.over() && std.sys.Clock.now() < until {
+        if !l.receive() { let _ = try std.tasks.sleep(std.time.millis(2)) }
+        if l.request() is .Some(r) {
+            token = r.header("authorization")
+            l.accept()
+        }
+        for e in std.mem.take(mut l.events) { if e is .Message(.Binary(data)) { l.send(data) } }
+        l.flush()
+    }
+    l.flush()
+    l.close()
+    token
+}
+
+test "a link works over TLS and trusts only known issuers" {
+    provide { std.sys.Host, tls.awslc.Sys, std.tasks.PoolTasks } {
+        provide { tls.awslc.Live, std.sys.TlsRoots.Test } {
+            let ca = std.sys.Fs.read_text("pkg/connect/testdata/tls-ca.pem")?
+            let cert = std.sys.Fs.read_text("pkg/connect/testdata/tls-cert.pem")?
+            let key = std.sys.Fs.read_text("pkg/connect/testdata/tls-key.pem")?
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move listener)
+            let url = "wss://localhost:${std.sys.Net.local_port(listener)?}/watch"
+            scope {
+                let stranger = fork { let got: Option<str> = try echo(listener, cert, key); got }
+                let refused = try Link.dial(url, [])
+                assert refused is .Err(NotReached { why, .. }) && why.starts_with("TLS with localhost")
+                if move refused is .Ok(l) { l.close() }
+                assert std.tasks.Task.join_ok(move stranger).is_none()
+
+                std.sys.TlsRoots.Test.set_pem(ca)
+                let friend = fork { let got: Option<str> = try echo(listener, cert, key); got }
+                match (try Link.dial(url, [("Authorization", "Bearer x")])) {
+                    .Ok(dialed) => {
+                        let l = move dialed
+                        // More than one TLS record.
+                        let data: Vec<u8> = Vec.filled(100000, 5u8)
+                        l.send(data)
+                        let until = std.sys.Clock.now() + 5 * SECOND
+                        while l.events.is_empty() && std.sys.Clock.now() < until {
+                            l.flush()
+                            if !l.receive() { let _ = try std.tasks.sleep(std.time.millis(2)) }
+                        }
+                        assert l.events.len() == 1 && l.events[0] == .Message(.Binary(data))
+                        l.finish()
+                        l.flush()
+                        l.close()
+                    },
+                    .Err(e) => assert e.why.is_empty(),
+                }
+                assert std.tasks.Task.join_ok(move friend) == .Some("Bearer x")
+            }
+        }
+    }
+}
+
+test "pauses grow, and are long when the token is refused" {
+    assert [backoff(n, 0) / SECOND for n in 1..8u64] == [5, 10, 20, 40, 80, 120, 120]
+    assert backoff(2, 2) == 10 * SECOND && backoff(3, 3) == 900 * SECOND
+}
