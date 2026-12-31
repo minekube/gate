@@ -1,0 +1,22 @@
+namespace gate.health
+
+/// Answers health checks on `bind`, such as `0.0.0.0:9090`, until the task is cancelled.
+pub fn serve(bind: str) needs { std.sys.Net, std.sys.Clock, std.Log, std.tasks.Tasks } fails { std.sys.IoError } {
+    provide { Health } { gate.rpc.serve(bind)? }
+}
+
+/// A proxy that answers at all is healthy.
+priv layer Health: gate.rpc.Methods {
+    fn list() -> Vec<gate.rpc.Method> {
+        [gate.rpc.Method {
+            path: "/grpc.health.v1.Health/Check",
+            request: [gate.rpc.Field { number: 1, name: "service", kind: .Text }],
+            reply: [gate.rpc.Field { number: 1, name: "status", kind: .Name { of: ["UNKNOWN", "SERVING", "NOT_SERVING", "SERVICE_UNKNOWN"] } }],
+        }]
+    }
+    fn call(_path: str, request: std.json.Value) -> str fails { gate.rpc.Refused } {
+        // Only the server as a whole has a name here, the empty one.
+        if !gate.rpc.text(request, "service")?.is_empty() { fail gate.rpc.Refused { code: .NotFound, message: "unknown service" } }
+        r#"{"status":"SERVING"}"#
+    }
+}
