@@ -8,6 +8,7 @@ pub struct Online {
     pub server: str,
     /// Who they are is proven. See `Player.authenticated`.
     pub authenticated: bool = false,
+    pub bedrock: Option<Bedrock> = .None,
     priv at: Address,
 }
 
@@ -98,8 +99,8 @@ priv shareable service Hub {
     fn changed(mut seen: u64) -> Option<Config>
     /// Claims the player's name and id. Answers who already holds one of them otherwise.
     fn enter(id: gate.proto.wire.Uuid, name: str, at: Address) -> Option<Address>
-    /// Notes that it is proven who this player is.
-    fn vouch(id: gate.proto.wire.Uuid)
+    /// Notes what `Online` tells about a player who just entered.
+    fn describe(player: Player)
     fn named(name: str) -> Option<Online>
     fn moved(id: gate.proto.wire.Uuid, server: str)
     fn leave(id: gate.proto.wire.Uuid, at: Address)
@@ -302,8 +303,11 @@ pub layer gate.proxy.Players.Live: Players, Hub needs { std.sys.Net } {
             }
         }
     }
-    fn vouch(id: gate.proto.wire.Uuid) {
-        shared.with_mutex { mut s => if s.by_id.get_cloned(id) is .Some(i) { s.online[i].authenticated = true } }
+    fn describe(player: Player) {
+        shared.with_mutex { mut s => if s.by_id.get_cloned(player.profile.id) is .Some(i) {
+            s.online[i].authenticated = player.authenticated
+            s.online[i].bedrock = player.bedrock.clone()
+        } }
     }
     fn named(name: str) -> Option<Online> {
         shared.with_mutex { mut s => if s.by_name.get_cloned(name.lower()) is .Some(i) { .Some(s.online[i].clone()) } else { .None } }

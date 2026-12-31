@@ -35,7 +35,7 @@ priv fn bare_host(host: str) -> str {
 priv fn handshake_host(config: Config, server: Server, player: Player, raw_host: str) -> str {
     let marker = forge_marker(raw_host)
     if config.forwarding != .Legacy && config.forwarding != .BungeeGuard {
-        return "${player.host}$marker"
+        return "${player.host}${config.floodgate_part(server.name, player)}$marker"
     }
     let w = std.json.Writer.new()
     w.array { mut a =>

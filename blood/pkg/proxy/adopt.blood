@@ -13,6 +13,9 @@ pub struct Origin {
     pub authenticated: bool = false,
     /// The player comes through a tunnel. See `Config.reserve_in_tunnels`.
     pub tunnel: bool = false,
+    /// Who the player is on Bedrock Edition. They get `profile` whatever the login packet and
+    /// `Config.online_mode` say.
+    pub bedrock: Option<Bedrock> = .None,
 }
 
 /// A connection on its way to an event loop. `read` was already taken from it.

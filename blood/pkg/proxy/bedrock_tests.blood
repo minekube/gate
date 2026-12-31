@@ -1,0 +1,61 @@
+namespace gate.proxy
+
+priv fn steve(name: str, id: gate.proto.wire.Uuid) -> Origin {
+    let bedrock = Bedrock { xuid: 2535428197086765, name: "Big Steve", sealed: "^Floodgate^>x!y" }
+    Origin { address: "10.0.0.2", profile: .Some(Profile { id, name: name.clone() }), bedrock: .Some(bedrock) }
+}
+
+test "a Bedrock player gets the profile that came with the connection" {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.sys.Net.Live, gate.proxy.Players.Live, std.Log.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let key = gate.crypto.KeyPair.generate(1024)?
+        let none: Vec<u8> = []
+        let id = gate.proto.wire.Uuid { hi: 1, lo: 2 }
+        for (online, name, let_in) in [(true, ".Big_Steve", true), (false, ".Big_Steve", true), (true, "Notch", false)] {
+            let fixed = Fixed { config: Config { online_mode: online, reserved_names: ["Notch"] }, key, instance: gate.proto.wire.Uuid {}, mojang: none }
+            let s = Session.new(Address { worker: 0, slot: 0, turn: 1 }, "10.0.0.2", 0)
+            s.origin = steve(name, id)
+            s.client = Conn.new(.ServerBound, 765, .Login)
+            s.stage = .Start
+            let b = std.bytes.Bytes.new()
+            gate.proto.wire.put_varint(mut b, 0)
+            gate.proto.login.Start { name: "Big Steve" }.encode(mut b, 765)
+            s.on_client(fixed, b.view_of())
+            assert s.registered == let_in
+            if let_in {
+                assert s.player.profile.id == id && s.player.profile.name == name && !s.player.authenticated
+                assert Hub.everyone()[0].bedrock == s.origin.bedrock
+            }
+            s.ended()
+        }
+    }
+}
+
+test "only servers with Floodgate learn who a Bedrock player is" {
+    let o = steve("_Big_Steve", gate.proto.wire.Uuid { hi: 1, lo: 2 })
+    let p = Player { profile: o.profile.clone() ?? Profile { id: gate.proto.wire.Uuid {}, name: "" }, protocol: 765, host: "play.example.com", address: "", bedrock: o.bedrock.clone() }
+    let c = Config { forwarding: .Off, floodgate_servers: ["Lobby"] }
+    let lobby = Server { name: "lobby", address: "localhost:1" }
+    assert handshake_host(c, lobby, p, "play.example.com\0FML3\0") == "play.example.com\0^Floodgate^>x!y\0FML3\0"
+    assert handshake_host(c, Server { name: "games", address: "localhost:1" }, p, "") == "play.example.com"
+    p.bedrock = .None
+    assert handshake_host(c, lobby, p, "") == "play.example.com"
+}
+
+test "servers that do not know a Bedrock player get none of Floodgate's messages" {
+    let o = steve("_Big_Steve", gate.proto.wire.Uuid { hi: 1, lo: 2 })
+    let p = Player { profile: o.profile.clone() ?? Profile { id: gate.proto.wire.Uuid {}, name: "" }, protocol: 765, host: "", address: "", bedrock: o.bedrock.clone() }
+    let c = Config { forwarding: .Velocity }
+    assert c.may_tell_floodgate("minecraft:brand", "lobby", p) && c.may_tell_floodgate("floodgate:form", "lobby", p)
+    assert !c.may_tell_floodgate("floodgate:skin", "lobby", p)
+    if p.bedrock is .Some(b) { p.profile.id = b.gate_id() }
+    assert !c.may_tell_floodgate("floodgate:form", "lobby", p)
+    c.forwarding = .Off
+    assert c.may_tell_floodgate("floodgate:form", "lobby", p)
+    c.forwarding = .Velocity
+    c.floodgate_servers = ["lobby"]
+    assert !c.may_tell_floodgate("floodgate:form", "lobby", p) && c.may_tell_floodgate("floodgate:form", "games", p)
+    if p.bedrock is .Some(b) { p.profile.id = b.floodgate_id() }
+    assert c.may_tell_floodgate("floodgate:skin", "lobby", p)
+    p.bedrock = .None
+    assert c.may_tell_floodgate("floodgate:skin", "games", p)
+}

@@ -33,3 +33,25 @@ pub fn Bedrock.gate_id(b: Bedrock) -> gate.proto.wire.Uuid {
     let r = gate.proto.wire.Reader.new(d.view_of())
     r.uuid() ?? gate.proto.wire.Uuid {}
 }
+
+/// Whether `server` runs Floodgate and may know who Bedrock players are.
+fn Config.has_floodgate(c: Config, server: str) -> bool { c.floodgate_servers.any { s => s.eq_ignore_ascii_case(server) } }
+
+/// What follows the host name in the handshake with `server`: who a Bedrock player is.
+fn Config.floodgate_part(c: Config, server: str, player: Player) -> str {
+    let .Some(b) = player.bedrock else { return "" }
+    if c.has_floodgate(server) { "\0${b.sealed}" } else { "" }
+}
+
+/// Whether a message from a client may go to `server`. Floodgate kicks players it does not know when
+/// they send something on its channels.
+fn Config.may_tell_floodgate(c: Config, channel: str, server: str, player: Player) -> bool {
+    let .Some(b) = player.bedrock else { return true }
+    if !channel.starts_with("floodgate:") { return true }
+    let told = c.has_floodgate(server)
+    if !told && channel == "floodgate:skin" { return false }
+    // Without Velocity's forwarding, or when only other servers were told, a server may have its own
+    // way to know the player.
+    if c.forwarding != .Velocity || (!told && !c.floodgate_servers.is_empty()) { return true }
+    player.profile.id != b.gate_id()
+}

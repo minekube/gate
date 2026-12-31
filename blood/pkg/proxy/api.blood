@@ -88,6 +88,9 @@ pub struct Config {
     pub trusted_proxies: Vec<str> = [],
     /// Tells every server the player's address with a PROXY header.
     pub proxy_protocol_backend: bool = false,
+    /// Servers that run Floodgate, which learn from the handshake who a Bedrock player is. They need
+    /// the same key as Geyser. Works without forwarding and with Velocity's.
+    pub floodgate_servers: Vec<str> = [],
     /// Event loops. `0` takes one per CPU.
     pub workers: u64 = 0,
 }
@@ -128,6 +131,8 @@ pub struct Player {
     pub ping_ms: u64 = 0,
     /// What a Forge client up to 1.12.2 told its first server.
     pub mods: Vec<Mod> = [],
+    /// Set for players of Bedrock Edition.
+    pub bedrock: Option<Bedrock> = .None,
 }
 
 @derive(Eq)

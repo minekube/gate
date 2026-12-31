@@ -116,7 +116,7 @@ test "a guest cannot take the name of a checked player" {
         let fixed = Fixed { config: Config { reserve_online_names: true, reserved_names: ["Jeb"] }, key, instance: gate.proto.wire.Uuid {}, mojang: none }
         let owner = gate.proto.wire.Uuid { hi: 1, lo: 1 }
         assert Hub.enter(owner, "Notch", Address { worker: 0, slot: 9, turn: 9 }) is .None
-        Hub.vouch(owner)
+        Hub.describe(Player { profile: Profile { id: owner, name: "Notch" }, protocol: 340, host: "", address: "", authenticated: true })
         for name in ["notch", "jeb"] {
             let s = Session.new(Address { worker: 0, slot: 1, turn: 1 }, "127.0.0.1", 0)
             s.client = Conn.new(.ServerBound, 340, .Login)

@@ -308,7 +308,11 @@ priv fn Session.login(mut s: Session, fixed: Fixed, kind: gate.proto.ids.Kind, b
 }
 
 priv fn Session.start(mut s: Session, fixed: Fixed, move start: gate.proto.login.Start) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
-    if !valid_name(start.name) {
+    if s.origin.bedrock is .Some(b) {
+        s.player.bedrock = .Some(b.clone())
+        // The packet has the gamertag, which may be no name for servers.
+        if s.origin.profile is .Some(known) { start.name = known.name.clone() }
+    } else if !valid_name(start.name) {
         s.client.disconnect(red("Your username has an invalid format."))
         return
     }
@@ -346,7 +350,7 @@ priv fn Session.start(mut s: Session, fixed: Fixed, move start: gate.proto.login
             }
         }
     }
-    if !online {
+    if !online && s.player.bedrock.is_none() {
         s.player.profile.id = gate.proto.wire.Uuid.offline(start.name)
         s.complete(fixed)
         return
@@ -492,7 +496,7 @@ priv fn Session.complete(mut s: Session, fixed: Fixed) needs { Events, Hub, gate
         }
     }
     s.registered = true
-    if s.player.authenticated { Hub.vouch(id) }
+    Hub.describe(s.player)
     let p = s.client.protocol
     let success = gate.proto.login.Success { id, name: s.player.profile.name.clone(), properties: s.player.profile.properties.clone(), session: fixed.instance }
     s.client.level = fixed.config.compression_level
@@ -1110,6 +1114,7 @@ priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body:
     }
     if s.forge_from_client(channel, mut r, out)? { return }
     if s.target() is .Some(i) {
+        if s.client.state == .Play && !fixed.config.may_tell_floodgate(channel, s.links[i].server, s.player) { return }
         s.links[i].conn.send(.PluginMessage, std.bytes.Bytes.from_vec(move out))
         return
     }
