@@ -350,6 +350,47 @@ func TestWaitBlocksUntilSubscribersReturned(t *testing.T) {
 	}
 }
 
+// TestWaitWhileFirstEventsStart runs Wait against events that start at the same
+// time, as at shutdown. With -race, it fails on a sync.WaitGroup.
+func TestWaitWhileFirstEventsStart(t *testing.T) {
+	mgr := New()
+	var wg sync.WaitGroup
+	for range 200 {
+		wg.Go(func() { mgr.Fire(&siblingEvent{}) })
+		wg.Go(func() { mgr.Wait() })
+		wg.Go(func() { mgr.Wait(&siblingEvent{}) })
+	}
+	wg.Wait()
+}
+
+// TestWaitForOneEventType pins that Wait with events ignores other types.
+func TestWaitForOneEventType(t *testing.T) {
+	type otherEvent struct{}
+	mgr := New()
+	started, release := make(chan struct{}), make(chan struct{})
+	event.Subscribe(mgr, 0, func(*siblingEvent) { close(started); <-release })
+	mgr.FireParallel(&siblingEvent{})
+	<-started
+	mgr.Wait(&otherEvent{}) // blocks forever if it waits for siblingEvent
+	close(release)
+	mgr.Wait(&siblingEvent{})
+	mgr.Wait()
+}
+
+// TestWaitAfterPanics proves a panic cannot leave Wait blocked for good.
+func TestWaitAfterPanics(t *testing.T) {
+	mgr := New()
+	event.Subscribe(mgr, 0, func(*siblingEvent) { panic("subscriber") })
+	mgr.Fire(&siblingEvent{})
+	mgr.FireParallel(&siblingEvent{}, func(event.Event) { panic("after") }, func(event.Event) {})
+	mgr.Wait()
+
+	mgr = New(WithRecoverPanic(false))
+	event.Subscribe(mgr, 0, func(*siblingEvent) { panic("subscriber") })
+	require.Panics(t, func() { mgr.Fire(&siblingEvent{}) })
+	mgr.Wait()
+}
+
 // TestFireParallelRunsAfterHandlersLast pins FireParallel: subscribers first,
 // then the after handlers.
 func TestFireParallelRunsAfterHandlersLast(t *testing.T) {
