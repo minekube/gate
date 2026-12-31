@@ -16,6 +16,8 @@ priv fn facts(metric: str) -> Facts {
         "gate.registered_servers" => Facts { scope, unit: "1", about: "The current total registered servers on the proxy" },
         "gate.vialite_dynamic_backends" => Facts { scope, unit: "1", about: "Current dynamic ViaLite backends (one native translation process each in subprocess mode)" },
         "gate.vialite_dynamic_backend_limit" => Facts { scope, unit: "1", about: "Configured cap on concurrent dynamic ViaLite backends (0 = unlimited)" },
+        "process.memory.usage" => Facts { scope: "gate", unit: "By", about: "The amount of physical memory in use." },
+        "process.cpu.time" => Facts { scope: "gate", unit: "s", about: "Total CPU seconds broken down by different states." },
         _ => Facts { scope: "gate", unit: "", about: "" },
     }
 }
@@ -72,7 +74,7 @@ fn Totals.took(mut t: Totals, metric: str, move labels: Vec<(str, str)>, seconds
 }
 
 /// All totals since `began`, with the `gauges` as they are now, in the form OTLP wants.
-fn Totals.request(t: Totals, gauges: Vec<(str, i64)>, resource: otel.Resource, began: u64, now: u64) -> otel.ExportMetricsRequest {
+fn Totals.request(t: Totals, gauges: Vec<(str, i64)>, cpu: Option<f64>, resource: otel.Resource, began: u64, now: u64) -> otel.ExportMetricsRequest {
     let out: Vec<otel.ScopeMetrics> = []
     let names: Vec<str> = []
     for total in t.all { if !names.contains(total.metric) { names.push(total.metric.clone()) } }
@@ -107,6 +109,9 @@ fn Totals.request(t: Totals, gauges: Vec<(str, i64)>, resource: otel.Resource, b
     }
     for (name, value) in gauges {
         put(mut out, name, .Gauge(otel.Gauge { data_points: [otel.NumberDataPoint { time_unix_nano: now, value: .Some(.Int(value)) }] }))
+    }
+    if cpu is .Some(seconds) {
+        put(mut out, "process.cpu.time", .Sum(otel.Sum { data_points: [otel.NumberDataPoint { start_time_unix_nano: began, time_unix_nano: now, value: .Some(.Float(seconds)) }], aggregation_temporality: .Cumulative, is_monotonic: true }))
     }
     otel.ExportMetricsRequest { resource_metrics: [otel.ResourceMetrics { resource: resource.clone(), scope_metrics: move out }] }
 }

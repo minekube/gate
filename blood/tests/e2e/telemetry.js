@@ -1,6 +1,6 @@
 // node telemetry.js GATE BASEPORT : metrics and traces as a collector gets them over gRPC and HTTP, wrong
-// variables, and silence without them. Scripted collectors, servers and session server. Uses 20 ports.
-const mc = require('minecraft-protocol'); const fs = require('fs'); const http = require('http'); const zlib = require('zlib'); const { spawn } = require('child_process')
+// variables, and silence without them. Scripted collectors, servers and session server. Uses 35 ports.
+const mc = require('minecraft-protocol'); const fs = require('fs'); const http = require('http'); const zlib = require('zlib'); const { spawn, spawnSync, execFileSync } = require('child_process')
 const loader = require('@grpc/proto-loader'); const grpc = require('@grpc/grpc-js'); const protobuf = require('protobufjs')
 const [gate, b0] = process.argv.slice(2); const version = '1.21.4'; const data = require('minecraft-data')(version)
 const dir = `${__dirname}/run/telemetry-${b0}`; fs.mkdirSync(dir, { recursive: true })
@@ -45,7 +45,7 @@ function collector () {
   c.sum = (name, labels = {}) => (c.metrics[name]?.points ?? []).filter(p => Object.entries(labels).every(([k, v]) => p.labels[k] === v)).reduce((n, p) => n + (p.count ?? p.value), 0)
   return c
 }
-async function listen (kind, port) {
+async function listen (kind, port, tls) {
   const c = collector()
   if (kind === 'grpc') {
     const s = new grpc.Server(); const hex = o => { for (const k in o) { if (Buffer.isBuffer(o[k])) o[k] = o[k].toString('hex'); else if (o[k] && typeof o[k] === 'object') hex(o[k]) } return o }
@@ -54,10 +54,10 @@ async function listen (kind, port) {
       const def = loader.loadSync(file, { ...options, bytes: Buffer })[`opentelemetry.proto.collector.${name}.v1.${service}`]
       s.addService(def, { Export: (call, done) => { c.take(name, hex(call.request), call.metadata.getMap()); done(null, {}) } })
     }
-    await new Promise((res, rej) => s.bindAsync(`127.0.0.1:${port}`, grpc.ServerCredentials.createInsecure(), e => e ? rej(e) : res()))
+    await new Promise((res, rej) => s.bindAsync(`127.0.0.1:${port}`, tls ? grpc.ServerCredentials.createSsl(null, [{ private_key: tls.key, cert_chain: tls.cert }]) : grpc.ServerCredentials.createInsecure(), e => e ? rej(e) : res()))
   } else {
     const types = { '/v1/metrics': protobuf.parse(METRICS).root.lookupType('Request'), '/v1/traces': protobuf.parse(TRACES).root.lookupType('Request') }
-    const s = http.createServer((q, r) => { const b = []; q.on('data', d => b.push(d)); q.on('end', () => {
+    const s = (tls ? require('https') : http).createServer({ ...tls }, (q, r) => { const b = []; q.on('data', d => b.push(d)); q.on('end', () => {
       let body = Buffer.concat(b); c.gzip.push(q.headers['content-encoding']); if (q.headers['content-encoding'] === 'gzip') body = zlib.gunzipSync(body)
       const t = types[q.url]; const m = t.toObject(t.decode(body), { ...options, bytes: Array }); const hex = o => { for (const k of ['trace', 'id', 'parent', 'span']) if (Array.isArray(o[k])) o[k] = Buffer.from(o[k]).toString('hex') }
       if (q.url === '/v1/traces') for (const x of m.resources) for (const y of x.scopes) for (const z of y.items) { hex(z); z.links.forEach(hex) }
@@ -67,12 +67,22 @@ async function listen (kind, port) {
   }
   return c
 }
-function start (name, port, env, more = '') {
+function start (name, port, env, tls) {
   const file = `${dir}/${name}.yml`
   fs.writeFileSync(file, `config:\n  bind: 127.0.0.1:${port}\n  onlineMode: true\n  forceKeyAuthentication: false\n  quota: {connections: {enabled: false}, logins: {enabled: false}}\n  servers: {a: 127.0.0.1:${port + 1}}\n  try: [a]\n  auth: {sessionServerUrl: 'http://127.0.0.1:${port + 2}/hasJoined'}\napi: {enabled: true, bind: '127.0.0.1:${port + 3}'}\n`)
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OTEL_')))
-  const g = { out: '', code: null }; g.proc = spawn(gate, [file], { env: { ...clean, ...Object.fromEntries(Object.entries(env).map(([k, v]) => ['OTEL_' + k, v])) } }); kids.push(g.proc)
+  const g = { out: '', code: null }; const [bin, ...args] = tls ? trusting(gate, file) : [gate, file]; g.proc = spawn(bin, args, { env: { ...clean, ...Object.fromEntries(Object.entries(env).map(([k, v]) => ['OTEL_' + k, v])) } }); kids.push(g.proc)
   g.proc.stderr.on('data', d => { g.out += d }); g.proc.on('exit', c => { g.code = c ?? 'killed' }); return g
+}
+/** A certificate that only a gate started by `trusting` trusts, or nothing where that is impossible. */
+const ROOTS = '/etc/ssl/certs/ca-certificates.crt'; const trusting = (...cmd) => ['unshare', '-rm', 'sh', '-c', `mount --bind ${dir}/ca.pem ${ROOTS} && exec "$@"`, 'sh', ...cmd]
+function authority () {
+  if (process.platform !== 'linux' || !fs.existsSync(ROOTS)) return
+  const ssl = (...a) => execFileSync('openssl', a, { cwd: dir, stdio: 'pipe' }); const key = ['-newkey', 'rsa:2048', '-nodes']
+  ssl('req', '-x509', ...key, '-days', '2', '-subj', '/CN=Test', '-keyout', 'ca.key', '-out', 'ca.pem')
+  ssl('req', ...key, '-subj', '/CN=localhost', '-keyout', 'key.pem', '-out', 'request.pem'); fs.writeFileSync(`${dir}/san`, 'subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n')
+  ssl('x509', '-req', '-in', 'request.pem', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-days', '2', '-extfile', 'san', '-out', 'cert.pem')
+  const [bin, ...args] = trusting('true'); if (spawnSync(bin, args).status === 0) return { key: fs.readFileSync(`${dir}/key.pem`), cert: fs.readFileSync(`${dir}/cert.pem`) }
 }
 /** A server, a session server and a player who joins, looks around and leaves. */
 async function play (g, port) {
@@ -91,10 +101,10 @@ async function play (g, port) {
   return c
 }
 
-async function collected (kind, port) {
-  const col = await listen(kind, port + 4)
-  const env = { METRICS_ENABLED: 'true', TRACES_ENABLED: 'true', EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port + 4}`, EXPORTER_OTLP_INSECURE: 'true', EXPORTER_OTLP_HEADERS: 'x-key=secret', EXPORTER_OTLP_METRICS_PERIOD: '1s', RESOURCE_ATTRIBUTES: 'zone=eu', ...kind === 'http' ? { EXPORTER_OTLP_PROTOCOL: 'http/protobuf', SERVICE_NAME: 'mine' } : {} }
-  const g = start(kind, port, env)
+async function collected (kind, port, tls) {
+  const col = await listen(kind, port + 4, tls)
+  const env = { METRICS_ENABLED: 'true', TRACES_ENABLED: 'true', EXPORTER_OTLP_ENDPOINT: tls ? `https://localhost:${port + 4}` : `http://127.0.0.1:${port + 4}`, EXPORTER_OTLP_INSECURE: String(!tls), EXPORTER_OTLP_HEADERS: 'x-key=secret', EXPORTER_OTLP_METRICS_PERIOD: '1s', RESOURCE_ATTRIBUTES: 'zone=eu', ...kind === 'http' ? { EXPORTER_OTLP_PROTOCOL: 'http/protobuf', SERVICE_NAME: 'mine' } : {} }
+  const g = start(kind + (tls ? '-tls' : ''), port, env, tls)
   try {
     const c = await play(g, port); const J = { protocol: 'java' }
     const active = labels => col.sum('gate_active_connections', labels)
@@ -108,6 +118,7 @@ async function collected (kind, port) {
     need('durations', col.sum('gate_connection_duration_seconds') === 2 && col.sum('gate_connection_duration_seconds', { connection_kind: 'gameplay', outcome: 'closed' }) === 1)
     const M = col.metrics; const kindOf = n => [M[n].type, M[n].unit, M[n].monotonic ?? null, M[n].scope].join()
     need('kinds', kindOf('gate_connection_events_total') === 'sum,1,true,java/proxy' && kindOf('gate_active_connections') === 'sum,1,false,java/proxy' && kindOf('gate_network_bytes_total') === 'sum,By,true,java/proxy' && M.gate_connection_duration_seconds.type === 'histogram' && M['gate.player_count'].type === 'gauge', Object.keys(M).map(kindOf))
+    if (process.platform === 'linux') need('process', M['process.memory.usage'].points[0].value > 1e6 && M['process.cpu.time'].type === 'sum' && M['process.cpu.time'].points[0].value >= 0, M['process.memory.usage'])
     need('cumulative', Object.values(M).every(m => m.type === 'gauge' || m.temporality === 2)); const d = M.gate_connection_duration_seconds.points[0]; need('buckets', d.buckets.length === 16 && d.bounds.length === 15 && d.buckets.reduce((a, b) => a + b) === d.count, d)
     const rpc = M['rpc.server.call.duration'].points; need('calls', rpc.length === 2 && rpc.every(p => p.labels['rpc.method'] === 'minekube.gate.v1.GateService/GetPlayer' && p.labels['rpc.system.name'] === 'connectrpc') && rpc.find(p => p.labels['error.type'] === 'NOT_FOUND')?.count === 1, rpc)
     need('no names in metrics', !/Notch|127\.0\.0\.1|069a79f4/.test(JSON.stringify(M)))
@@ -124,7 +135,7 @@ async function collected (kind, port) {
     need('times', col.spans.every(s => s.ms >= 0 && s.ms < 60000 && Math.abs(s.end / 1e6 - Date.now()) < 60000)); need('one id each', new Set(col.spans.map(s => s.id)).size === col.spans.length)
     need('headers', col.headers.every(h => h['x-key'] === 'secret')); need('paths', col.paths.size === 2, [...col.paths]); if (kind === 'http') need('gzip', col.gzip.every(z => z === 'gzip'), col.gzip)
     need('no complaint', !g.out.includes('cannot send'), g.out)
-  } catch (e) { throw new Error(`${kind}: ${e.message}\n${g.out.slice(-1500)}`) }
+  } catch (e) { throw new Error(`${kind}${tls ? ' over TLS' : ''}: ${e.message}\n${g.out.slice(-1500)}`) }
 }
 async function silent (port) {
   const col = await listen('http', port + 4)
@@ -140,7 +151,13 @@ async function alone (port) {
   const c = await play(g, port); await until('complaint', () => g.out.includes('cannot send telemetry to 127.0.0.1:1')); need('player stays', !c.ended && !c.failed); c.end()
   g.proc.kill('SIGTERM'); await until('stopped', () => g.code !== null); need('still stops', g.code === 0, g.out)
 }
+/** Without the certificate of whoever signed for the collector, nothing is sent. */
+async function untrusted (port, tls) {
+  const col = await listen('grpc', port + 4, tls); const g = start('untrusted', port, { METRICS_ENABLED: 'true', EXPORTER_OTLP_ENDPOINT: `https://localhost:${port + 4}`, EXPORTER_OTLP_METRICS_PERIOD: '300ms' })
+  await until('complaint', () => g.out.includes(`cannot send telemetry to localhost:${port + 4}`)); need('nothing sent', col.calls === 0)
+}
 setTimeout(() => { console.log('FAIL telemetry: timeout'); stop(1) }, 60000)
 const base = +b0
-Promise.all([collected('grpc', base), collected('http', base + 5), silent(base + 10), alone(base + 15)])
+const tls = authority(); if (!tls) console.log('ok no TLS here: this system does not let a test choose whom to trust')
+Promise.all([...(tls ? [collected('grpc', base + 20, tls), collected('http', base + 25, tls), untrusted(base + 30, tls)] : []), collected('grpc', base), collected('http', base + 5), silent(base + 10), alone(base + 15)])
   .then(() => { console.log(`PASS telemetry (${steps} checks)`); stop(0) }, e => { console.log('FAIL telemetry ' + e.message); stop(1) })

@@ -17,7 +17,7 @@ priv struct Run {
 }
 
 /// Sends what `gate.proxy.Players.notes` tells, until `done` is set. What is left then goes out first.
-pub fn run(s: Settings, config: gate.config.Settings, done: std.sync.Atomic<bool>) needs { gate.proxy.Players, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+pub fn run(s: Settings, config: gate.config.Settings, done: std.sync.Atomic<bool>) needs { gate.proxy.Players, std.sys.Fs, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
     let ids = otel.IdGenerator.from_random() catch { _ => { std.Log.error("no random numbers for telemetry"); return } }
     let r = Run { trace: ids.next_trace_id(), start: ids.next_span_id(), proxy: ids.next_span_id(), began: std.sys.Clock.wall().ns.to_u64(), ids: move ids }
     let totals = Totals {}
@@ -40,7 +40,7 @@ pub fn run(s: Settings, config: gate.config.Settings, done: std.sync.Atomic<bool
             let wall = std.sys.Clock.wall().ns.to_u64()
             if s.metrics is .Some(t) && (over || now >= metrics_at) {
                 metrics_at = now + s.period_ms.to_u64() * 1_000_000
-                t.send(s.resource, .Metrics { request: totals.request(gauges(config), s.resource, r.began, wall) })
+                t.send(s.resource, .Metrics { request: totals.request(gauges(config), cpu_seconds(), s.resource, r.began, wall) })
             }
             if s.traces is .Some(t) {
                 if over { spans.append_move(r.own(wall)) }
@@ -61,17 +61,39 @@ pub fn run(s: Settings, config: gate.config.Settings, done: std.sync.Atomic<bool
     }
 }
 
-priv fn gauges(config: gate.config.Settings) -> Vec<(str, i64)> needs { gate.proxy.Players } {
+priv fn gauges(config: gate.config.Settings) -> Vec<(str, i64)> needs { gate.proxy.Players, std.sys.Fs } {
     let limit = if config.via is .Some(v) { v.max_dynamic } else { 0 }
     let servers = gate.proxy.Players.config().servers.clone()
     // Servers of the config share one program. Those that came later have one each, up to the limit.
     let added = servers.filter({ s => translated(s.way) && !config.proxy.servers.any({ c => c.name == s.name && c.address == s.address }) }).len()
-    [
+    let out = [
         ("gate.player_count", gate.proxy.Players.count().to_i64()),
         ("gate.registered_servers", servers.len().to_i64()),
         ("gate.vialite_dynamic_backends", (if limit > 0 { std.num.min(added, limit) } else { added }).to_i64()),
         ("gate.vialite_dynamic_backend_limit", limit.to_i64()),
     ].to_vec()
+    if memory(std.sys.Fs.read_text("/proc/self/status") ?? "") is .Some(bytes) { out.push(("process.memory.usage", bytes)) }
+    out
+}
+
+/// The memory a process takes, from what Linux tells about it.
+priv fn memory(status: str) -> Option<i64> {
+    for line in status.split("\n") {
+        let words = line.split_whitespace()
+        if words.len() == 3 && words[0] == "VmRSS:" { return .Some((std.num.parse_i64(words[1]) catch { _ => return .None }) * 1024) }
+    }
+    .None
+}
+
+priv fn cpu_seconds() -> Option<f64> needs { std.sys.Fs } { used(std.sys.Fs.read_text("/proc/self/stat") ?? "") }
+
+/// The time in user and system mode, which Linux counts in hundredths of a second.
+priv fn used(stat: str) -> Option<f64> {
+    // The name comes first, in brackets, and may have spaces.
+    let words = stat[(stat.rfind(")") ?? return .None) + 1..stat.len()].split_whitespace()
+    if words.len() < 13 { return .None }
+    let ticks = (std.num.parse_i64(words[11]) catch { _ => return .None }) + (std.num.parse_i64(words[12]) catch { _ => return .None })
+    .Some(ticks.to_f64() / 100.0)
 }
 
 priv fn translated(w: gate.proxy.Way) -> bool { match w { .Through(_) | .Soon | .Closed(_) => true, _ => false } }

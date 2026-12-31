@@ -60,7 +60,7 @@ test "equal labels are added up, and times fall into buckets" {
     t.took("gate_connection_duration_seconds", on.clone(), 0.5)
     t.took("gate_connection_duration_seconds", on.clone(), 7.0)
     let gauges: Vec<(str, i64)> = [("gate.player_count", 4)]
-    let r = t.request(gauges, otel.Resource.empty(), 1, 2)
+    let r = t.request(gauges, .None, otel.Resource.empty(), 1, 2)
     let metrics = r.resource_metrics[0].scope_metrics[0].metrics
     assert metrics.len() == 3
     let .Sum(sum) = metrics[0].data else { assert false; return }
@@ -68,4 +68,9 @@ test "equal labels are added up, and times fall into buckets" {
     let .Histogram(h) = metrics[1].data else { assert false; return }
     let p = h.data_points[0]
     assert p.count == 2 && p.sum == .Some(7.5) && p.bucket_counts[1] == 1 && p.bucket_counts[2] == 1
+}
+
+test "memory and time come from what Linux tells" {
+    assert memory("Name:\tgate\nVmRSS:\t    2048 kB\nThreads:\t3\n") == .Some(2097152) && memory("") is .None
+    assert used("7 (my (gate) x) S 1 7 7 0 -1 4194560 900 0 0 0 250 50 0 0 20 0 3") == .Some(3.0) && used("") is .None
 }
