@@ -53,12 +53,27 @@ func (c *chatHandler) queueCommandResult(
 	}
 	c.eventMgr.Fire(e)
 
-	c.player.chatQueue.QueuePacket(func(lastSeenMessages *chat.LastSeenMessages) *future.Future[proto.Packet] {
+	cq := c.player.currentChatQueue()
+	if cq == nil {
+		return
+	}
+	cq.QueuePacket(func(lastSeenMessages *chat.LastSeenMessages) *future.Future[proto.Packet] {
 		f := future.New[proto.Packet]()
 		go func() {
-			pkt := packetCreator(e, lastSeenMessages)
+			var pkt proto.Packet
+			defer func() {
+				// A panicking command executor must neither crash the process
+				// nor leave the queue head waiting on this future forever.
+				if r := recover(); r != nil {
+					pkt = nil
+				}
+				f.Complete(pkt)
+			}()
+			if cq.closed.Load() || !c.player.Active() {
+				return
+			}
+			pkt = packetCreator(e, lastSeenMessages)
 			// TODO log command execution
-			f.Complete(pkt)
 		}()
 		return f
 	}, timestamp, lastSeenMessages)
