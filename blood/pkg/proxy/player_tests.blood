@@ -1,0 +1,132 @@
+namespace gate.proxy
+
+/// A player on the server of link 0, with the world loaded.
+priv fn playing(protocol: i32) -> Session {
+    let s = Session.new(Address { worker: 0, slot: 0, turn: 1 }, "127.0.0.1", 0)
+    s.client = Conn.new(.ServerBound, protocol, .Play)
+    s.links[0].conn = Conn.new(.ClientBound, protocol, .Play)
+    s.links[0].stage = .Play
+    s.links[0].joined = true
+    s.current = .Some(0)
+    s.joined = true
+    s.stage = .Online
+    s.player.protocol = protocol
+    s
+}
+
+/// What `c` has to send, as the packets of `state`.
+priv fn sent(mut c: Conn, state: gate.proto.ids.State) -> Vec<gate.proto.ids.Kind> {
+    let side = if c.side == .ServerBound { gate.proto.ids.Side.ClientBound } else { gate.proto.ids.Side.ServerBound }
+    let table = gate.proto.ids.Table.new(state, side, c.protocol)
+    let d = gate.proto.frame.Decoder.new(gate.proto.frame.MAX_FROM_SERVER)
+    d.feed(c.tx.view_of())
+    c.tx.clear()
+    let out: Vec<gate.proto.ids.Kind> = []
+    while (try d.next()) is .Ok(.Some(p)) {
+        let r = gate.proto.wire.Reader.new(p.view_of())
+        if table.kind(r.varint() ?? -1) is .Some(k) { out.push(k) }
+    }
+    out
+}
+
+priv fn message(s: str) -> Action { .ActionBar { text: gate.proto.text.Text.plain(s) } }
+
+test "actions wait until the player is in a world" {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.Log.Null } {
+        let s = playing(765)
+        s.act(message("now"))
+        assert sent(mut s.client, .Play) == [.TitleActionbar]
+        s.links[0].joined = false
+        s.act(message("later"))
+        s.act(.OfferPack { pack: gate.proto.play.Pack { url: "http://p" } })
+        assert sent(mut s.client, .Play).is_empty()
+        // Packs can be offered while the client configures.
+        s.configuring()
+        assert sent(mut s.client, .Config) == [.ResourcePackRequest]
+        s.client.sends = .Play
+        s.links[0].joined = true
+        s.freshen(false, true)
+        assert sent(mut s.client, .Play) == [.TitleActionbar] && s.features.later.is_empty()
+    }
+}
+
+test "tab lists end with the server, unless it only reconfigures" {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.Log.Null } {
+        let s = playing(765)
+        let t = gate.proto.text.Text.plain("x")
+        s.act(.TabList { header: t.clone(), footer: t.clone() })
+        assert s.features.tabs.is_some()
+        let _ = sent(mut s.client, .Play)
+        s.freshen(true, false)
+        assert sent(mut s.client, .Play) == [.HeaderAndFooter] && s.features.tabs.is_some()
+        s.freshen(false, false)
+        assert sent(mut s.client, .Play) == [.HeaderAndFooter] && s.features.tabs.is_none()
+    }
+}
+
+test "an answer about data packs reaches only the server that asked" {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, gate.proxy.Players.Live, std.Log.Null } {
+        let key = gate.crypto.KeyPair.generate(1024)?
+        let none: Vec<u8> = []
+        let fixed = Fixed { config: Config {}, key, instance: gate.proto.wire.Uuid {}, mojang: none }
+        let s = playing(766)
+        s.links[0].conn.enter(.Config)
+        s.links[1].conn = Conn.new(.ClientBound, 766, .Config)
+        assert !s.from_server(fixed, 0, .KnownPacks, [0u8])?
+        assert !s.from_server(fixed, 1, .KnownPacks, [0u8])?
+        s.drop_link(0)
+        assert s.from_client(.KnownPacks, [0u8])?
+        assert sent(mut s.links[1].conn, .Config).is_empty()
+        assert s.from_client(.KnownPacks, [0u8])?
+        assert sent(mut s.links[1].conn, .Config) == [.KnownPacks]
+    }
+}
+
+test "an open bundle is closed once" {
+    provide { gate.crypto.Sys } {
+        let s = playing(765)
+        s.features.bundle = true
+        s.close_bundle()
+        s.close_bundle()
+        assert sent(mut s.client, .Play) == [.BundleDelimiter]
+    }
+}
+
+test "the join packet of 26.2 says whether the proxy checks accounts" {
+    let s = playing(776)
+    s.player.online = true
+    assert s.join_packet([1u8, 2, 0, 0]) == [1u8, 2, 1, 0]
+    s.player.online = false
+    assert s.join_packet([1u8, 2, 1, 1]) == [1u8, 2, 0, 1]
+    assert playing(775).join_packet([1u8, 2, 1, 1]) == [1u8, 2, 1, 1]
+}
+
+test "brands are read with and without a length" {
+    assert brand_of([3u8, 'f', 'o', 'o'], 47) == "foo" && brand_of(std.bytes.of_str("foo").view_of(), 47) == "foo" && brand_of(std.bytes.of_str("foo").view_of(), 5) == "foo"
+    assert brand_of([200u8, 200], 47) == ""
+}
+
+/// Lets everybody in unchecked, although the proxy checks accounts.
+priv layer Guests: Events { fn pre_login(_player: Player) -> Entry { Entry.Offline } }
+
+test "a guest cannot take the name of a checked player" {
+    provide { gate.crypto.Sys, Guests, gate.proxy.Players.Live, std.Log.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let key = gate.crypto.KeyPair.generate(1024)?
+        let none: Vec<u8> = []
+        let fixed = Fixed { config: Config { reserve_online_names: true, reserved_names: ["Jeb"] }, key, instance: gate.proto.wire.Uuid {}, mojang: none }
+        let owner = gate.proto.wire.Uuid { hi: 1, lo: 1 }
+        assert Hub.enter(owner, "Notch", Address { worker: 0, slot: 9, turn: 9 }) is .None
+        Hub.vouch(owner)
+        for name in ["notch", "jeb"] {
+            let s = Session.new(Address { worker: 0, slot: 1, turn: 1 }, "127.0.0.1", 0)
+            s.client = Conn.new(.ServerBound, 340, .Login)
+            s.stage = .Start
+            let b = std.bytes.Bytes.new()
+            gate.proto.wire.put_varint(mut b, 0)
+            gate.proto.wire.put_str(mut b, name)
+            s.on_client(fixed, b.view_of())
+            assert s.client.closing && std.text.from_utf8(s.client.tx.clone().into_vec())?.contains("reserved for its authenticated owner")
+        }
+        assert Hub.online() == 1
+    }
+}

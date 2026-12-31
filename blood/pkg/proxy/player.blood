@@ -78,7 +78,7 @@ fn Session.catch_up(mut s: Session) needs { Events, gate.crypto.Sys, std.Log } {
     for a in move later { s.act(move a) }
 }
 
-priv fn Session.perform(mut s: Session, move action: Action) needs { Events, gate.crypto.Sys, std.Log } fails { gate.proto.text.Error } {
+priv fn Session.perform(mut s: Session, move action: Action) needs { Events, gate.crypto.Sys } fails { gate.proto.text.Error } {
     let p = s.client.protocol
     let b = std.bytes.Bytes.new()
     match move action {
@@ -158,12 +158,12 @@ fn Session.close_bundle(mut s: Session) needs { gate.crypto.Sys } {
 
 // Resource packs
 
-priv fn Session.offer(mut s: Session, move offer: Offer) needs { Events, gate.crypto.Sys, std.Log } {
+priv fn Session.offer(mut s: Session, move offer: Offer) needs { Events, gate.crypto.Sys } {
     let _ = s.run_steps(s.features.packs.offer(move offer, s.client.protocol))
 }
 
 /// Answers whether the client's packet should go on to the current server.
-priv fn Session.run_steps(mut s: Session, move steps: Vec<PackStep>) -> bool needs { Events, gate.crypto.Sys, std.Log } {
+priv fn Session.run_steps(mut s: Session, move steps: Vec<PackStep>) -> bool needs { Events, gate.crypto.Sys } {
     let pass = false
     let p = s.client.protocol
     for step in steps {
@@ -189,7 +189,7 @@ priv fn Session.tell(mut s: Session, to: Asker, kind: gate.proto.ids.Kind, body:
     if s.links[to.link].attempt == to.attempt { s.links[to.link].conn.send(kind, body) }
 }
 
-priv fn Session.server_pack(mut s: Session, i: u64, body: [u8]) needs { Events, gate.crypto.Sys, std.Log } fails { gate.proto.wire.Error } {
+priv fn Session.server_pack(mut s: Session, i: u64, body: [u8]) needs { Events, gate.crypto.Sys } fails { gate.proto.wire.Error } {
     let p = s.client.protocol
     let r = gate.proto.wire.Reader.new(body)
     let pack = gate.proto.play.Pack.decode(mut r, p)?
@@ -235,7 +235,7 @@ priv fn Session.cookie(mut s: Session, body: [u8]) -> bool needs { Events, gate.
 // Packets both states know
 
 /// Handles a packet of link `i` that needs more than passing on. Answers whether that was all.
-fn Session.from_server(mut s: Session, fixed: Fixed, i: u64, kind: gate.proto.ids.Kind, body: [u8]) -> bool needs { Events, Hub, gate.crypto.Sys, std.Log } fails { gate.proto.wire.Error } {
+fn Session.from_server(mut s: Session, fixed: Fixed, i: u64, kind: gate.proto.ids.Kind, body: [u8]) -> bool needs { Events, Hub, gate.crypto.Sys } fails { gate.proto.wire.Error } {
     let p = s.client.protocol
     let r = gate.proto.wire.Reader.new(body)
     let from = Asker { link: i, attempt: s.links[i].attempt }
@@ -271,7 +271,7 @@ fn Session.from_server(mut s: Session, fixed: Fixed, i: u64, kind: gate.proto.id
 }
 
 /// The same for a packet of the client.
-fn Session.from_client(mut s: Session, kind: gate.proto.ids.Kind, body: [u8]) -> bool needs { Events, gate.crypto.Sys, std.Log } fails { gate.proto.wire.Error } {
+fn Session.from_client(mut s: Session, kind: gate.proto.ids.Kind, body: [u8]) -> bool needs { Events, gate.crypto.Sys } fails { gate.proto.wire.Error } {
     let r = gate.proto.wire.Reader.new(body)
     match kind {
         .ClientSettings => s.player.settings = gate.proto.play.Settings.decode(mut r, s.client.protocol)?,
