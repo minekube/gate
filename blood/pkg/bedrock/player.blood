@@ -1,0 +1,48 @@
+/// Who a Bedrock player is on Java servers.
+namespace gate.bedrock
+
+/// Knows linked accounts and skins of Bedrock players.
+priv const API: str = "https://api.geysermc.org/v2"
+priv const TIMEOUT_MS: u64 = 10_000
+
+@derive(std.Json)
+priv struct Link { java_id: str = "", java_name: str = "" }
+
+@derive(std.Json)
+priv struct Skin { value: str = "", signature: str = "" }
+
+/// The player's Java account if they linked one, or else the id and name `c` gives them. Asks
+/// Geyser's service for the link and the skin, and does without when it does not answer.
+pub fn Config.profile(c: Config, b: gate.proxy.Bedrock) -> gate.proxy.Profile needs { http.Client, std.Log } {
+    let linked: Option<gate.proxy.Profile> = if c.link_accounts { linked_account(b) } else { .None }
+    if c.link_accounts && linked.is_none() { linked = ask_link(b.xuid) }
+    let p = linked ?? gate.proxy.Profile { id: if c.floodgate_ids { b.floodgate_id() } else { b.gate_id() }, name: c.username(b.name) }
+    p.name = java_name(p.name, c.keep_dot)
+    if ask("$API/skin/${b.xuid}") is .Some(answer) {
+        let skin: Option<Skin> = try std.json.decode<Skin>(answer)
+        if skin is .Some(s) { if !s.value.is_empty() { p.properties.push(gate.proto.login.Property { name: "textures", value: s.value.clone(), signature: s.signature.clone() }) } }
+    }
+    p
+}
+
+priv fn ask_link(xuid: i64) -> Option<gate.proxy.Profile> needs { http.Client, std.Log } {
+    let answer = ask("$API/link/bedrock/$xuid")?
+    let link: Option<Link> = try std.json.decode<Link>(answer)
+    let l = link?
+    let id: Option<gate.proto.wire.Uuid> = try gate.proto.wire.Uuid.parse(l.java_id)
+    let id = id?
+    if id.is_nil() || l.java_name.is_empty() { .None } else { .Some(gate.proxy.Profile { id, name: l.java_name.clone() }) }
+}
+
+/// The answer to a GET, or `.None` when there is none. The log does not say who it was about.
+priv fn ask(url: str) -> Option<str> needs { http.Client, std.Log } {
+    let request = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: TIMEOUT_MS }).with_max_response_bytes(1_048_576)
+    match (try http.Client.execute(request)) {
+        .Ok(r) => {
+            if r.status == 200 { return .Some(std.text.from_utf8_lossy(r.bytes())) }
+            std.Log.debug("Geyser's service answered with status ${r.status}")
+        },
+        .Err(_) => std.Log.debug("Geyser's service did not answer"),
+    }
+    .None
+}

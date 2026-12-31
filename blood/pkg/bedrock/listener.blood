@@ -1,0 +1,149 @@
+/// The listener for Geyser. It finds out who a player is and hands the connection to the proxy.
+namespace gate.bedrock
+
+/// Each worker brings in one player at a time, which may take as long as asking for their skin.
+priv const WORKERS: u64 = 64
+/// How long Geyser may take to say who is there.
+priv const PATIENCE: std.time.Duration = std.time.seconds(10)
+priv const MAX_HANDSHAKE: i32 = 65536
+
+/// A connection that is not passed on.
+priv enum Refused {
+    /// It ended or took too long.
+    Gone,
+    /// For the log.
+    Bad { why: str },
+}
+
+priv fn open(address: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let local = if address.starts_with("localhost:") { "127.0.0.1${address[9..address.len()]}" } else if address.starts_with(":") { "[::]$address" } else { address.clone() }
+    let a = std.sys.SocketAddr.parse(local) catch { _ => fail std.sys.io(.Invalid, address) }
+    std.sys.Net.listen(a, std.sys.ListenOptions { v6_only: if a.is_v6() { .Some(false) } else { .None } })?
+}
+
+/// Takes players from `listener` until the task is cancelled.
+priv fn take_players(listener: std.os.Fd, c: Config, key: Key) needs { gate.proxy.Players, http.Client, std.os.Libc, std.sys.Net, std.Log, std.tasks.Tasks } {
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..WORKERS { tasks.push_linear(fork { work(listener, c, key) }) }
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => std.tasks.Task.join_ok(move t) }
+    }
+}
+
+priv fn work(listener: std.os.Fd, c: Config, key: Key) needs { gate.proxy.Players, http.Client, std.os.Libc, std.sys.Net, std.Log, std.tasks.Tasks } {
+    while !std.tasks.scope_cancelled() {
+        let fd: std.os.Fd = match (try std.sys.Net.accept(listener)) {
+            .Ok(fd) => move fd,
+            .Err(e) => {
+                if !std.tasks.scope_cancelled() { std.Log.error("cannot accept Geyser's connections: $e") }
+                let _ = try std.tasks.sleep(std.time.seconds(1))
+                continue
+            },
+        }
+        let (address, port) = gate.proxy.peer(fd)
+        match (try meet(fd, gate.proxy.Origin { address, port }, c, key)) {
+            .Ok((read, origin)) => gate.proxy.Players.adopt(move fd, move read, move origin),
+            .Err(e) => {
+                if e is .Bad { why } {
+                    std.Log.info("refused a Bedrock player: $why")
+                    send(fd, refusal("Failed to read bedrock hostname"))
+                }
+                std.sys.Net.close_quiet(move fd)
+            },
+        }
+    }
+}
+
+/// Reads the start of a connection from `origin`. Answers what the proxy should read first, and who
+/// it is.
+priv fn meet(fd: std.os.Fd, move origin: gate.proxy.Origin, c: Config, key: Key) -> (Vec<u8>, gate.proxy.Origin) needs { gate.proxy.Players, http.Client, std.sys.Net, std.Log, std.tasks.Tasks } fails { Refused } {
+    let settings = gate.proxy.Players.config()
+    let rx = std.bytes.Bytes.new()
+    let start = 0u64
+    loop {
+        read(fd, mut rx)?
+        match gate.proxy.sender(rx.view_of(), origin.address, settings.trusted_proxies) {
+            .Partial => continue,
+            .Peer { size } => start = size,
+            .Named { size, address, port } => {
+                start = size
+                origin.address = address.clone()
+                origin.port = port
+            },
+            .Refused { why } => fail .Bad { why: "${origin.address} $why. Is it missing in proxyProtocolTrustedProxies?" },
+        }
+        break
+    }
+    rx.consume(start)
+    let size = packet_size(rx.view_of())?
+    while size is .None {
+        read(fd, mut rx)?
+        size = packet_size(rx.view_of())?
+    }
+    let size = size ?? 0
+    let h = handshake(rx.view_of()[0..size])?
+    // Only looks at the status, or somebody else decides who this is.
+    if h.next == 1 || !settings.routes.is_empty() { return (rx.into_vec(), move origin) }
+    let (host, b) = key.read_host(h.host) catch { e => fail Refused.Bad { why: match e {
+        .Missing => "Geyser did not say who it is. Its auth-type must be floodgate",
+        .Unreadable => "who it is cannot be read. Geyser must have the same Floodgate key",
+        .BadFields => "Geyser said something unknown about it",
+    } } }
+    h.host = host
+    origin.profile = .Some(c.profile(b))
+    origin.bedrock = .Some(b)
+    let body = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut body, 0)
+    h.encode(mut body)
+    let out = std.bytes.Bytes.new()
+    gate.proto.wire.put_bytes(mut out, body.view_of())
+    out.push_bytes(rx.view_of()[size..rx.len()])
+    ((move out).into_vec(), move origin)
+}
+
+/// The length of the first packet with its header, once all of it is there.
+priv fn packet_size(data: [u8]) -> Option<u64> fails { Refused } {
+    let r = gate.proto.wire.Reader.new(data)
+    let len = r.varint() catch {
+        gate.proto.wire.Error.Eof => return .None,
+        _ => fail Refused.Bad { why: "it sent no handshake" },
+    }
+    if len < 1 || len > MAX_HANDSHAKE { fail .Bad { why: "it sent no handshake" } }
+    let size = r.position() + len.to_u64()
+    if data.len() < size { .None } else { .Some(size) }
+}
+
+priv fn handshake(packet: [u8]) -> gate.proto.login.Handshake fails { Refused } {
+    let r = gate.proto.wire.Reader.new(packet)
+    // The first number is the packet's length.
+    let read = try { (r.varint()?, r.varint()?, gate.proto.login.Handshake.decode(mut r)?) }
+    match read {
+        .Ok((_, 0, h)) => h,
+        _ => fail .Bad { why: "it sent no handshake" },
+    }
+}
+
+/// The packet that shows `why` to somebody who logs in.
+priv fn refusal(why: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut b, 0)
+    gate.proto.wire.put_str(mut b, gate.proto.text.Text.plain(why).json)
+    let out = std.bytes.Bytes.new()
+    gate.proto.wire.put_bytes(mut out, b.view_of())
+    (move out).into_vec()
+}
+
+/// Adds what comes next to `rx`.
+priv fn read(fd: std.os.Fd, mut rx: std.bytes.Bytes) needs { std.sys.Net, std.tasks.Tasks } fails { Refused } {
+    let more = with_timeout(PATIENCE) {
+        let b = std.bytes.Bytes.new()
+        let _ = try std.sys.Net.recv(fd, mut b)
+        b
+    } catch { _ => fail Refused.Gone }
+    if more.is_empty() { fail .Gone }
+    rx.push_bytes(more.view_of())
+}
+
+priv fn send(fd: std.os.Fd, data: Vec<u8>) needs { std.sys.Net, std.tasks.Tasks } {
+    with_timeout(PATIENCE) { let _ = try std.sys.Net.send(fd, data.view_of()) } catch { _ => {} }
+}

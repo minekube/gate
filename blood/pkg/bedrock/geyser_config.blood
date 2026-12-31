@@ -1,0 +1,139 @@
+/// The config Geyser gets when the proxy runs it, and the ports that takes.
+namespace gate.bedrock
+
+priv const PORT: i64 = 19132
+priv const LAST_PORT: i64 = 65535
+
+/// A port Geyser is about to use.
+@derive(Eq, Show)
+priv struct Port { number: u16, tcp: bool, purpose: str, key: str }
+
+/// What Geyser listens on.
+struct Listener { address: str, ports: Vec<Port>, raknet_only: bool }
+
+/// The text of `config.yml`, as JSON, which is YAML too, and what Geyser listens on then.
+priv fn geyser_config(listen: str, key: str, overrides: str) -> (str, Listener) fails { Broken } {
+    let (host, port) = dial(listen)
+    let w = std.json.Writer.new()
+    w.object { mut o =>
+        o.field_i64("config-version", 4)
+        o.field_object("remote") { mut r =>
+            r.field_str("address", host)
+            r.field_u64("port", port.to_u64())
+            r.field_str("auth-type", "floodgate")
+            r.field_bool("forward-hostname", true)
+        }
+        o.field_object("advanced") { mut a => a.field_object("java") { mut j => j.field_bool("use-haproxy-protocol", true) } }
+        o.field_str("floodgate-key-file", key)
+    }
+    let own = std.json.Value.parse(overrides) catch { _ => fail Broken { why: "bedrock.managed.configOverrides is no JSON" } }
+    if !own.is_object() { fail Broken { why: "bedrock.managed.configOverrides must have keys and values" } }
+    let config = merged(parsed((move w).finish()), own)
+    // Newer versions of Geyser call it so. With both, one would replace the other.
+    if config.get_view("java") is .Some(java) { config = merged(without(config, "java"), member("remote", java)) }
+    let (bedrock, l) = listener(config)?
+    (merged(config, member("bedrock", bedrock)).encode(), l)
+}
+
+/// Fills in what `config.bedrock` leaves out: both ways in, for older and newer clients.
+priv fn listener(config: std.json.Value) -> (std.json.Value, Listener) fails { Broken } {
+    let none = parsed("{}")
+    let b = config.get_view("bedrock") ?? none
+    if !b.is_object() && !b.is_null() { fail bad("bedrock must have keys and values") }
+    let address = text(b, "address")? ?? "0.0.0.0"
+    let port = port_of(b, "port")? ?? PORT
+    let transport = (text(b, "transport")? ?? "both").lower()
+    if transport != "both" && transport != "nethernet" && transport != "raknet" { fail bad("bedrock.transport must be both, nethernet or raknet, not \"$transport\"") }
+    let webrtc = port_of(b, "webrtc-port")?
+    if transport == "both" {
+        if webrtc is .None {
+            if port == LAST_PORT { fail bad("bedrock.port $port leaves no room for the next one, so set bedrock.webrtc-port") }
+            webrtc = .Some(port + 1)
+        }
+        if webrtc == .Some(port) { fail bad("bedrock.webrtc-port and bedrock.port must differ") }
+    }
+    let out = std.json.Writer.new()
+    out.object { mut o =>
+        o.field_str("transport", transport)
+        if transport == "both" { o.field_i64("webrtc-port", webrtc ?? 0) }
+    }
+    let l = Listener { address, ports: [], raknet_only: transport == "raknet" }
+    if transport != "nethernet" { l.ports.push(Port { number: port.to_u16(), tcp: false, purpose: "players", key: "port" }) }
+    if transport != "raknet" {
+        l.ports.push(Port { number: (webrtc ?? port).to_u16(), tcp: false, purpose: "players of newer versions", key: "webrtc-port" })
+        let s = b.get_view("signaling") ?? none
+        let mode = (text(s, "mode")? ?? "builtin").lower()
+        if mode == "builtin" || mode == "hybrid" {
+            l.ports.push(Port { number: (port_of(s, "port")? ?? port).to_u16(), tcp: true, purpose: "newer versions that look for a way in", key: "signaling.port" })
+        }
+    }
+    (parsed((move out).finish()), l)
+}
+
+priv fn bad(why: str) -> Broken { Broken { why: "bedrock.managed.configOverrides: $why" } }
+
+priv fn text(v: std.json.Value, key: str) -> Option<str> fails { Broken } {
+    let .Some(x) = v.get_view(key) else { return .None }
+    if x.is_null() { return .None }
+    let .Some(s) = x.as_str() else { fail bad("bedrock.$key must be text") }
+    let s = s.trim().clone()
+    if s.is_empty() { .None } else { .Some(s) }
+}
+
+priv fn port_of(v: std.json.Value, key: str) -> Option<i64> fails { Broken } {
+    let .Some(x) = v.get_view(key) else { return .None }
+    if x.is_null() { return .None }
+    let typed: Option<i64> = if x.as_str() is .Some(s) { try std.num.parse_i64(s.trim()) } else { x.as_i64() }
+    let n = typed ?? 0
+    if n < 1 || n > LAST_PORT { fail bad("bedrock.$key must be a port") }
+    .Some(n)
+}
+
+/// JSON this file wrote itself.
+priv fn parsed(json: str) -> std.json.Value { std.json.Value.parse(json) catch { _ => std.json.Value.Null } }
+
+priv fn member(key: str, v: std.json.Value) -> std.json.Value {
+    let w = std.json.Writer.new()
+    w.object { mut o => put(mut o, key, v) }
+    parsed((move w).finish())
+}
+
+priv fn put(mut o: std.json.Writer, key: str, v: std.json.Value) {
+    o.key(key)
+    let _ = try o.raw(v.encode())
+}
+
+priv fn without(v: std.json.Value, key: str) -> std.json.Value {
+    let w = std.json.Writer.new()
+    w.object { mut o =>
+        if v is .Object { keys, values } { for i in 0..keys.len() { if keys[i] != key { put(mut o, keys[i], values[i]) } } }
+    }
+    parsed((move w).finish())
+}
+
+/// `base` with the members of `over`. Objects in both are merged the same way.
+priv fn merged(base: std.json.Value, over: std.json.Value) -> std.json.Value {
+    let w = std.json.Writer.new()
+    put_merged(mut w, base, over)
+    parsed((move w).finish())
+}
+
+priv fn put_merged(mut w: std.json.Writer, base: std.json.Value, over: std.json.Value) {
+    if !base.is_object() || !over.is_object() {
+        let _ = try w.raw(over.encode())
+        return
+    }
+    w.begin_object()
+    if base is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if over.get_view(keys[i]) is .Some(x) {
+                w.key(keys[i])
+                put_merged(mut w, values[i], x)
+            } else { put(mut w, keys[i], values[i]) }
+        }
+    }
+    if over is .Object { keys, values } {
+        for i in 0..keys.len() { if base.get_view(keys[i]) is .None { put(mut w, keys[i], values[i]) } }
+    }
+    w.end_object()
+}

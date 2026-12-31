@@ -1,0 +1,205 @@
+/// Runs Geyser, or a program that does the same, next to the proxy.
+namespace gate.bedrock
+
+/// How long it may take to get ready: the first start may load a lot.
+priv const READY_MS: u64 = 600_000
+priv const HEALTH_NS: u64 = 30_000_000_000
+priv const MAX_MISSES: u64 = 3
+priv const SMALL_HEAP: [str; 13] = [
+    "-XX:MaxHeapFree=4m", "-XX:+CollectYoungGenerationSeparately", "-XX:ActiveProcessorCount=1", "-XX:MaxDirectMemorySize=64m",
+    "-Dio.netty.maxDirectMemory=67108864", "-Dio.netty.allocator.type=unpooled", "-Dio.netty.allocator.numHeapArenas=1",
+    "-Dio.netty.allocator.numDirectArenas=1", "-Dio.netty.eventLoopThreads=2", "-Dio.netty.recycler.maxCapacityPerThread=0",
+    "-Dio.netty.leakDetection.level=disabled", "-Djava.util.concurrent.ForkJoinPool.common.parallelism=1", "-Dlog4j2.disableJmx=true",
+]
+
+/// What the environment says. Read it in `main`, because tasks cannot.
+pub struct Here {
+    pub geyserite: gate.native.Here = gate.native.Here {},
+    pub geyserlite: gate.native.Here = gate.native.Here {},
+    /// The folder the proxy runs in, for programs that run in another one.
+    pub folder: str = "",
+    pub temp: str = "",
+}
+
+pub fn Here.look(c: Config) -> Here needs { std.sys.Env, std.sys.Fs, std.sys.FsSys } {
+    let .Some(m) = c.managed else { return Here {} }
+    let h = Here { geyserite: gate.native.Here.look("geyserite"), geyserlite: gate.native.Here.look("geyserlite"), folder: std.sys.cwd() ?? "", temp: std.sys.temp_dir() }
+    // A program may be given by name only.
+    if !m.geyserite.binary.is_empty() { h.geyserite.path = std.sys.which(m.geyserite.binary, .BinaryOnly) ?? m.geyserite.binary.clone() }
+    if !m.geyserlite.binary.is_empty() { h.geyserlite.path = std.sys.which(m.geyserlite.binary, .BinaryOnly) ?? m.geyserlite.binary.clone() }
+    h
+}
+
+/// `path` as seen from any folder.
+priv fn Here.whole(h: Here, path: str) -> str { if std.path.is_abs(path) || h.folder.is_empty() { path.clone() } else { std.path.join(h.folder, path) } }
+
+/// Lets Bedrock players in until the task is cancelled, and runs Geyser if the config says so.
+pub fn serve(c: Config, here: Here) needs { gate.proxy.Players, http.Client, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } fails { Broken } {
+    if c.managed is .Some(_) { make_key(c.key_path)? }
+    let raw = std.sys.Fs.read(c.key_path) catch { e => fail Broken { why: "cannot read the Floodgate key ${c.key_path}: ${e.kind}" } }
+    let .Some(key) = Key.new(raw.view_of()) else { fail Broken { why: "the Floodgate key ${c.key_path} must have 16 or 32 bytes" } }
+    let listener = open(c.listen) catch { e => fail Broken { why: "cannot listen for Geyser on ${c.listen}: ${e.kind}" } }
+    defer std.sys.Net.close_quiet(move listener)
+    std.Log.info("listening for Geyser on ${c.listen}")
+    scope {
+        let players = fork { take_players(listener, c, key) }
+        let ended: Result<(), Broken> = if c.managed is .Some(m) { try run_geyser(c, m, here) } else { .Ok(()) }
+        if ended.is_err() { std.tasks.Task.cancel(move players) } else { std.tasks.Task.join_ok(move players) }
+        ended?
+    }
+}
+
+/// Makes the key that Geyser and the proxy share, if there is none yet.
+priv fn make_key(path: str) needs { std.sys.Fs, std.sys.Random, std.Log } fails { Broken } {
+    if std.sys.Fs.exists(path) ?? false { return }
+    let key = std.sys.Random.bytes(16) catch { _ => fail Broken { why: "there are no random bytes for the Floodgate key" } }
+    let folder = std.path.parent(path) ?? ""
+    if !folder.is_empty() { let _ = try std.sys.Fs.make_dir_all(folder) }
+    write(path, key.view_of(), 0o600) catch { e => fail Broken { why: "cannot write the Floodgate key $path: ${e.kind}" } }
+    std.Log.info("made the Floodgate key $path")
+}
+
+priv fn write(path: str, data: [u8], mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.AtomicFile.create(path, mode)?
+    if (try std.sys.AtomicFile.write_all(f, data)) is .Err(e) {
+        std.sys.AtomicFile.abort(move f)
+        fail e
+    }
+    std.sys.AtomicFile.commit(move f)?
+}
+
+priv fn run_geyser(c: Config, m: Managed, here: Here) needs { http.Client, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } fails { Broken } {
+    let (text, listener) = geyser_config(c.listen, here.whole(c.key_path), m.overrides)?
+    listener.check()?
+    if listener.raknet_only { std.Log.warn("bedrock.managed.configOverrides.bedrock.transport is raknet, which Geyser no longer has. Newer versions of Bedrock Edition cannot join") }
+    let (engine, path) = m.program(here)?
+    let p = gate.native.Program { name: "$engine".lower(), path: here.whole(path), ready_ms: READY_MS, ready_line: "Done (" }
+    match engine {
+        .Java => {
+            p.folder = m.java.folder.clone()
+            p.path = m.java.java.clone()
+            p.args = ["-jar", JAR, "--nogui", "--config", "config.yml"]
+            p.args.append_cloned(m.java.args)
+        },
+        .Geyserlite => {
+            let mark = std.sys.Random.bytes(8) catch { _ => fail Broken { why: "there are no random bytes for a folder's name" } }
+            p.folder = std.path.join(here.temp, "gate-geyserlite-${std.enc.hex_str(mark.view_of())}")
+            p.args = ["--nogui"]
+            if m.geyserlite.args.is_empty() { for a in SMALL_HEAP { p.args.push(a.clone()) } } else { p.args.append_cloned(m.geyserlite.args) }
+        },
+        _ => {
+            p.folder = m.geyserite.folder.clone()
+            p.args = ["--nogui"]
+            if !m.geyserite.memory.is_empty() { p.args.push("-DgeyserMemoryLimit=${m.geyserite.memory}") }
+            p.args.append_cloned(m.geyserite.args)
+        },
+    }
+    if (try prepare(p.folder, text)) is .Err(e) {
+        // The proxy may run in a folder it cannot write to, as in a container.
+        if engine != .Geyserite || p.folder != GEYSERITE_FOLDER || here.geyserite.cache.is_empty() { fail Broken { why: "cannot write to the folder ${p.folder}: ${e.kind}" } }
+        p.folder = std.path.join(here.geyserite.cache, "geyserite-data")
+        prepare(p.folder, text) catch { e => fail Broken { why: "cannot write to the folder ${p.folder}: ${e.kind}" } }
+        std.Log.warn("cannot write to $GEYSERITE_FOLDER, so Geyserite uses ${p.folder}. Keep it, or set bedrock.managed.geyserite.dataDir")
+    }
+    defer if engine == .Geyserlite { let _ = try std.sys.Fs.remove_tree(p.folder) }
+    let started = false
+    while !std.tasks.scope_cancelled() {
+        let news = std.sync.Channel.new<gate.native.State>(0)
+        let ended: Result<(), Broken> = try once(p, news, engine == .Geyserite, mut started)
+        std.sync.Channel.release(move news)
+        ended?
+    }
+}
+
+/// Runs `p` until it has to be started anew although it runs.
+priv fn once(p: gate.native.Program, news: std.sync.Channel<gate.native.State>, has_health: bool, mut started: bool) needs { std.sys.Clock, std.sys.Process, std.Log, std.tasks.Tasks } fails { Broken } {
+    scope {
+        let run = fork { p.run(|| -> bool { false }, { s => let _ = std.sync.Channel.try_send(news, s.clone()) }) }
+        let ended: Result<(), Broken> = try watch(p, news, has_health, mut started)
+        std.tasks.Task.cancel(move run)
+        ended?
+    }
+}
+
+/// Makes the folder a program runs in, with the files it needs.
+priv fn prepare(folder: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(folder)? {
+        let above = std.path.parent(folder) ?? ""
+        if !above.is_empty() { std.sys.Fs.make_dir_all(above)? }
+        std.sys.Fs.create_dir_mode(folder, 0o700)?
+    }
+    write(std.path.join(folder, "config.yml"), text, 0o600)?
+    // Geyserlite does not start without it.
+    let permissions = std.path.join(folder, "permissions.yml")
+    if !std.sys.Fs.exists(permissions)? { write(permissions, "default-permissions: []\n", 0o644)? }
+}
+
+/// Follows how `p` is doing. Fails when its first start does, and returns when it runs but no longer
+/// works, or when the task is cancelled.
+priv fn watch(p: gate.native.Program, news: std.sync.Channel<gate.native.State>, has_health: bool, mut started: bool) needs { std.sys.Process, std.Log, std.tasks.Tasks } fails { Broken } {
+    let ready = false
+    let misses = 0u64
+    while !std.tasks.scope_cancelled() {
+        match std.sync.Channel.recv_timeout(news, HEALTH_NS) {
+            .Ok(.Ready) => {
+                std.Log.info(if started { "Bedrock players can join again" } else { "Bedrock players can join" })
+                started = true
+                ready = true
+                misses = 0
+            },
+            .Ok(.Down { why }) => {
+                if !started { fail Broken { why: "${p.name}: $why" } }
+                ready = false
+            },
+            .Err(_) => {
+                if !ready || !has_health { continue }
+                misses = if healthy(p) { 0 } else { misses + 1 }
+                if misses < MAX_MISSES { continue }
+                std.Log.error("${p.name} takes no more players, so it starts again")
+                return
+            },
+        }
+    }
+}
+
+/// Asks the program whether its running copy takes players.
+priv fn healthy(p: gate.native.Program) -> bool needs { std.sys.Process, std.Log } {
+    let c = std.sys.command(p.path)
+    c.args = ["--health"]
+    c.cwd = p.folder.clone()
+    c.timeout_ns = 10_000_000_000
+    match (try std.sys.Process.run_status(c)) {
+        .Ok(out) => {
+            if out.status == .Code(0) { return true }
+            std.Log.warn("${p.name} failed its health check: ${std.text.from_utf8_lossy(std.bytes.of_str(out.stderr).view_of()).trim()}")
+            false
+        },
+        .Err(e) => {
+            std.Log.warn("${p.name} did not answer its health check: ${e.kind}")
+            !(e.kind is .TimedOut)
+        },
+    }
+}
+
+/// Finds out whether another program has one of the ports.
+fn Listener.check(l: Listener) needs { std.sys.Net } fails { Broken } {
+    let ip = std.sys.IpAddr.parse(l.address) catch { _ => return }
+    for p in l.ports {
+        let a: std.sys.SocketAddr = match ip { .V4(ip) => .V4 { ip, port: p.number }, .V6(ip) => .V6 { ip, port: p.number } }
+        if (try try_port(a, p.tcp)) is .Err(e) {
+            if e.kind == (.Other { code: std.os.EADDRINUSE }) {
+                fail Broken { why: "${if p.tcp { "TCP" } else { "UDP" }} port ${p.number}, for ${p.purpose}, is taken. Stop the other program, or set bedrock.managed.configOverrides.bedrock.${p.key}" }
+            }
+        }
+    }
+}
+
+priv fn try_port(a: std.sys.SocketAddr, tcp: bool) needs { std.sys.Net } fails { std.sys.IoError } {
+    if tcp {
+        std.sys.Net.close_quiet(move std.sys.Net.listen(a, std.sys.ListenOptions {})?)
+        return
+    }
+    let fd = std.sys.Net.socket(if a.is_v6() { .V6 } else { .V4 }, .Datagram)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.bind(fd, a)?
+}

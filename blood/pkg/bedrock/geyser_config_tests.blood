@@ -1,0 +1,44 @@
+namespace gate.bedrock
+
+priv fn config(overrides: str) -> std.json.Value fails { Broken } { parsed(geyser_config("localhost:25567", "/k/floodgate.pem", overrides)?.0) }
+
+priv fn why(overrides: str) -> str {
+    match (try geyser_config("localhost:25567", "k", overrides)) { .Ok(_) => "", .Err(e) => e.why }
+}
+
+test "Geyser is told where the proxy is and lets old and new clients in" {
+    let c = config("{}")?
+    let remote = c.get("remote")?
+    assert remote.get("address")?.as_str() == .Some("127.0.0.1") && remote.get("port")?.as_i64() == .Some(25567)
+    assert remote.get("auth-type")?.as_str() == .Some("floodgate")
+    assert c.get("floodgate-key-file")?.as_str() == .Some("/k/floodgate.pem")
+    assert c.get("bedrock")?.encode() == r#"{"transport":"both","webrtc-port":19133}"#
+    assert dial("0.0.0.0:7") == ("127.0.0.1", 7) && dial("[fe80::1]:8") == ("fe80::1", 8) && dial(":9") == ("127.0.0.1", 9)
+}
+
+test "overrides win, under the old and the new name" {
+    let c = config(r#"{"bedrock":{"port":"19140","motd1":"Hi"},"java":{"address":"proxy"},"remote":{"port":7},"max-players":5,"advanced":{"x":1}}"#)?
+    assert c.get("bedrock")?.encode() == r#"{"port":"19140","motd1":"Hi","transport":"both","webrtc-port":19141}"#
+    assert c.get("remote")?.get("address")?.as_str() == .Some("proxy") && c.get("remote")?.get("port")?.as_i64() == .Some(7)
+    assert c.get_view("java") is .None && c.get("max-players")?.as_i64() == .Some(5)
+    assert c.get("advanced")?.encode() == r#"{"java":{"use-haproxy-protocol":true},"x":1}"#
+}
+
+test "ports follow from the transport" {
+    let (_, both) = geyser_config("a:1", "k", r#"{"bedrock":{"port":100,"address":"127.0.0.1"}}"#)?
+    assert both.address == "127.0.0.1" && both.ports.len() == 3
+    assert both.ports[0].number == 100 && both.ports[1].number == 101 && both.ports[2].number == 100 && both.ports[2].tcp
+    let (_, new) = geyser_config("a:1", "k", r#"{"bedrock":{"port":100,"transport":"nethernet","signaling":{"mode":"xbox"}}}"#)?
+    assert new.ports.len() == 1 && new.ports[0].number == 100 && !new.ports[0].tcp
+    let (_, old) = geyser_config("a:1", "k", r#"{"bedrock":{"transport":"RakNet"}}"#)?
+    assert old.ports.len() == 1 && old.raknet_only && old.ports[0].key == "port"
+}
+
+test "unusable listeners are refused" {
+    assert why(r#"{"bedrock":true}"#).contains("must have keys")
+    assert why(r#"{"bedrock":{"port":0}}"#).contains("must be a port") && why(r#"{"bedrock":{"port":"x"}}"#).contains("must be a port")
+    assert why(r#"{"bedrock":{"transport":"tcp"}}"#).contains("not \"tcp\"")
+    assert why(r#"{"bedrock":{"port":65535}}"#).contains("leaves no room")
+    assert why(r#"{"bedrock":{"port":7,"webrtc-port":7}}"#).contains("must differ")
+    assert why(r#"{"bedrock":null}"#) == ""
+}

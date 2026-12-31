@@ -1,0 +1,94 @@
+namespace gate.bedrock
+
+priv const LINK: str = r#"{"bedrock_id":2535428197086765,"java_id":"069a79f4-44e9-4726-a5be-fca90e38aaf5","java_name":"Notch","last_name_update":0}"#
+priv const SKIN: str = r#"{"hash":"x","is_steve":false,"signature":"sig","texture_id":"id","value":"tex"}"#
+priv const FIELDS_OF_STEVE: str = "2.2.3\0Big Steve\02535428197086765\07\0en_US\01\02\0127.0.0.1\0null\00\0sub\0code"
+
+priv fn steve(linked: str = "") -> gate.proxy.Bedrock { gate.proxy.Bedrock { xuid: 2535428197086765, name: "Big Steve", linked: linked.clone() } }
+
+test "a player gets an id, a name and a skin" {
+    let answers = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(answers), std.Log.Null } {
+        http.ClientStubCtrl.on_get("/v2/skin/2535428197086765", 200, SKIN)
+        let p = Config {}.profile(steve())
+        assert p.name == "_Big_Steve" && p.id == steve().gate_id() && p.properties.len() == 1
+        assert p.properties[0].name == "textures" && p.properties[0].value == "tex" && p.properties[0].signature == "sig"
+        assert Config { username_format: ".%s", keep_dot: true, floodgate_ids: true }.profile(steve()).id == steve().floodgate_id()
+        // Nobody knows of a link, so the player stays who they are.
+        assert Config { link_accounts: true }.profile(steve()).name == "_Big_Steve"
+        http.ClientStubCtrl.on_get("/v2/link/bedrock/2535428197086765", 200, LINK)
+        assert Config { link_accounts: true }.profile(steve()).name == "Notch" && Config {}.profile(steve()).name == "_Big_Steve"
+        // Geyser's own word goes first.
+        let told = steve("Jeb;853c80ef-3c37-49fd-aa49-938b674adae6;${steve().floodgate_id().dashed()}")
+        assert Config { link_accounts: true }.profile(told).name == "Jeb"
+    }
+}
+
+/// What Geyser sends first, for somebody who typed `play.example.com`.
+priv fn hello(key: Key, next: i32) -> Vec<u8> fails { std.crypto.AeadError } {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut b, 0)
+    let host = "play.example.com\0${key.encrypt([7u8; 12], FIELDS_OF_STEVE)?}"
+    gate.proto.login.Handshake { protocol: 775, host, port: 25567, next }.encode(mut b)
+    let out = std.bytes.Bytes.new()
+    gate.proto.wire.put_bytes(mut out, b.view_of())
+    (move out).into_vec()
+}
+
+priv enum Met { In { host: str, rest: u64, origin: gate.proxy.Origin }, Out { why: str } }
+
+/// Sends `data` in two parts and answers what becomes of it.
+priv fn meeting(data: Vec<u8>, key: Key) -> Met needs { gate.proxy.Players, http.Client, std.sys.Net, std.Log, std.tasks.Tasks } fails { std.sys.IoError, gate.proto.wire.Error } {
+    let listener = open("localhost:0")?
+    defer std.sys.Net.close_quiet(move listener)
+    let there = std.sys.Net.connect(std.sys.SocketAddr.parse("127.0.0.1:${std.sys.Net.local_port(listener)?}") catch { _ => fail std.sys.io(.Invalid, "") }, .None)?
+    defer std.sys.Net.close_quiet(move there)
+    let here = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move here)
+    let met: Result<(Vec<u8>, gate.proxy.Origin), Refused> = scope {
+        let send = fork {
+            let _ = try std.sys.Net.send(there, data.view_of()[0..5])
+            let _ = try std.tasks.sleep(std.time.millis(20))
+            let _ = try std.sys.Net.send(there, data.view_of()[5..data.len()])
+        }
+        let met = try meet(here, gate.proxy.Origin { address: "127.0.0.1" }, Config {}, key)
+        std.tasks.Task.join_ok(move send)
+        met
+    }
+    match move met {
+        .Ok((read, origin)) => {
+            let size = packet_size(read.view_of()) catch { _ => fail gate.proto.wire.Error.Eof }
+            let h = handshake(read.view_of()[0..size ?? 0]) catch { _ => fail gate.proto.wire.Error.Eof }
+            .In { host: h.host, rest: read.len() - (size ?? 0), origin }
+        },
+        .Err(e) => .Out { why: match e { .Gone => "gone", .Bad { why } => why } },
+    }
+}
+
+test "the listener finds out who comes through Geyser" {
+    let answers = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(answers), gate.proxy.Players.Live, std.sys.Net.Live, std.Log.Null, std.tasks.PoolTasks } {
+        let key = Key.new([1u8; 16]) ?? fail std.NotFound {}
+        let other = Key.new([2u8; 16]) ?? fail std.NotFound {}
+        let all = std.bytes.Bytes.new()
+        all.push_str("PROXY TCP4 203.0.113.9 127.0.0.1 5000 25567\r\n")
+        all.push_bytes(hello(key, 2)?.view_of())
+        // The login packet may come along.
+        all.push_bytes([2u8, 0, 0])
+        let data = (move all).into_vec()
+        let .In { host, rest, origin } = meeting(data, key)? else { fail std.NotFound {} }
+        assert host == "play.example.com" && rest == 3
+        assert origin.address == "203.0.113.9" && origin.port == 5000 && !origin.authenticated
+        assert (origin.profile ?? fail std.NotFound {}).name == "_Big_Steve"
+        let b = origin.bedrock ?? fail std.NotFound {}
+        assert b.device == 7 && b.sealed.starts_with("^Floodgate^")
+
+        let .In { origin: looks, .. } = meeting(hello(key, 1)?, key)? else { fail std.NotFound {} }
+        assert looks.bedrock is .None && looks.profile is .None && looks.address == "127.0.0.1"
+        let .Out { why } = meeting(hello(other, 2)?, key)? else { fail std.NotFound {} }
+        assert why.contains("same Floodgate key") && !why.contains("Steve")
+        gate.proxy.Players.change { mut c => c.trusted_proxies = ["10.0.0.0/8"] }
+        let .Out { why: untrusted } = meeting(data, key)? else { fail std.NotFound {} }
+        assert untrusted.contains("not trusted")
+    }
+}

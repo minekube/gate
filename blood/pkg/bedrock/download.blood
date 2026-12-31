@@ -1,0 +1,139 @@
+/// Gets the program that translates for Bedrock players.
+namespace gate.bedrock
+
+priv const JAR: str = "geyser-standalone.jar"
+priv const DOWNLOAD_MS: u64 = 600_000
+priv const CHUNK: u64 = 262_144
+
+/// What a release says about itself.
+@derive(std.Json)
+priv struct About { version: str = "", bedrockProtocol: i64 = 0, bedrockVersion: str = "" }
+
+/// The program used last, for when there is no internet.
+@derive(std.Json)
+priv struct Kept { engine: str = "", version: str = "", path: str = "" }
+
+/// The engine to run and its program. Java's is the jar.
+fn Managed.program(m: Managed, here: Here) -> (Engine, str) needs { http.Client, std.sys.Fs, std.Log } fails { Broken } {
+    let own = m.geyserite
+    match m.engine {
+        .Java => {
+            m.java.fetch()?
+            (.Java, JAR)
+        },
+        .Geyserlite => {
+            let r = gate.native.Release { name: "geyserlite", repo: "minekube/geyserlite", version: m.geyserlite.version.clone(), mirror: m.geyserlite.mirror.clone() }
+            (.Geyserlite, gate.native.find("", here.geyserlite, r, m.geyserlite.offline) catch { e => fail Broken { why: e.why } })
+        },
+        .Geyserite => {
+            if !here.geyserite.path.is_empty() && (own.version.is_empty() || !own.binary.is_empty()) { return (.Geyserite, here.geyserite.path.clone()) }
+            newest([.Geyserite], own.version, here)?
+        },
+        .Auto => {
+            if !own.binary.is_empty() { return (.Geyserite, here.geyserite.path.clone()) }
+            if own.version.is_empty() { newest([.Geyserite, .Geyserlite], "", here)? } else { newest([.Geyserite], own.version, here)? }
+        },
+    }
+}
+
+/// Downloads `version`, or the newest release of the engine that lets the newest clients in.
+priv fn newest(engines: Vec<Engine>, version: str, here: Here) -> (Engine, str) needs { http.Client, std.sys.Fs, std.Log } fails { Broken } {
+    let cache = here.geyserite.cache
+    let note = std.path.join(cache, "gate/bedrock.json")
+    let found: Vec<(Engine, About)> = []
+    for e in engines {
+        if !version.is_empty() {
+            found.push((e, About { version: if version.starts_with("v") { version[1..version.len()].clone() } else { version.clone() } }))
+        } else if about(e) is .Some(a) {
+            // The first one wins when they are equal.
+            if found.is_empty() || a.bedrockProtocol > found[0].1.bedrockProtocol { found = [(e, a)] }
+        }
+    }
+    let why = "no release can be found"
+    for (e, a) in found {
+        // A path given for the program is not meant here.
+        match (try gate.native.find("", gate.native.Here { cache: cache.clone() }, release(e, a.version), false)) {
+            .Ok(path) => {
+                std.Log.info("Bedrock players join through $e ${a.version}${if a.bedrockVersion.is_empty() { "" } else { ", up to version ${a.bedrockVersion}" }}")
+                let _ = try std.sys.Fs.make_dir_all(std.path.join(cache, "gate"))
+                let _ = try std.sys.Fs.write_atomic(note, std.json.encode(Kept { engine: "$e", version: a.version.clone(), path: path.clone() }))
+                return (e, path)
+            },
+            .Err(x) => why = x.why,
+        }
+    }
+    let text: Option<str> = try std.sys.Fs.read_text(note)
+    let kept: Option<Kept> = if text is .Some(t) { try std.json.decode<Kept>(t) } else { .None }
+    if kept is .Some(k) {
+        let wanted = version.is_empty() || version == k.version || version == "v${k.version}"
+        for e in engines {
+            if "$e" == k.engine && wanted && (std.sys.Fs.exists(k.path) ?? false) {
+                std.Log.warn("$why. Using $e ${k.version} from before")
+                return (e, k.path)
+            }
+        }
+    }
+    fail Broken { why: "$why. Without the internet, install Geyserite and set bedrock.managed.geyserite.binaryPath" }
+}
+
+priv fn release(e: Engine, version: str) -> gate.native.Release {
+    if e == .Geyserlite { return gate.native.Release { name: "geyserlite", repo: "minekube/geyserlite", version: "v$version" } }
+    gate.native.Release { name: "geyserite", repo: "minekube/geyserite", version: "v$version", suffix: "-musl", checksums: "SHA256SUMS" }
+}
+
+/// What the newest release of `e` says about itself, or `.None` if it says nothing.
+priv fn about(e: Engine) -> Option<About> needs { http.Client, std.Log } {
+    provide { http.Client.Redirects(http.RedirectConfig {}) } {
+        let answer = ask("https://github.com/${release(e, "").repo}/releases/latest/download/versions.json")?
+        let a: Option<About> = try std.json.decode<About>(answer)
+        if a is .Some(x) { if !x.version.is_empty() && x.bedrockProtocol > 0 { return a } }
+        .None
+    }
+}
+
+/// Downloads the jar if it is missing, or if the server has another one by now.
+priv fn Java.fetch(j: Java) needs { http.Client, std.sys.Fs, std.Log } fails { Broken } {
+    let path = std.path.join(j.folder, JAR)
+    let there = std.sys.Fs.exists(path) ?? false
+    if there && !j.update { return }
+    std.sys.Fs.make_dir_all(j.folder) catch { e => fail Broken { why: "cannot make the folder ${j.folder}: ${e.kind}" } }
+    if !there { std.Log.info("downloading Geyser") }
+    let tag: str = if there { std.sys.Fs.read_text("$path.etag") ?? "" } else { "" }
+    provide { http.Client.Redirects(http.RedirectConfig {}) } {
+        match (try save(j.url, path, tag)) {
+            .Ok(true) => std.Log.info("saved Geyser as $path"),
+            .Ok(false) => std.Log.info("Geyser is up to date"),
+            .Err(e) => {
+                if !there { fail Broken { why: e.why.clone() } }
+                std.Log.warn("${e.why}. Using the Geyser from before")
+            },
+        }
+    }
+}
+
+/// Saves what is at `url`, unless that is still what `tag` names. Answers whether it did.
+priv fn save(url: str, path: str, tag: str) -> bool needs { http.Client, std.sys.Fs } fails { Broken } {
+    let request = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: DOWNLOAD_MS })
+    if !tag.is_empty() { request = (move request).with_header("If-None-Match", tag) catch { _ => http.ClientRequest.get(url) } }
+    let opened = http.Client.open(request) catch { _ => fail Broken { why: "cannot download $url" } }
+    let (status, headers, body) = http.OpenedResponse.into_parts(move opened)
+    defer http.Client.close_body_quiet(move body)
+    if status == 304 { return false }
+    if status != 200 { fail Broken { why: "cannot download $url: status $status" } }
+    let out = std.sys.AtomicFile.create(path, 0o644) catch { e => fail Broken { why: "cannot write $path: ${e.kind}" } }
+    if (try fill(mut body, out)) is .Err(e) {
+        std.sys.AtomicFile.abort(move out)
+        fail Broken { why: "cannot download $url: ${e.why}" }
+    }
+    std.sys.AtomicFile.commit(move out) catch { e => fail Broken { why: "cannot write $path: ${e.kind}" } }
+    let _ = try std.sys.Fs.write_atomic("$path.etag", headers.get("etag") ?? "")
+    true
+}
+
+priv fn fill(mut body: http.BodyHandle, out: std.sys.AtomicFile) needs { http.Client, std.sys.Fs } fails { Broken } {
+    loop {
+        let c = http.Client.read_body(mut body, CHUNK) catch { _ => fail Broken { why: "the connection broke" } }
+        std.sys.AtomicFile.write_all(out, c.data.view_of()) catch { e => fail Broken { why: "${e.kind}" } }
+        if c.done { return }
+    }
+}

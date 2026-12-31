@@ -1,0 +1,96 @@
+/// The settings of Bedrock support.
+namespace gate.bedrock
+
+@derive(Eq)
+pub struct Config {
+    /// Where Geyser connects to.
+    pub listen: str = "localhost:25567",
+    /// The name a player gets, where `%s` is their gamertag. It keeps them apart from Java players.
+    pub username_format: str = "_%s",
+    /// Keeps a dot at the start of a name. Everything else that no Java name has becomes `_`.
+    pub keep_dot: bool = false,
+    /// The secret shared with Geyser and with servers that run Floodgate.
+    pub key_path: str = "floodgate.pem",
+    /// Lets players who linked a Java account play as that account.
+    pub link_accounts: bool = false,
+    /// Gives others the id Floodgate gives them, not Gate's.
+    pub floodgate_ids: bool = false,
+    /// Runs Geyser next to the proxy.
+    pub managed: Option<Managed> = .None,
+}
+
+/// Which program translates for Bedrock players.
+@derive(Copy, Eq, Show)
+pub enum Engine {
+    /// Geyserite or Geyserlite, whichever lets newer clients in.
+    Auto,
+    /// A native program that needs no Java.
+    Geyserite,
+    /// Geyser as a native program.
+    Geyserlite,
+    /// Geyser's own jar.
+    Java,
+}
+
+@derive(Eq)
+pub struct Managed {
+    pub engine: Engine = Engine.Auto,
+    pub geyserite: Geyserite = Geyserite {},
+    pub geyserlite: Geyserlite = Geyserlite {},
+    pub java: Java = Java {},
+    /// A JSON object merged into the config the program gets.
+    pub overrides: str = "{}",
+}
+
+@derive(Eq)
+pub struct Geyserite {
+    /// The program to run instead of a download: a path, or a name on `$PATH`.
+    pub binary: str = "",
+    /// The release to download. Empty is the newest.
+    pub version: str = "",
+    /// For its config, logs and keys.
+    pub folder: str = GEYSERITE_FOLDER,
+    /// How much memory it plans with, such as `256m`.
+    pub memory: str = "",
+    pub args: Vec<str> = [],
+}
+
+@derive(Eq)
+pub struct Geyserlite {
+    pub binary: str = "",
+    pub version: str = "v0.7.6",
+    /// Has the releases instead of GitHub.
+    pub mirror: str = "",
+    /// Never downloads.
+    pub offline: bool = false,
+    pub args: Vec<str> = [],
+}
+
+@derive(Eq)
+pub struct Java {
+    pub url: str = "https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/standalone",
+    /// For the jar, its config and what it saves.
+    pub folder: str = ".geyser",
+    /// The Java to run it with.
+    pub java: str = "java",
+    /// Looks for a newer jar at every start.
+    pub update: bool = true,
+    pub args: Vec<str> = [],
+}
+
+pub const GEYSERITE_FOLDER: str = ".geyserite"
+
+/// Bedrock support cannot start or go on.
+@derive(Eq, Show)
+pub struct Broken { pub why: str }
+
+/// The name of a player on Java servers.
+pub fn Config.username(c: Config, gamertag: str) -> str { java_name(c.username_format.replace("%s", gamertag), c.keep_dot) }
+
+/// The host and port Geyser connects to, going by `listen`.
+priv fn dial(listen: str) -> (str, u16) {
+    let cut = listen.rfind(":") ?? listen.len()
+    let port: Option<u16> = if cut < listen.len() { try std.num.parse_u16(listen[cut + 1..listen.len()]) } else { .None }
+    let host = listen[0..cut].clone().replace("[", "").replace("]", "")
+    (if host.is_empty() || host == "localhost" || host == "0.0.0.0" || host == "::" { "127.0.0.1" } else { host.clone() }, port ?? 25567)
+}
