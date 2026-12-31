@@ -78,6 +78,13 @@ case "$STUB_MODE" in
   unauthorized)
     echo "Error response from registry: unauthorized: authentication required"
     exit 1 ;;
+  stale-once)
+    if [[ "$*" == resolve* ]] && [ "$(grep -c '^resolve' "$STUB_CALLS")" -eq 1 ]; then
+      echo "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      exit 0
+    fi
+    if [[ "$*" == resolve* ]]; then echo "$expected"; fi
+    exit 0 ;;
   resolve-wrong) echo "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" ;;
   platform-missing)
     if [[ "$*" == *"--platform linux/arm64"* ]]; then
@@ -166,6 +173,7 @@ func runPublishStep(t *testing.T, stepName, mode string) (string, []string, int)
 		"RELEASE_TAG=v0.80.1",
 		"PUBLISH_RETRY_DELAY=1",
 		"PUBLISH_ATTEMPTS="+publishAttemptBudget,
+		"VERIFY_ATTEMPTS="+publishAttemptBudget,
 	)
 	output, err := cmd.CombinedOutput()
 	code := 0
@@ -278,6 +286,26 @@ func TestVerifyPublishedImagesIsFailClosed(t *testing.T) {
 	}
 	if !strings.Contains(output, "no readable linux/arm64 manifest") {
 		t.Errorf("missing-platform failure is not explained:\n%s", output)
+	}
+}
+
+// A registry that still serves the previous tag right after the push is looked
+// at again. v0.87.6 was complete, but its release run failed over this.
+func TestVerifyPublishedImagesWaitsForTheRegistry(t *testing.T) {
+	output, _, code := runPublishStep(t, verifyImagesStepName, "stale-once")
+	if code != 0 {
+		t.Fatalf("a tag that becomes current later must verify, exit %d:\n%s", code, output)
+	}
+	if strings.Count(output, "Images not complete yet") != 1 {
+		t.Errorf("want exactly one more look:\n%s", output)
+	}
+	if strings.Contains(output, "::error::") {
+		t.Errorf("a passed verification must not report errors:\n%s", output)
+	}
+
+	output, _, _ = runPublishStep(t, verifyImagesStepName, "resolve-wrong")
+	if strings.Count(output, "Images not complete yet") != 2 {
+		t.Errorf("the looks must be bounded by the budget of %s:\n%s", publishAttemptBudget, output)
 	}
 }
 
