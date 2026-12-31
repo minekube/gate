@@ -436,7 +436,7 @@ priv fn Session.may_reserve(s: Session, config: Config) -> bool { s.origin.tunne
 /// Whether Mojang signed this chat key. 1.19 signs the key's PEM text, 1.19.1 ties it to the player.
 priv fn chat_key_valid(k: gate.proto.login.PlayerKey, holder: gate.proto.wire.Uuid, protocol: i32, mojang: [u8]) -> bool needs { gate.crypto.Sys } {
     let m = std.bytes.Bytes.new()
-    if protocol == gate.proto.ids.V1_19 || holder.is_nil() {
+    if protocol == gate.proto.ids.V1_19 {
         m.push_str("${k.expires_ms}-----BEGIN RSA PUBLIC KEY-----\n")
         let text = std.enc.base64_str(k.key.view_of(), std.enc.Base64.Standard)
         let i = 0u64
