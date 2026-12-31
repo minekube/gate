@@ -183,21 +183,20 @@ priv fn Loop.client_ready(mut l: Loop, slot: u64, e: std.sys.PollEvent, fixed: F
 
 priv fn Loop.link_ready(mut l: Loop, slot: u64, i: u64, e: std.sys.PollEvent, fixed: Fixed, mut net: Sockets) needs { Events, Hub, gate.crypto.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } {
     let token = slot * SOCKETS + 1 + i
-    let failed: Option<str> = .None
     if l.sessions[slot].links[i].stage == .Connecting {
-        if net.fds[token] is .Some(fd) {
-            if (try std.sys.Net.connect_finish(fd)) is .Err(err) { failed = .Some("$err") }
+        let failed: Option<str> = if net.fds[token] is .Some(fd) {
+            if (try std.sys.Net.connect_finish(fd)) is .Err(err) { .Some("$err") } else { .None }
+        } else {
+            return
         }
-        if failed is .None { l.sessions[slot].connected(fixed, i) }
+        if failed is .Some(why) { l.sessions[slot].unreachable(fixed, i, why) } else { l.sessions[slot].connected(fixed, i) }
     } else if e.readable || e.hangup {
         let io = if net.fds[token] is .Some(fd) { l.sessions[slot].links[i].conn.fill(fd, mut l.scratch) } else { Io.Closed }
         if io is Io.Done { l.sessions[slot].links[i].seen = std.sys.Clock.now() }
         l.sessions[slot].drain(fixed, i)
-        if io is Io.Closed && l.sessions[slot].links[i].attempt == l.attempts[slot][i] { failed = .Some("the server closed the connection") }
-    }
-    if failed is .Some(why) {
-        std.Log.debug("${l.sessions[slot].links[i].server}: $why")
-        l.sessions[slot].link_lost(fixed, i, red("Unable to connect to ${l.sessions[slot].links[i].server}. Try again later."))
+        if io is Io.Closed && l.sessions[slot].links[i].attempt == l.attempts[slot][i] {
+            l.sessions[slot].link_lost(fixed, i, red("The connection to ${l.sessions[slot].links[i].server} was closed."))
+        }
     }
     l.settle(slot, fixed, mut net)
 }
@@ -249,8 +248,7 @@ priv fn Loop.try_settle(mut l: Loop, slot: u64, fixed: Fixed, mut net: Sockets) 
                         .InProgress(fd) => net.put(base + 1 + i, move fd),
                     },
                     .Err(e) => {
-                        std.Log.debug("${l.sessions[slot].links[i].server}: $e")
-                        l.sessions[slot].link_lost(fixed, i, red("Unable to connect to ${l.sessions[slot].links[i].server}. Try again later."))
+                        l.sessions[slot].unreachable(fixed, i, "$e")
                     },
                 }
             }

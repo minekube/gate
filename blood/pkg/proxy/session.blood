@@ -35,6 +35,8 @@ priv struct Link {
     conn: Conn,
     /// Set for the loop to dial, then cleared.
     dial: Option<std.sys.SocketAddr> = .None,
+    /// Addresses to try when the one being dialed does not answer.
+    others: Vec<std.sys.SocketAddr> = [],
     /// When connecting and logging in must be done, or `0`.
     deadline: u64 = 0,
     seen: u64 = 0,
@@ -500,13 +502,27 @@ priv fn split_address(a: str) -> (str, u16) {
 priv fn Session.resolved(mut s: Session, fixed: Fixed, i: u64, attempt: u64, addresses: Vec<str>) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     if s.links[i].attempt != attempt || s.links[i].stage != .Resolving { return }
     for a in addresses {
-        if (try std.sys.SocketAddr.parse_ip(a, s.links[i].port)) is .Ok(addr) {
-            s.links[i].stage = .Connecting
-            s.links[i].dial = .Some(addr)
-            return
-        }
+        if (try std.sys.SocketAddr.parse_ip(a, s.links[i].port)) is .Ok(addr) { s.links[i].others.push(addr) }
     }
-    s.link_lost(fixed, i, red("Could not find the server's address."))
+    if s.links[i].others.is_empty() {
+        s.link_lost(fixed, i, red("Could not find the server's address."))
+        return
+    }
+    s.links[i].stage = .Connecting
+    s.links[i].dial = .Some(s.links[i].others[0])
+    s.links[i].others = s.links[i].others[1..s.links[i].others.len()].to_vec()
+}
+
+/// Dialing failed: tries the server's next address, if it has one.
+fn Session.unreachable(mut s: Session, fixed: Fixed, i: u64, why: str) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+    let name = s.links[i].server.clone()
+    if !s.links[i].others.is_empty() {
+        s.links[i].dial = .Some(s.links[i].others[0])
+        s.links[i].others = s.links[i].others[1..s.links[i].others.len()].to_vec()
+        return
+    }
+    std.Log.info("cannot connect to $name: $why")
+    s.link_lost(fixed, i, red("Unable to connect to $name. Try again later."))
 }
 
 /// The socket to a server is open: introduce the player.
