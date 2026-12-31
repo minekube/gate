@@ -1,0 +1,85 @@
+/// Boss bars, the bars at the top of the screen. 1.9 and later.
+namespace gate.proto.play
+
+priv const BAR_ADD: i32 = 0
+priv const BAR_REMOVE: i32 = 1
+priv const BAR_PROGRESS: i32 = 2
+priv const BAR_TITLE: i32 = 3
+priv const BAR_LOOK: i32 = 4
+priv const BAR_FLAGS: i32 = 5
+
+@derive(Copy, Eq, Show)
+pub enum BarColor { Pink, Blue, Red, Green, Yellow, Purple, White }
+
+/// One piece, or how many pieces the bar is cut into.
+@derive(Copy, Eq, Show)
+pub enum BarStyle { Solid, Notched6, Notched10, Notched12, Notched20 }
+
+pub struct BossBar {
+    /// Showing a bar with the id of another one changes that one.
+    pub id: gate.proto.wire.Uuid,
+    pub title: gate.proto.text.Text,
+    /// From 0 to 1.
+    pub progress: f32 = 1.0,
+    pub color: BarColor = BarColor.Purple,
+    pub style: BarStyle = BarStyle.Solid,
+    pub darken_sky: bool = false,
+    pub boss_music: bool = false,
+    pub fog: bool = false,
+}
+
+priv fn bar_packet(id: gate.proto.wire.Uuid, action: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_uuid(mut b, id)
+    gate.proto.wire.put_varint(mut b, action)
+    b
+}
+
+priv fn BossBar.put_progress(bar: BossBar, mut out: std.bytes.Bytes) { out.push_u32_be(std.f32.to_bits(std.f32.clamp(bar.progress, 0.0, 1.0))) }
+
+priv fn BossBar.put_look(bar: BossBar, mut out: std.bytes.Bytes) {
+    out.push_byte(match bar.color { .Pink => 0, .Blue => 1, .Red => 2, .Green => 3, .Yellow => 4, .Purple => 5, .White => 6 })
+    out.push_byte(match bar.style { .Solid => 0, .Notched6 => 1, .Notched10 => 2, .Notched12 => 3, .Notched20 => 4 })
+}
+
+priv fn BossBar.flags(bar: BossBar) -> u8 {
+    (if bar.darken_sky { 1 } else { 0 }) | (if bar.boss_music { 2 } else { 0 }) | (if bar.fog { 4 } else { 0 })
+}
+
+/// The packet that shows a new bar.
+pub fn BossBar.add(bar: BossBar, protocol: i32) -> std.bytes.Bytes fails { gate.proto.text.Error } {
+    let b = bar_packet(bar.id, BAR_ADD)
+    bar.title.encode(mut b, protocol)?
+    bar.put_progress(mut b)
+    bar.put_look(mut b)
+    b.push_byte(bar.flags())
+    b
+}
+
+/// The packets that turn the shown bar `old` into this one.
+pub fn BossBar.update(bar: BossBar, old: BossBar, protocol: i32) -> Vec<std.bytes.Bytes> fails { gate.proto.text.Error } {
+    let out: Vec<std.bytes.Bytes> = []
+    if bar.title != old.title {
+        let b = bar_packet(bar.id, BAR_TITLE)
+        bar.title.encode(mut b, protocol)?
+        out.push(move b)
+    }
+    if bar.progress != old.progress {
+        let b = bar_packet(bar.id, BAR_PROGRESS)
+        bar.put_progress(mut b)
+        out.push(move b)
+    }
+    if bar.color != old.color || bar.style != old.style {
+        let b = bar_packet(bar.id, BAR_LOOK)
+        bar.put_look(mut b)
+        out.push(move b)
+    }
+    if bar.flags() != old.flags() {
+        let b = bar_packet(bar.id, BAR_FLAGS)
+        b.push_byte(bar.flags())
+        out.push(move b)
+    }
+    out
+}
+
+pub fn remove_bar(id: gate.proto.wire.Uuid) -> std.bytes.Bytes { bar_packet(id, BAR_REMOVE) }

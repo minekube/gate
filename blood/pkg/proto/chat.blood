@@ -1,0 +1,83 @@
+/// Chat lines and commands in the name of a player, for the server they are on.
+namespace gate.proto.play
+
+/// How much a player may write in one line.
+pub const MAX_CHAT: u64 = 256
+
+/// `line` as the player's client would send it, without a signature. `seen` is the last thing the
+/// server heard about messages the client has seen, as `SeenChat` keeps it.
+pub fn typed(line: str, protocol: i32, now_ms: i64, seen: [u8]) -> Packet {
+    let command = line.starts_with("/")
+    let b = std.bytes.Bytes.new()
+    if protocol < gate.proto.ids.V1_19 {
+        gate.proto.wire.put_str(mut b, line)
+        return Packet { kind: .LegacyChat, body: move b }
+    }
+    gate.proto.wire.put_str(mut b, if command { line[1..line.len()].clone() } else { line.clone() })
+    if command && protocol >= gate.proto.ids.V1_20_5 { return Packet { kind: .UnsignedPlayerCommand, body: move b } }
+    b.push_u64_be(now_ms.to_u64())
+    // The salt, and no signature: an empty list, an empty text or "none", which all are one zero.
+    b.push_u64_be(0)
+    b.push_byte(0)
+    if protocol >= gate.proto.ids.V1_19_3 {
+        // Nothing new was seen.
+        b.push_byte(0)
+        b.push_bytes(seen)
+        // Zero tells the server not to compare.
+        if protocol >= gate.proto.ids.V1_21_5 { b.push_byte(0) }
+        return Packet { kind: if command { .SessionPlayerCommand } else { .SessionPlayerChat }, body: move b }
+    }
+    // No preview. 1.19.1 adds an empty list of seen messages and no last one.
+    b.push_byte(0)
+    if protocol >= gate.proto.ids.V1_19_1 { b.push_u16_be(0) }
+    Packet { kind: if command { .KeyedPlayerCommand } else { .KeyedPlayerChat }, body: move b }
+}
+
+priv const WINDOW: i32 = 20
+
+/// What the server knows about the messages a client has seen, from 1.19.3 on.
+///
+/// The client may tell how far it has read without a chat line. The server then no longer takes the
+/// last list of seen messages again, which a line of the proxy needs. So that count is held back
+/// until the next line, or until all of the list has moved out of the window.
+pub struct SeenChat { pub bits: [u8; 3] = [0u8; 3], priv held: i32 = 0 }
+
+/// The client read `n` messages further. Answers how much of that to tell the server now.
+pub fn SeenChat.read_on(mut s: SeenChat, n: i32) -> i32 {
+    s.held = std.i32.wrapping_add(s.held, n)
+    if s.held < 2 * WINDOW { return 0 }
+    let out = s.held - WINDOW
+    s.held = WINDOW
+    s.bits = [0u8; 3]
+    out
+}
+
+/// The client sent a line whose packet ends in `body`. Answers the packet for the server when it
+/// has to change, because something was held back.
+pub fn SeenChat.line(mut s: SeenChat, kind: gate.proto.ids.Kind, body: [u8], protocol: i32) -> Option<std.bytes.Bytes> fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(body)
+    let _ = r.str(gate.proto.wire.MAX_STRING)?
+    r.skip(16)?
+    if kind == .SessionPlayerChat {
+        if r.bool()? { r.skip(256)? }
+    } else {
+        let n = r.varint()?
+        if n < 0 || n > 8 { fail .BadLength }
+        for _ in 0..n {
+            let _ = r.str(16)?
+            r.skip(256)?
+        }
+    }
+    let at = r.position()
+    let offset = r.varint()?
+    let after = r.position()
+    for i in 0..3u64 { s.bits[i] = r.u8()? }
+    if protocol >= gate.proto.ids.V1_21_5 { r.skip(1)? }
+    if s.held == 0 { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(body[0..at])
+    gate.proto.wire.put_varint(mut out, std.i32.wrapping_add(offset, s.held))
+    out.push_bytes(body[after..body.len()])
+    s.held = 0
+    .Some(move out)
+}

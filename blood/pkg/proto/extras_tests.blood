@@ -1,0 +1,73 @@
+namespace gate.proto.play
+
+priv const ONE: gate.proto.wire.Uuid = gate.proto.wire.Uuid { hi: 0, lo: 1 }
+
+priv fn short_hex(b: std.bytes.Bytes) -> str { std.enc.hex_str(b.view_of()) }
+
+test "boss bars send only what changed" {
+    let id = "00000000000000000000000000000001"
+    let bar = BossBar { id: ONE, title: gate.proto.text.Text { json: "\"x\"" }, progress: 0.5, color: .Green, style: .Notched10, fog: true }
+    assert short_hex(bar.add(340)?) == "${id}00032278223f000000030204"
+    let next = BossBar { id: ONE, title: bar.title.clone(), progress: 2.0, color: .Green, style: .Notched10, darken_sky: true }
+    let steps = next.update(bar, 340)?
+    assert steps.len() == 2 && short_hex(steps[0]) == "${id}023f800000" && short_hex(steps[1]) == "${id}0501"
+    next.color = .White
+    next.title = gate.proto.text.Text { json: "\"y\"" }
+    next.progress = 0.5
+    next.darken_sky = false
+    next.fog = true
+    let steps = next.update(bar, 340)?
+    assert steps.len() == 2 && short_hex(steps[0]) == "${id}0303227922" && short_hex(steps[1]) == "${id}040602"
+    assert bar.update(bar, 340)?.is_empty() && short_hex(remove_bar(ONE)) == "${id}01"
+}
+
+test "sounds name their source and entity" {
+    let s = Sound { name: "a:b", source: .Voice, volume: 1.0, pitch: 0.5 }
+    let b = s.encode(7, 2, 770) ?? std.bytes.Bytes.new()
+    assert short_hex(b) == "0003613a620009073f8000003f0000000000000000000002"
+    s.range = .Some(1.0)
+    s.entity = .Some(300)
+    s.seed = .Some(-1)
+    let b = s.encode(7, 2, 770) ?? std.bytes.Bytes.new()
+    assert short_hex(b) == "0003613a62013f80000009ac023f8000003f000000ffffffffffffffff"
+    // Older clients would not understand the number.
+    s.source = .Ui
+    assert s.encode(7, 2, 769) is .None && s.encode(7, 2, 770).is_some() && stop_sound("", .Some(.Ui), 769) is .None
+    assert short_hex(stop_sound("", .None, 761) ?? std.bytes.Bytes.new()) == "00"
+    assert short_hex(stop_sound("a:b", .Some(.Block), 761) ?? std.bytes.Bytes.new()) == "030403613a62"
+}
+
+priv fn hi(line: str, protocol: i32) -> Packet { typed(line, protocol, 5, [1u8, 2, 3]) }
+
+test "a line of the proxy takes the form its version wants" {
+    assert hi("/x", 758).kind == .LegacyChat && short_hex(hi("/x", 758).body) == "022f78"
+    let stamp = "000000000000000500000000000000000"
+    assert hi("x", 759).kind == .KeyedPlayerChat && short_hex(hi("x", 759).body) == "0178${stamp}000"
+    assert hi("/x", 760).kind == .KeyedPlayerCommand && short_hex(hi("/x", 760).body) == "0178${stamp}0000000"
+    assert hi("/x", 765).kind == .SessionPlayerCommand && short_hex(hi("/x", 765).body) == "0178${stamp}000010203"
+    assert hi("/x", 766).kind == .UnsignedPlayerCommand && short_hex(hi("/x", 766).body) == "0178"
+    assert hi("x", 766).kind == .SessionPlayerChat && short_hex(hi("x", 770).body) == "0178${stamp}00001020300"
+}
+
+priv fn line(offset: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_str(mut b, "x")
+    b.push_u64_be(1)
+    b.push_u64_be(2)
+    b.push_byte(0)
+    gate.proto.wire.put_varint(mut b, offset)
+    for i in [7u8, 8, 9] { b.push_byte(i) }
+    b
+}
+
+test "what a client has read is held back until its next line" {
+    let s = SeenChat {}
+    assert s.line(.SessionPlayerChat, line(1).view_of(), 765)? is .None && s.bits == [7u8, 8, 9]
+    assert s.read_on(5) == 0 && s.bits == [7u8, 8, 9]
+    let .Some(b) = s.line(.SessionPlayerChat, line(1).view_of(), 765)? else { return }
+    assert b.view_of() == line(6).view_of()
+    // Far enough, nothing of the old list is left.
+    assert s.read_on(39) == 0 && s.read_on(6) == 25 && s.bits == [0u8, 0, 0]
+    assert s.line(.SessionPlayerCommand, line(1).view_of(), 765)?.is_some()
+    assert s.line(.SessionPlayerCommand, line(1).view_of(), 765)? is .None
+}

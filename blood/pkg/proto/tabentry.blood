@@ -1,0 +1,175 @@
+/// Lines the proxy itself puts into the player list, or changes there.
+namespace gate.proto.tablist
+
+priv const GAMEMODE: i32 = 1
+priv const LATENCY: i32 = 2
+priv const DISPLAY: i32 = 3
+
+// From 1.19.3 on one packet can change several things, one bit each.
+priv const SET_ADD: u8 = 1
+priv const SET_GAMEMODE: u8 = 4
+priv const SET_LISTED: u8 = 8
+priv const SET_LATENCY: u8 = 16
+priv const SET_DISPLAY: u8 = 32
+priv const SET_ORDER: u8 = 64
+priv const SET_HAT: u8 = 128
+
+pub struct Entry {
+    pub id: gate.proto.wire.Uuid,
+    /// At most 16 characters. Lists are sorted by it.
+    pub name: str,
+    /// Holds the skin as `textures`.
+    pub properties: Vec<gate.proto.login.Property> = [],
+    /// What the list shows instead of the name.
+    pub display: Option<gate.proto.text.Text> = .None,
+    pub latency_ms: i32 = 0,
+    /// 0 survival, 1 creative, 2 adventure, 3 spectator.
+    pub gamemode: i32 = 0,
+    /// `false` keeps the entry out of sight. 1.19.3 and later.
+    pub listed: bool = true,
+    /// Higher ones come first. 1.21.2 and later.
+    pub order: i32 = 0,
+    /// Shows the outer layer of the head. 1.21.4 and later.
+    pub hat: bool = true,
+}
+
+/// What to change about an entry. `.None` leaves it as it is.
+pub struct Edit {
+    /// `.Some(.None)` shows the name again.
+    pub display: Option<Option<gate.proto.text.Text>> = .None,
+    pub latency_ms: Option<i32> = .None,
+    pub gamemode: Option<i32> = .None,
+    pub listed: Option<bool> = .None,
+    pub order: Option<i32> = .None,
+    pub hat: Option<bool> = .None,
+}
+
+pub fn Entry.change(mut e: Entry, edit: Edit) {
+    if edit.display is .Some(d) { e.display = d.clone() }
+    if edit.latency_ms is .Some(n) { e.latency_ms = n }
+    if edit.gamemode is .Some(n) { e.gamemode = n }
+    if edit.listed is .Some(b) { e.listed = b }
+    if edit.order is .Some(n) { e.order = n }
+    if edit.hat is .Some(b) { e.hat = b }
+}
+
+/// `s` with at most 16 bytes, which every client takes.
+priv fn short(s: str) -> str {
+    if s.len() <= 16 { return s.clone() }
+    let n = 16u64
+    while s.byte(n) & 0xc0 == 0x80 { n -= 1 }
+    s[0..n].clone()
+}
+
+priv fn put_optional_text(mut out: std.bytes.Bytes, t: Option<gate.proto.text.Text>, protocol: i32) fails { gate.proto.text.Error } {
+    gate.proto.wire.put_bool(mut out, t.is_some())
+    if t is .Some(text) { text.encode(mut out, protocol)? }
+}
+
+/// 1.7 knows entries by the text they show.
+pub fn Entry.name17(e: Entry) -> str { if e.display is .Some(t) { short(t.legacy()) } else { short(e.name) } }
+
+pub fn Entry.add(e: Entry, protocol: i32) -> gate.proto.play.Packet fails { gate.proto.text.Error } {
+    let b = std.bytes.Bytes.new()
+    if protocol >= gate.proto.ids.V1_19_3 {
+        let edit = Edit { display: .Some(e.display.clone()), latency_ms: .Some(e.latency_ms), gamemode: .Some(e.gamemode), listed: .Some(e.listed), order: .Some(e.order), hat: .Some(e.hat) }
+        b.push_byte(SET_ADD | edit.bits(protocol))
+        b.push_byte(1)
+        gate.proto.wire.put_uuid(mut b, e.id)
+        gate.proto.wire.put_str(mut b, short(e.name))
+        gate.proto.login.put_properties(mut b, e.properties)
+        edit.put_fields(mut b, protocol)?
+        return gate.proto.play.Packet { kind: .PlayerInfoUpsert, body: move b }
+    }
+    if protocol < gate.proto.ids.V1_8 {
+        gate.proto.wire.put_str(mut b, e.name17())
+        gate.proto.wire.put_bool(mut b, true)
+        b.push_u16_be(e.latency_ms.to_u16())
+        return gate.proto.play.Packet { kind: .PlayerListItem, body: move b }
+    }
+    b.push_byte(ADD.to_u8())
+    b.push_byte(1)
+    gate.proto.wire.put_uuid(mut b, e.id)
+    gate.proto.wire.put_str(mut b, short(e.name))
+    gate.proto.login.put_properties(mut b, e.properties)
+    gate.proto.wire.put_varint(mut b, e.gamemode)
+    gate.proto.wire.put_varint(mut b, e.latency_ms)
+    put_optional_text(mut b, e.display, protocol)?
+    // No chat key.
+    if protocol >= gate.proto.ids.V1_19 { b.push_byte(0) }
+    gate.proto.play.Packet { kind: .PlayerListItem, body: move b }
+}
+
+priv fn Edit.bits(e: Edit, protocol: i32) -> u8 {
+    let set = 0u8
+    if e.gamemode.is_some() { set |= SET_GAMEMODE }
+    if e.listed.is_some() { set |= SET_LISTED }
+    if e.latency_ms.is_some() { set |= SET_LATENCY }
+    if e.display.is_some() { set |= SET_DISPLAY }
+    if e.order.is_some() && protocol >= gate.proto.ids.V1_21_2 { set |= SET_ORDER }
+    if e.hat.is_some() && protocol >= gate.proto.ids.V1_21_4 { set |= SET_HAT }
+    set
+}
+
+priv fn Edit.put_fields(e: Edit, mut out: std.bytes.Bytes, protocol: i32) fails { gate.proto.text.Error } {
+    if e.gamemode is .Some(n) { gate.proto.wire.put_varint(mut out, n) }
+    if e.listed is .Some(b) { gate.proto.wire.put_bool(mut out, b) }
+    if e.latency_ms is .Some(n) { gate.proto.wire.put_varint(mut out, n) }
+    if e.display is .Some(d) { put_optional_text(mut out, d, protocol)? }
+    if e.order is .Some(n) { if protocol >= gate.proto.ids.V1_21_2 { gate.proto.wire.put_varint(mut out, n) } }
+    if e.hat is .Some(b) { if protocol >= gate.proto.ids.V1_21_4 { gate.proto.wire.put_bool(mut out, b) } }
+}
+
+/// The packets that change the entry `id`, from 1.8 on.
+pub fn Edit.packets(e: Edit, id: gate.proto.wire.Uuid, protocol: i32) -> Vec<gate.proto.play.Packet> fails { gate.proto.text.Error } {
+    let out: Vec<gate.proto.play.Packet> = []
+    if protocol >= gate.proto.ids.V1_19_3 {
+        let set = e.bits(protocol)
+        if set == 0 { return out }
+        let b = std.bytes.Bytes.new()
+        b.push_byte(set)
+        b.push_byte(1)
+        gate.proto.wire.put_uuid(mut b, id)
+        e.put_fields(mut b, protocol)?
+        out.push(gate.proto.play.Packet { kind: .PlayerInfoUpsert, body: move b })
+        return out
+    }
+    for (action, number) in [(GAMEMODE, e.gamemode), (LATENCY, e.latency_ms)] {
+        if number is .Some(n) {
+            let b = one(action, id)
+            gate.proto.wire.put_varint(mut b, n)
+            out.push(gate.proto.play.Packet { kind: .PlayerListItem, body: move b })
+        }
+    }
+    if e.display is .Some(d) {
+        let b = one(DISPLAY, id)
+        put_optional_text(mut b, d, protocol)?
+        out.push(gate.proto.play.Packet { kind: .PlayerListItem, body: move b })
+    }
+    out
+}
+
+/// The start of a packet about one entry, before 1.19.3.
+priv fn one(action: i32, id: gate.proto.wire.Uuid) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut b, action)
+    b.push_byte(1)
+    gate.proto.wire.put_uuid(mut b, id)
+    b
+}
+
+/// The packet that takes the entry `id` out. 1.7 needs `name17` of the entry.
+pub fn remove_entry(id: gate.proto.wire.Uuid, name17: str, protocol: i32) -> gate.proto.play.Packet {
+    if protocol >= gate.proto.ids.V1_19_3 {
+        let b = std.bytes.Bytes.new()
+        b.push_byte(1)
+        gate.proto.wire.put_uuid(mut b, id)
+        return gate.proto.play.Packet { kind: .PlayerInfoRemove, body: move b }
+    }
+    if protocol >= gate.proto.ids.V1_8 { return gate.proto.play.Packet { kind: .PlayerListItem, body: one(REMOVE, id) } }
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_str(mut b, name17)
+    gate.proto.wire.put_bool(mut b, false)
+    b.push_u16_be(0)
+    gate.proto.play.Packet { kind: .PlayerListItem, body: move b }
+}

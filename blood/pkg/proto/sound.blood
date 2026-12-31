@@ -1,0 +1,58 @@
+/// Sounds. 1.19.3 and later.
+namespace gate.proto.play
+
+/// The volume slider a sound belongs to. `Ui` came with 1.21.5.
+@derive(Copy, Eq, Show)
+pub enum SoundSource { Master, Music, Record, Weather, Block, Hostile, Neutral, Player, Ambient, Voice, Ui }
+
+priv const SOURCES: [SoundSource; 11] = [.Master, .Music, .Record, .Weather, .Block, .Hostile, .Neutral, .Player, .Ambient, .Voice, .Ui]
+
+pub struct Sound {
+    /// Such as `entity.player.levelup`.
+    pub name: str,
+    pub source: SoundSource = SoundSource.Master,
+    pub volume: f32 = 1.0,
+    pub pitch: f32 = 1.0,
+    /// How many blocks away it can be heard. `.None` follows from the volume.
+    pub range: Option<f32> = .None,
+    /// Picks one of the sound's variants. `.None` picks any.
+    pub seed: Option<i64> = .None,
+    /// The entity it comes from, by the number its server gave it. `.None` is the player.
+    pub entity: Option<i32> = .None,
+}
+
+/// The number of a source, or `.None` when this version does not have it.
+priv fn SoundSource.number(s: SoundSource, protocol: i32) -> Option<i32> {
+    if s == .Ui && protocol < gate.proto.ids.V1_21_5 { return .None }
+    for i in 0..SOURCES.len() { if SOURCES[i] == s { return .Some(i.to_i32()) } }
+    .None
+}
+
+/// `.None` when this version cannot play it.
+pub fn Sound.encode(s: Sound, own: i32, seed: i64, protocol: i32) -> Option<std.bytes.Bytes> {
+    let .Some(source) = s.source.number(protocol) else { return .None }
+    let b = std.bytes.Bytes.new()
+    // A name follows, not the number of a known sound.
+    b.push_byte(0)
+    gate.proto.wire.put_str(mut b, s.name)
+    gate.proto.wire.put_bool(mut b, s.range.is_some())
+    if s.range is .Some(r) { b.push_u32_be(std.f32.to_bits(r)) }
+    gate.proto.wire.put_varint(mut b, source)
+    gate.proto.wire.put_varint(mut b, s.entity ?? own)
+    b.push_u32_be(std.f32.to_bits(s.volume))
+    b.push_u32_be(std.f32.to_bits(s.pitch))
+    b.push_u64_be((s.seed ?? seed).to_u64())
+    .Some(move b)
+}
+
+/// Stops the sounds of this name, of this source, or all.
+pub fn stop_sound(name: str, source: Option<SoundSource>, protocol: i32) -> Option<std.bytes.Bytes> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte((if source.is_some() { 1 } else { 0 }) | (if name.is_empty() { 0 } else { 2 }))
+    if source is .Some(s) {
+        let .Some(n) = s.number(protocol) else { return .None }
+        gate.proto.wire.put_varint(mut b, n)
+    }
+    if !name.is_empty() { gate.proto.wire.put_str(mut b, name) }
+    .Some(move b)
+}
