@@ -1,0 +1,90 @@
+/// Login handshake crypto: the RSA key exchange, AES-128-CFB8 streams and the server id hash.
+namespace gate.crypto
+
+priv const MAX_DER: u64 = 8192
+priv const MAX_BLOCK: u64 = 1024
+
+@derive(Copy, Eq, Show)
+pub enum Error { KeyGen, BadKey, BadCiphertext, BadSecret }
+
+pub shareable extern service Sys {
+    priv fn rsa_generate(bits: u32, mut out: [u8]) -> i32 = "gate_rsa_generate"
+    priv fn rsa_public(key: [u8], mut out: [u8]) -> i32 = "gate_rsa_public"
+    priv fn rsa_decrypt(key: [u8], input: [u8], mut out: [u8]) -> i32 = "gate_rsa_decrypt"
+    priv fn cfb8(key: [u8], mut iv: [u8], mut data: [u8], encrypt: u32) -> i32 = "gate_cfb8"
+}
+
+/// The proxy's login key. `public_der` is what the encryption request sends.
+pub struct KeyPair {
+    priv private_der: Vec<u8>,
+    pub public_der: Vec<u8>,
+}
+
+pub fn KeyPair.generate(bits: u32) -> KeyPair needs { Sys } fails { Error } {
+    let key = std.Vec.zeroed_u8(MAX_DER)
+    let n = Sys.rsa_generate(bits, mut key.slice_mut(0, MAX_DER))
+    if n <= 0 { fail .KeyGen }
+    key.truncate(n.to_u64())
+    let public = std.Vec.zeroed_u8(MAX_DER)
+    let m = Sys.rsa_public(key.view_of(), mut public.slice_mut(0, MAX_DER))
+    if m <= 0 { fail .BadKey }
+    public.truncate(m.to_u64())
+    KeyPair { private_der: move key, public_der: move public }
+}
+
+pub fn KeyPair.decrypt(k: KeyPair, input: [u8]) -> Vec<u8> needs { Sys } fails { Error } {
+    let out = std.Vec.zeroed_u8(MAX_BLOCK)
+    let n = Sys.rsa_decrypt(k.private_der.view_of(), input, mut out.slice_mut(0, MAX_BLOCK))
+    if n < 0 { fail .BadCiphertext }
+    out.truncate(n.to_u64())
+    out
+}
+
+/// One direction of an encrypted connection. Calls chain: the shift register carries over.
+pub struct Cfb8 {
+    priv key: Vec<u8>,
+    priv iv: Vec<u8>,
+    priv encrypt: bool,
+}
+
+pub fn Cfb8.new(key: [u8], iv: [u8], encrypt: bool) -> Cfb8 fails { Error } {
+    if key.len() != 16 || iv.len() != 16 { fail .BadSecret }
+    Cfb8 { key: key.to_vec(), iv: iv.to_vec(), encrypt }
+}
+
+pub fn Cfb8.apply(mut c: Cfb8, mut data: [u8]) needs { Sys } {
+    let flag: u32 = if c.encrypt { 1 } else { 0 }
+    let rc = Sys.cfb8(c.key.view_of(), mut c.iv.slice_mut(0, 16), mut data, flag)
+    assert rc == 0
+}
+
+/// SHA-1 of the inputs printed the way Java's `new BigInteger(digest).toString(16)` does:
+/// two's complement, so a set top bit gives a minus sign, and no leading zeros.
+pub fn server_id(secret: [u8], public_der: [u8]) -> str {
+    let input = std.bytes.Bytes.new()
+    input.push_bytes(secret)
+    input.push_bytes(public_der)
+    java_hex(std.crypto.sha1(input.view_of()))
+}
+
+pub fn java_hex(digest: [u8; 20]) -> str {
+    let bytes: Vec<u8> = digest.to_vec()
+    let negative = bytes[0] >= 128
+    if negative {
+        let carry = true
+        for back in 0..20u64 {
+            let i = 19 - back
+            let flipped = 255 - bytes[i]
+            if carry && flipped == 255 {
+                bytes[i] = 0
+            } else {
+                bytes[i] = if carry { flipped + 1 } else { flipped }
+                carry = false
+            }
+        }
+    }
+    let hex = std.enc.hex_str(bytes.view_of())
+    let start = 0u64
+    while start < 39 && hex.byte(start) == '0' { start += 1 }
+    if negative { "-${hex[start..40]}" } else { hex[start..40].clone() }
+}

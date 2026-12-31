@@ -1,0 +1,35 @@
+namespace gate.crypto
+
+priv fn unhex(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+test "server id matches the published examples" {
+    assert java_hex(std.crypto.sha1("Notch")) == "4ed1f46bbe04bc756bcb17c0c7ce3e4632f06a48"
+    assert java_hex(std.crypto.sha1("jeb_")) == "-7c9d5b0044c130109a5d7b5fb5c317c02b4e28c1"
+    assert java_hex(std.crypto.sha1("simon")) == "88e16a1019277b15d58faf0541e11910eb756f6"
+}
+
+// NIST SP 800-38A F.3.7, CFB8-AES128.Encrypt
+test "cfb8 matches NIST and chains across calls" {
+    provide { Sys } {
+        let key = unhex("2b7e151628aed2a6abf7158809cf4f3c")?
+        let iv = unhex("000102030405060708090a0b0c0d0e0f")?
+        let plain = unhex("6bc1bee22e409f96e93d7e117393172aae2d")?
+        let data = plain.clone()
+        let enc = Cfb8.new(key.view_of(), iv.view_of(), true)?
+        enc.apply(mut data.slice_mut(0, 7))
+        enc.apply(mut data.slice_mut(7, 18))
+        assert std.enc.hex_str(data.view_of()) == "3b79424c9c0dd436bace9e0ed4586a4f32b9"
+        let dec = Cfb8.new(key.view_of(), iv.view_of(), false)?
+        dec.apply(mut data.slice_mut(0, 18))
+        assert data == plain
+    }
+}
+
+test "bad ciphertext and bad secrets are refused" {
+    provide { Sys } {
+        let k = KeyPair.generate(1024)?
+        assert k.public_der.len() == 162
+        assert (try k.decrypt([1u8, 2, 3])).is_err()
+        assert (try Cfb8.new([1u8, 2], [1u8, 2], true)).is_err()
+    }
+}
