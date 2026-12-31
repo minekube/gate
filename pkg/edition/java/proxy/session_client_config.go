@@ -155,8 +155,10 @@ func (h *clientConfigSessionHandler) HandlePacket(pc *proto.PacketContext) {
 			s.joinBudget.Load().settlePacks(h.player.resourcePackHandler)
 		}
 	case *config.CodeOfConductAcceptPacket:
+		// Taken before the answer is sent, as the backend may be lost and the next one ask by then
+		s := h.player.connectionInFlight()
 		h.forwardConfigPacketToBackend(pc)
-		if s := h.player.connectionInFlight(); s != nil {
+		if s != nil {
 			s.joinBudget.Load().codeOfConductAccepted()
 		}
 	case *config.FinishedUpdate:
