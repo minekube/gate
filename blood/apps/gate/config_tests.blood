@@ -49,3 +49,11 @@ test "Forge and BungeeCord settings are read" {
     let .Ok(new) = (try parse("config: {status: {announceForge: true}}\n")) else { assert false; return }
     assert new.proxy.announce_forge
 }
+
+test "listeners besides the proxy are read" {
+    let .Ok(off) = (try parse("config: {query: {port: 1}}\napi: {bind: 'x:1'}\n")) else { return assert false }
+    assert off.query is .None && off.api is .None && off.health is .None && off.reload && off.warnings.is_empty()
+    let .Ok(on) = (try parse("config: {query: {enabled: true, showPlugins: true}}\napi: {enabled: true}\nhealthService: {enabled: true, bind: 'localhost:1'}\nnoAutoReload: true\n")) else { return assert false }
+    assert on.query == .Some(Query { port: 25577, show_plugins: true }) && on.api is .Some("localhost:8080") && on.health is .Some("localhost:1") && !on.reload
+    assert (try parse("config: {query: {enabled: true, port: 0}}\n")).is_err()
+}

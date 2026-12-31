@@ -1,0 +1,68 @@
+/// Changes to a config that come as JSON.
+namespace gate.config
+
+/// Applies a JSON Merge Patch (RFC 7396) to the text of a config. The result is JSON, which is YAML too.
+pub fn merged(text: str, patch: str) -> str fails { BadConfig } {
+    let doc = yaml.Doc.parse(text) catch { e => fail BadConfig { why: "line ${e.line}: ${e.msg}" } }
+    let p = std.json.Value.parse(patch) catch { _ => fail BadConfig { why: "the patch is no JSON" } }
+    let w = std.json.Writer.new()
+    put(mut w, doc, yaml.Doc.root_id(doc), .Some(p))
+    (move w).finish()
+}
+
+/// Writes `old` with `patch` applied. Either may be missing.
+priv fn put(mut w: std.json.Writer, doc: yaml.Doc, old: Option<yaml.NodeId>, patch: Option<view std.json.Value>) {
+    if patch is .Some(p) {
+        if !p.is_object() {
+            let _ = try w.raw(p.encode())
+            return
+        }
+    }
+    let members: Vec<(str, yaml.NodeId)> = []
+    if old is .Some(alias) {
+        let n = yaml.Doc.resolve(doc, alias) ?? alias
+        if yaml.Doc.kind(doc, n) == .Map {
+            let key = yaml.Doc.first_child(doc, n)
+            while key is .Some(k) {
+                let .Some(value) = yaml.Doc.next_child(doc, n, k) else { break }
+                members.push((yaml.Doc.as_str(doc, k) ?? "", value))
+                key = yaml.Doc.next_child(doc, n, value)
+            }
+        } else if patch is .None {
+            put_plain(mut w, doc, n)
+            return
+        }
+    }
+    w.begin_object()
+    for (key, child) in members {
+        let change: Option<view std.json.Value> = if patch is .Some(p) { p.get_view(key) } else { .None }
+        if change is .Some(c) { if c.is_null() { continue } }
+        w.key(key)
+        put(mut w, doc, .Some(child), change)
+    }
+    if patch is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            if values[i].is_null() || members.any({ m => m.0 == keys[i] }) { continue }
+            w.key(keys[i])
+            put(mut w, doc, .None, .Some(values[i]))
+        }
+    }
+    w.end_object()
+}
+
+/// Writes a list or a single value.
+priv fn put_plain(mut w: std.json.Writer, doc: yaml.Doc, n: yaml.NodeId) {
+    if yaml.Doc.kind(doc, n) == .Seq {
+        w.begin_array()
+        let item = yaml.Doc.first_child(doc, n)
+        while item is .Some(id) {
+            put(mut w, doc, .Some(id), .None)
+            item = yaml.Doc.next_child(doc, n, id)
+        }
+        w.end_array()
+    } else if yaml.Doc.is_null(doc, n) { w.null() }
+    else if yaml.Doc.as_bool(doc, n) is .Some(b) { w.bool(b) }
+    else if yaml.Doc.as_i64(doc, n) is .Some(i) { w.i64(i) }
+    else if yaml.Doc.as_f64(doc, n) is .Some(f) { w.f64(f) }
+    else { w.str(yaml.Doc.as_str(doc, n) ?? "") }
+}

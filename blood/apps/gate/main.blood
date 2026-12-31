@@ -5,11 +5,11 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, gate.crypto.Sys, tls.awslc.Sys, std.tasks.PoolTasks, std.Log.Null } {
         let path = std.sys.Env.arg(0) ?? "config.yml"
         match (try load(path)) {
-            .Ok(settings) => {
+            .Ok((text, settings)) => {
                 let level: std.log.Level = if settings.debug { .Debug } else { .Info }
                 provide { log.Stderr(log.Stderr.Config { min_level: level }) } {
                     for w in settings.warnings { std.Log.warn(w) }
-                    run(settings)
+                    run(path, text, settings)
                 }
             },
             .Err(e) => {
@@ -20,31 +20,62 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn load(path: str) -> gate.config.Settings needs { std.sys.Fs } fails { gate.config.BadConfig } {
+/// The text of the config file and what it means.
+priv fn load(path: str) -> (str, gate.config.Settings) needs { std.sys.Fs } fails { gate.config.BadConfig } {
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { kind, .. } => fail gate.config.BadConfig { why: "cannot read $path: $kind" },
         std.Malformed { .. } => fail gate.config.BadConfig { why: "$path is not UTF-8 text" },
     }
-    gate.config.parse(text)?
+    let settings = gate.config.load(text)?
+    (text, settings)
 }
 
-priv fn run(settings: gate.config.Settings) -> u8 needs { gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+priv fn run(path: str, text: str, settings: gate.config.Settings) -> u8 needs { gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
     // A session server of your own may well be on this machine and without TLS.
     let own = settings.session_server != gate.mojang.SESSION_SERVER
     let client = http.ClientReactorConfig { allow_http: own, allow_private_ips: own }
     provide { tls.awslc.Live, http.DnsLookup, http.Client.Reactor(client) } {
         provide { gate.proxy.Players.Live, gate.proxy.Events.Default, gate.mojang.Sessions(settings.session_server) } {
-            match (try gate.proxy.run(settings.proxy)) {
-                .Ok(_) => 0,
-                .Err(e) => {
-                    std.Log.error(match e {
-                        .BadAddress(bind) => "config.bind is no address: $bind",
-                        .Io(error) => "cannot listen: $error",
-                        .Crypto => "cannot make an encryption key",
-                    })
-                    1
-                },
+            scope {
+                let extras = fork { serve_extras(path, text, settings) }
+                let ended = try gate.proxy.run(settings.proxy)
+                std.tasks.Task.cancel(extras)
+                match ended {
+                    .Ok(_) => 0,
+                    .Err(e) => {
+                        std.Log.error(match e {
+                            .BadAddress(bind) => "config.bind is no address: $bind",
+                            .Io(error) => "cannot listen: $error",
+                            .Crypto => "cannot make an encryption key",
+                        })
+                        1
+                    },
+                }
             }
+        }
+    }
+}
+
+/// Runs what the config switches on besides the proxy. The proxy goes on when one of them cannot start.
+priv fn serve_extras(path: str, text: str, settings: gate.config.Settings)
+    needs { gate.proxy.Players, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks }
+{
+    provide { gate.live.Live(path, text, settings) } {
+        scope {
+            let watch = fork { if settings.reload { gate.live.watch(path, text) } }
+            let query = fork {
+                if settings.query is .Some(q) {
+                    let host = settings.proxy.bind[0..settings.proxy.bind.rfind(":") ?? 0]
+                    let host = if host.is_empty() { "0.0.0.0" } else { host }
+                    gate.query.serve("$host:${q.port}", if q.show_plugins { "Gate" } else { "" }) catch { e => std.Log.error("query stopped: $e") }
+                }
+            }
+            let api = fork { if settings.api is .Some(bind) { gate.api.serve(bind) catch { e => std.Log.error("the API stopped: $e") } } }
+            let health = fork { if settings.health is .Some(bind) { gate.health.serve(bind) catch { e => std.Log.error("the health service stopped: $e") } } }
+            std.tasks.Task.join_ok(move watch)
+            std.tasks.Task.join_ok(move query)
+            std.tasks.Task.join_ok(move api)
+            std.tasks.Task.join_ok(move health)
         }
     }
 }

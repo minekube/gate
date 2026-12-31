@@ -3,18 +3,28 @@ namespace gate.config
 
 pub struct BadConfig { pub why: str }
 
+@derive(Eq)
+pub struct Query { pub port: u16, pub show_plugins: bool }
+
 /// Everything in the file: the library's settings and those only this program has.
+@derive(Eq)
 pub struct Settings {
     pub proxy: gate.proxy.Config = gate.proxy.Config {},
     pub session_server: str = gate.mojang.SESSION_SERVER,
     pub debug: bool = false,
+    /// Watch the file and use what can change while the proxy runs.
+    pub reload: bool = true,
+    pub query: Option<Query> = .None,
+    /// Addresses to listen on, when enabled.
+    pub api: Option<str> = .None,
+    pub health: Option<str> = .None,
     /// What the file asks for but this port cannot do.
     pub warnings: Vec<str> = [],
 }
 
 /// Settings of the Go version that are not ported. They matter only when switched on.
-priv const MISSING: [str; 5] = ["via", "bedrock", "query", "offlineModeUsernameBlacklistOnlinePlayers", "offlineModeUsernameBlacklist"]
-priv const MISSING_ROOT: [str; 3] = ["connect", "api", "healthService"]
+priv const MISSING: [str; 4] = ["via", "bedrock", "offlineModeUsernameBlacklistOnlinePlayers", "offlineModeUsernameBlacklist"]
+priv const MISSING_ROOT: [str; 1] = ["connect"]
 
 /// Turns the text of a config file into settings. Missing keys keep their defaults.
 pub fn parse(text: str) -> Settings fails { BadConfig } {
@@ -120,6 +130,16 @@ pub fn parse(text: str) -> Settings fails { BadConfig } {
     }
     for key in MISSING { if r.wanted(key) { out.warnings.push("config.$key is not supported yet and has no effect") } }
     let top = Node { doc, id: root, path: "" }
+    out.reload = !top.bool_or("noAutoReload", false)?
+    out.api = top.listener("api", "localhost:8080")?
+    out.health = top.listener("healthService", "0.0.0.0:9090")?
+    if r.get("query") is .Some(q) {
+        if q.bool_or("enabled", false)? {
+            let port = q.int_or("port", 25577)?
+            if port < 1 || port > 65535 { fail BadConfig { why: "config.query.port must be 1 to 65535" } }
+            out.query = .Some(Query { port: port.to_u16(), show_plugins: q.bool_or("showPlugins", false)? })
+        }
+    }
     for key in MISSING_ROOT { if top.wanted(key) { out.warnings.push("$key is not supported yet and has no effect") } }
     out.debug = r.bool_or("debug", false)?
     for s in c.fallback { need_server(c, s, "try")? }
@@ -201,6 +221,13 @@ priv fn Node.grants(n: Node) -> Vec<gate.proxy.Grant> fails { BadConfig } {
         out.push(gate.proxy.Grant { player, nodes: nodes.nodes()? })
     }
     out
+}
+
+/// The `bind` address of a section that is enabled.
+priv fn Node.listener(n: Node, key: str, or: str) -> Option<str> fails { BadConfig } {
+    let .Some(s) = n.get(key) else { return .None }
+    if !s.bool_or("enabled", false)? { return .None }
+    .Some(s.str_or("bind", or)?)
 }
 
 priv fn Node.quota(n: Node, or: gate.proxy.QuotaConfig) -> gate.proxy.QuotaConfig fails { BadConfig } {

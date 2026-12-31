@@ -1,0 +1,44 @@
+namespace gate.live
+
+priv const LITE: str = "config:\n  servers: {a: 'a:1'}\n  lite:\n    enabled: true\n    routes:\n    - {host: a.com, backend: 'a:1'}\n"
+
+priv fn code(change: gate.api.Change, if_match: str) -> Option<gate.rpc.Code> needs { gate.api.Settings } {
+    if (try gate.api.Settings.apply(change, if_match, false)) is .Err(e) { .Some(e.code) } else { .None }
+}
+
+test "a patch changes, adds and removes parts of a config" {
+    let old = "a: 1\nb: [x, 1.5, {c: ~}]\nd: &d {e: 'yes', f: true}\ng: *d\n"
+    let .Ok(new) = (try gate.config.merged(old, r#"{"a":null,"g":{"f":null,"h":{"i":null,"j":2}},"k":[null]}"#)) else { return assert false }
+    assert new == r#"{"b":["x",1.5,{"c":null}],"d":{"e":"yes","f":true},"g":{"e":"yes","h":{"j":2}},"k":[null]}"#
+    assert (try gate.config.merged(old, "{")).is_err()
+}
+
+test "only Lite routes and messages change without a restart" {
+    let .Ok(settings) = (try gate.config.parse(LITE)) else { return assert false }
+    provide { gate.proxy.Players.Live, std.sys.Fs.Empty } {
+        gate.proxy.Players.change { mut c => c = settings.proxy.clone() }
+        // A server added at runtime outlives a reload.
+        assert gate.proxy.Players.add_server(gate.proxy.Server { name: "b", address: "b:1" })
+        provide { Live("config.yml", LITE, settings) } {
+            let .Ok(first) = (try gate.api.Settings.current()) else { return assert false }
+            assert first.text == LITE && first.version.len() == 64
+            let better = LITE.replace("a.com", "b.com")
+            assert code(.Whole { config: better.clone() }, "old") is .Some(.FailedPrecondition)
+            assert code(.Whole { config: "config: {lite: {enabled: true}}" }, first.version) is .Some(.InvalidArgument)
+            for other in ["config: {}", LITE.replace("lite:", "bind: '0.0.0.0:1'\n  lite:"), "${LITE}api: {enabled: true}\n", LITE.replace("a: 'a:1'", "")] {
+                assert code(.Whole { config: other.clone() }, first.version) is .Some(.FailedPrecondition)
+            }
+            assert gate.proxy.Players.config().routes[0].hosts[0] == "a.com"
+
+            assert code(.Whole { config: better.clone() }, first.version) is .None
+            assert gate.proxy.Players.config().routes[0].hosts[0] == "b.com" && gate.proxy.Players.config().servers.len() == 2
+            let .Ok(second) = (try gate.api.Settings.current()) else { return assert false }
+            assert second.text == better && second.version != first.version
+
+            // A config that cannot be saved is in use all the same.
+            let patch = gate.api.Change.Patch { json: r#"{"config":{"lite":{"noRouteMessage":"nope"}}}"# }
+            let .Ok(warnings) = (try gate.api.Settings.apply(patch, second.version, true)) else { return assert false }
+            assert warnings.len() == 1 && gate.proxy.Players.config().no_route_message.is_some()
+        }
+    }
+}
