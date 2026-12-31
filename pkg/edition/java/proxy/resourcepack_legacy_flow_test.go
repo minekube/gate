@@ -52,8 +52,7 @@ func TestLegacyResourcePackPlayFlow(t *testing.T) {
 			player.resourcePackHandler = resourcepack.NewHandler(player, event.Nop)
 			originalServer := &serverConnection{player: player, connection: original, connPhase: phase.VanillaBackendPhase, log: logr.Discard()}
 			currentServer := &serverConnection{player: player, connection: current, connPhase: phase.VanillaBackendPhase, log: logr.Discard()}
-			player.connectedServer_ = currentServer
-			player.connInFlight = currentServer
+			player.connectedServer_ = originalServer
 			backendHandler := &backendPlaySessionHandler{serverConn: originalServer, log: logr.Discard()}
 			clientHandler := &clientPlaySessionHandler{player: player, log: logr.Discard()}
 			request := &packet.ResourcePackRequest{URL: "https://example.invalid/pack.zip", Required: required}
@@ -66,6 +65,9 @@ func TestLegacyResourcePackPlayFlow(t *testing.T) {
 			if !ok || got.URL != request.URL || got.Required != required {
 				t.Fatalf("client request = %#v", client.writtenPackets[0])
 			}
+			// The player moves on to another server before answering the prompt.
+			player.connectedServer_ = currentServer
+			player.connInFlight = currentServer
 			for _, status := range []packet.ResponseStatus{packet.AcceptedResourcePackResponseStatus, packet.SuccessfulResourcePackResponseStatus} {
 				response := &packet.ResourcePackResponse{Status: status}
 				runResourcePackFlow(t, func() {
