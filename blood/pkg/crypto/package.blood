@@ -5,7 +5,7 @@ Package {
     src: "."
     caps: []
     ffi: Ffi {
-        symbols: ["gate_rsa_generate", "gate_rsa_public", "gate_rsa_decrypt", "gate_rsa_verify", "gate_cfb8"]
+        symbols: ["gate_rsa_generate", "gate_rsa_public", "gate_rsa_decrypt", "gate_rsa_verify", "gate_gcm", "gate_cfb8"]
         archives: [
             Archive {
                 target: "linux-x64"

@@ -8,7 +8,7 @@ priv fn steve(linked: str = "") -> gate.proxy.Bedrock { gate.proxy.Bedrock { xui
 
 test "a player gets an id, a name and a skin" {
     let answers = http.ClientStubConfig.empty()
-    provide { http.Client.Stub(answers), std.Log.Null } {
+    provide { gate.crypto.Sys, http.Client.Stub(answers), std.Log.Null } {
         http.ClientStubCtrl.on_get("/v2/skin/2535428197086765", 200, SKIN)
         let p = Config {}.profile(steve())
         assert p.name == "_Big_Steve" && p.id == steve().gate_id() && p.properties.len() == 1
@@ -25,7 +25,7 @@ test "a player gets an id, a name and a skin" {
 }
 
 /// What Geyser sends first, for somebody who typed `play.example.com`.
-priv fn hello(key: Key, next: i32) -> Vec<u8> fails { std.crypto.AeadError } {
+priv fn hello(key: Key, next: i32) -> Vec<u8> needs { gate.crypto.Sys } fails { gate.crypto.Error } {
     let b = std.bytes.Bytes.new()
     gate.proto.wire.put_varint(mut b, 0)
     let host = "play.example.com\0${key.encrypt([7u8; 12], FIELDS_OF_STEVE)?}"
@@ -38,7 +38,7 @@ priv fn hello(key: Key, next: i32) -> Vec<u8> fails { std.crypto.AeadError } {
 priv enum Met { In { host: str, rest: u64, origin: gate.proxy.Origin }, Out { why: str } }
 
 /// Sends `data` in two parts and answers what becomes of it.
-priv fn meeting(data: Vec<u8>, key: Key) -> Met needs { gate.proxy.Players, http.Client, std.sys.Net, std.Log, std.tasks.Tasks } fails { std.sys.IoError, gate.proto.wire.Error } {
+priv fn meeting(data: Vec<u8>, key: Key) -> Met needs { gate.crypto.Sys, gate.proxy.Players, http.Client, std.sys.Net, std.Log, std.tasks.Tasks } fails { std.sys.IoError, gate.proto.wire.Error } {
     let listener = open("localhost:0")?
     defer std.sys.Net.close_quiet(move listener)
     let there = std.sys.Net.connect(std.sys.SocketAddr.parse("127.0.0.1:${std.sys.Net.local_port(listener)?}") catch { _ => fail std.sys.io(.Invalid, "") }, .None)?
@@ -67,7 +67,7 @@ priv fn meeting(data: Vec<u8>, key: Key) -> Met needs { gate.proxy.Players, http
 
 test "the listener finds out who comes through Geyser" {
     let answers = http.ClientStubConfig.empty()
-    provide { http.Client.Stub(answers), gate.proxy.Players.Live, std.sys.Net.Live, std.Log.Null, std.tasks.PoolTasks } {
+    provide { gate.crypto.Sys, http.Client.Stub(answers), gate.proxy.Players.Live, std.sys.Net.Live, std.Log.Null, std.tasks.PoolTasks } {
         let key = Key.new([1u8; 16]) ?? fail std.NotFound {}
         let other = Key.new([2u8; 16]) ?? fail std.NotFound {}
         let all = std.bytes.Bytes.new()

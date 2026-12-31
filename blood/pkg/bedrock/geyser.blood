@@ -34,10 +34,10 @@ pub fn Here.look(c: Config) -> Here needs { std.sys.Env, std.sys.Fs, std.sys.FsS
 priv fn Here.whole(h: Here, path: str) -> str { if std.path.is_abs(path) || h.folder.is_empty() { path.clone() } else { std.path.join(h.folder, path) } }
 
 /// Lets Bedrock players in until the task is cancelled, and runs Geyser if the config says so.
-pub fn serve(c: Config, here: Here) needs { gate.proxy.Players, http.Client, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } fails { Broken } {
+pub fn serve(c: Config, here: Here) needs { gate.crypto.Sys, gate.proxy.Players, http.Client, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } fails { Broken } {
     if c.managed is .Some(_) { make_key(c.key_path)? }
     let raw = std.sys.Fs.read(c.key_path) catch { e => fail Broken { why: "cannot read the Floodgate key ${c.key_path}: ${e.kind}" } }
-    let .Some(key) = Key.new(raw.view_of()) else { fail Broken { why: "the Floodgate key ${c.key_path} must have 16 or 32 bytes" } }
+    let .Some(key) = Key.new(raw.view_of()) else { fail Broken { why: "the Floodgate key ${c.key_path} must have 16, 24 or 32 bytes" } }
     let listener = open(c.listen) catch { e => fail Broken { why: "cannot listen for Geyser on ${c.listen}: ${e.kind}" } }
     defer std.sys.Net.close_quiet(move listener)
     std.Log.info("listening for Geyser on ${c.listen}")

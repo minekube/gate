@@ -22,7 +22,7 @@ priv fn open(address: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.Io
 }
 
 /// Takes players from `listener` until the task is cancelled.
-priv fn take_players(listener: std.os.Fd, c: Config, key: Key) needs { gate.proxy.Players, http.Client, std.os.Libc, std.sys.Net, std.Log, std.tasks.Tasks } {
+priv fn take_players(listener: std.os.Fd, c: Config, key: Key) needs { gate.crypto.Sys, gate.proxy.Players, http.Client, std.os.Libc, std.sys.Net, std.Log, std.tasks.Tasks } {
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..WORKERS { tasks.push_linear(fork { work(listener, c, key) }) }
@@ -30,7 +30,7 @@ priv fn take_players(listener: std.os.Fd, c: Config, key: Key) needs { gate.prox
     }
 }
 
-priv fn work(listener: std.os.Fd, c: Config, key: Key) needs { gate.proxy.Players, http.Client, std.os.Libc, std.sys.Net, std.Log, std.tasks.Tasks } {
+priv fn work(listener: std.os.Fd, c: Config, key: Key) needs { gate.crypto.Sys, gate.proxy.Players, http.Client, std.os.Libc, std.sys.Net, std.Log, std.tasks.Tasks } {
     while !std.tasks.scope_cancelled() {
         let fd: std.os.Fd = match (try std.sys.Net.accept(listener)) {
             .Ok(fd) => move fd,
@@ -56,7 +56,7 @@ priv fn work(listener: std.os.Fd, c: Config, key: Key) needs { gate.proxy.Player
 
 /// Reads the start of a connection from `origin`. Answers what the proxy should read first, and who
 /// it is.
-priv fn meet(fd: std.os.Fd, move origin: gate.proxy.Origin, c: Config, key: Key) -> (Vec<u8>, gate.proxy.Origin) needs { gate.proxy.Players, http.Client, std.sys.Net, std.Log, std.tasks.Tasks } fails { Refused } {
+priv fn meet(fd: std.os.Fd, move origin: gate.proxy.Origin, c: Config, key: Key) -> (Vec<u8>, gate.proxy.Origin) needs { gate.crypto.Sys, gate.proxy.Players, http.Client, std.sys.Net, std.Log, std.tasks.Tasks } fails { Refused } {
     let settings = gate.proxy.Players.config()
     let rx = std.bytes.Bytes.new()
     let start = 0u64

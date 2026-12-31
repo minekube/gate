@@ -62,3 +62,21 @@ test "Mojang's key is a usable RSA key" {
     let key: Vec<u8> = std.enc.hex_decode_vec(MOJANG_KEY)?
     assert key.len() == 550
 }
+
+// Made with OpenSSL.
+test "gcm works with all three key sizes and refuses what was changed" {
+    provide { Sys } {
+        let nonce = [7u8; 12]
+        for (size, sealed) in [(16u64, "a63b8598e9109d2c227816cc5a3c693c216375f02a"), (24, "e2275ecc9be2a005c69920628d76432a5f318c84ae"), (32, "08677601d314e872a9566b199a5a0a31d46d2a8cbf")] {
+            let key = Vec.filled<u8>(size, 0x13)
+            let out = gcm_seal(key.view_of(), nonce, "hello")?
+            assert std.enc.hex_str(out.view_of()) == sealed
+            assert gcm_open(key.view_of(), nonce, out.view_of())? == b"hello".to_vec()
+            out[0] ^= 1
+            assert (try gcm_open(key.view_of(), nonce, out.view_of())).is_err()
+        }
+        assert (try gcm_seal([1u8; 15], nonce, "hello")).is_err()
+        assert (try gcm_seal([1u8; 16], [1u8; 16], "hello")).is_err()
+        assert (try gcm_open([1u8; 16], nonce, "short")).is_err()
+    }
+}

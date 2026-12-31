@@ -16,30 +16,27 @@ pub enum Refusal {
     BadFields,
 }
 
-/// The secret that Geyser, the proxy and servers with Floodgate share: 16 or 32 bytes.
+/// The secret that Geyser, the proxy and servers with Floodgate share: 16, 24 or 32 bytes.
 pub struct Key { priv raw: Vec<u8> }
 
-pub fn Key.new(raw: [u8]) -> Option<Key> { if raw.len() == 16 || raw.len() == 32 { .Some(Key { raw: raw.to_vec() }) } else { .None } }
+pub fn Key.new(raw: [u8]) -> Option<Key> { if raw.len() == 16 || raw.len() == 24 || raw.len() == 32 { .Some(Key { raw: raw.to_vec() }) } else { .None } }
 
 /// For whoever takes the place of Geyser, such as a test. Every text needs its own `nonce` of 12 random bytes.
-pub fn Key.encrypt(k: Key, nonce: [u8], plain: [u8]) -> str fails { std.crypto.AeadError } {
-    let sealed = std.bytes.Bytes.new()
-    std.crypto.aes_gcm_seal(k.raw.view_of(), nonce, "", plain, mut sealed)?
+pub fn Key.encrypt(k: Key, nonce: [u8], plain: [u8]) -> str needs { gate.crypto.Sys } fails { gate.crypto.Error } {
+    let sealed = gate.crypto.gcm_seal(k.raw.view_of(), nonce, plain)?
     "$HEADER${std.enc.base64_str(nonce, .Standard)}!${std.enc.base64_str(sealed.view_of(), .Standard)}"
 }
 
-pub fn Key.decrypt(k: Key, text: str) -> Vec<u8> fails { Refusal } {
+pub fn Key.decrypt(k: Key, text: str) -> Vec<u8> needs { gate.crypto.Sys } fails { Refusal } {
     if !text.starts_with(HEADER) { fail .Unreadable }
     let cut = text.find("!") catch { _ => fail Refusal.Unreadable }
     let nonce = std.enc.base64_decode_vec(text[HEADER.len()..cut], .Standard) catch { _ => fail Refusal.Unreadable }
     let sealed = std.enc.base64_decode_vec(text[cut + 1..text.len()], .Standard) catch { _ => fail Refusal.Unreadable }
-    let out = std.bytes.Bytes.new()
-    std.crypto.aes_gcm_open(k.raw.view_of(), nonce.view_of(), "", sealed.view_of(), mut out) catch { _ => fail Refusal.Unreadable }
-    (move out).into_vec()
+    gate.crypto.gcm_open(k.raw.view_of(), nonce.view_of(), sealed.view_of()) catch { _ => fail Refusal.Unreadable }
 }
 
 /// Splits the host name of Geyser's handshake into the one the player typed and who they are.
-pub fn Key.read_host(k: Key, host: str) -> (str, gate.proxy.Bedrock) fails { Refusal } {
+pub fn Key.read_host(k: Key, host: str) -> (str, gate.proxy.Bedrock) needs { gate.crypto.Sys } fails { Refusal } {
     let parts = host.split("\0")
     if parts.len() != 2 || parts[0].is_empty() { fail .Missing }
     // A port may follow.

@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <openssl/aead.h>
 #include <openssl/aes.h>
 #include <openssl/bn.h>
 #include <openssl/bytestring.h>
@@ -60,6 +61,22 @@ int32_t gate_rsa_verify(const uint8_t *key, size_t key_len, const uint8_t *msg, 
         ok = EVP_DigestVerify(ctx, sig, sig_len, msg, msg_len) == 1;
     EVP_MD_CTX_free(ctx); EVP_PKEY_free(pk); ERR_clear_error();
     return ok;
+}
+
+/* AES-GCM with a 12-byte nonce, a 16-byte tag at the end and no extra data. Returns the length or -1. */
+int32_t gate_gcm(const uint8_t *key, size_t key_len, const uint8_t *nonce, size_t nonce_len,
+                 const uint8_t *in, size_t in_len, uint8_t *out, size_t cap, uint32_t seal) {
+    const EVP_AEAD *aead = key_len == 16 ? EVP_aead_aes_128_gcm()
+                         : key_len == 24 ? EVP_aead_aes_192_gcm()
+                         : key_len == 32 ? EVP_aead_aes_256_gcm() : NULL;
+    EVP_AEAD_CTX ctx; size_t n = 0; int ok = 0;
+    if (aead == NULL || nonce_len != 12 || cap > INT32_MAX) return -1;
+    EVP_AEAD_CTX_zero(&ctx);
+    if (EVP_AEAD_CTX_init(&ctx, aead, key, key_len, 16, NULL))
+        ok = seal ? EVP_AEAD_CTX_seal(&ctx, out, &n, cap, nonce, nonce_len, in, in_len, NULL, 0)
+                  : EVP_AEAD_CTX_open(&ctx, out, &n, cap, nonce, nonce_len, in, in_len, NULL, 0);
+    EVP_AEAD_CTX_cleanup(&ctx); ERR_clear_error();
+    return ok ? (int32_t)n : -1;
 }
 
 /* In-place CFB8 with a 16-byte key; iv is updated so calls chain. */

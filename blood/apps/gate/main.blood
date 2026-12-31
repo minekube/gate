@@ -160,7 +160,7 @@ priv fn translate(c: gate.via.Config, place: gate.via.Place, proxy: gate.proxy.C
     }
 }
 
-priv fn serve_bedrock(c: gate.bedrock.Config, here: gate.bedrock.Here) needs { gate.proxy.Players, tls.Tls, http.HostLookup, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.TlsRoots, std.Log, std.tasks.Tasks } fails { gate.bedrock.Broken } {
+priv fn serve_bedrock(c: gate.bedrock.Config, here: gate.bedrock.Here) needs { gate.crypto.Sys, gate.proxy.Players, tls.Tls, http.HostLookup, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.TlsRoots, std.Log, std.tasks.Tasks } fails { gate.bedrock.Broken } {
     let own = c.has_own_source()
     provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: own, allow_private_ips: own }) } { gate.bedrock.serve(c, here)? }
 }

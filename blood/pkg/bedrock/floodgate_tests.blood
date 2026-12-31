@@ -2,7 +2,7 @@ namespace gate.bedrock
 
 priv fn key() -> Key { Key.new([0x13u8; 16]) ?? Key { raw: [] } }
 
-priv fn host(fields: [str]) -> str fails { std.crypto.AeadError } {
+priv fn host(fields: [str]) -> str needs { gate.crypto.Sys } fails { gate.crypto.Error } {
     let plain = ""
     for i in 0..fields.len() {
         if i > 0 { plain.push("\0") }
@@ -12,26 +12,34 @@ priv fn host(fields: [str]) -> str fails { std.crypto.AeadError } {
 }
 
 test "the data of a player comes out of the host name" {
-    let h = host(["1", "Steve Fox", "281474976710655", "2", "en_US", "1", "3", "192.0.2.7", "null", "1", "sub", "code"])?
-    let (typed, b) = key().read_host("$h:25565")?
-    assert typed == "play.example.org"
-    assert b.name == "Steve Fox" && b.xuid == 281474976710655 && b.device == 2 && b.language == "en_US"
-    assert b.ui == 1 && b.input == 3 && b.behind_proxy && b.linked == "null"
-    assert "play.example.org\0${b.sealed}" == h
-    // A server with the same key reads what is passed on.
-    assert key().read_host("lobby\0${b.sealed}")?.1 == b
+    provide { gate.crypto.Sys } {
+        let h = host(["1", "Steve Fox", "281474976710655", "2", "en_US", "1", "3", "192.0.2.7", "null", "1", "sub", "code"])?
+        let (typed, b) = key().read_host("$h:25565")?
+        assert typed == "play.example.org"
+        assert b.name == "Steve Fox" && b.xuid == 281474976710655 && b.device == 2 && b.language == "en_US"
+        assert b.ui == 1 && b.input == 3 && b.behind_proxy && b.linked == "null"
+        assert "play.example.org\0${b.sealed}" == h
+        // A server with the same key reads what is passed on.
+        assert key().read_host("lobby\0${b.sealed}")?.1 == b
+    }
 }
 
 test "data with the wrong key or shape is refused" {
-    let h = host(["1", "Steve", "5", "2", "en_US", "1", "1", "192.0.2.7", "", "0", "", ""])?
-    let .Some(other) = Key.new([0x14u8; 16]) else { return }
-    assert (try other.read_host(h)) is .Err(Refusal.Unreadable)
-    assert (try key().read_host("play.example.org")) is .Err(Refusal.Missing)
-    assert (try key().read_host("a\0b\0c")) is .Err(Refusal.Missing)
-    assert (try key().read_host("a\0^Floodgate^>AAAA")) is .Err(Refusal.Unreadable)
-    assert (try key().read_host(host(["1", "Steve", "0", "2", "", "1", "1", "", "", "0", "", ""])?)) is .Err(Refusal.BadFields)
-    assert (try key().read_host(host(["1", "Steve", "5"])?)) is .Err(Refusal.BadFields)
-    assert Key.new([1u8; 15]) is .None
+    provide { gate.crypto.Sys } {
+        let h = host(["1", "Steve", "5", "2", "en_US", "1", "1", "192.0.2.7", "", "0", "", ""])?
+        let .Some(other) = Key.new([0x14u8; 16]) else { return }
+        assert (try other.read_host(h)) is .Err(Refusal.Unreadable)
+        assert (try key().read_host("play.example.org")) is .Err(Refusal.Missing)
+        assert (try key().read_host("a\0b\0c")) is .Err(Refusal.Missing)
+        assert (try key().read_host("a\0^Floodgate^>AAAA")) is .Err(Refusal.Unreadable)
+        assert (try key().read_host(host(["1", "Steve", "0", "2", "", "1", "1", "", "", "0", "", ""])?)) is .Err(Refusal.BadFields)
+        assert (try key().read_host(host(["1", "Steve", "5"])?)) is .Err(Refusal.BadFields)
+        assert Key.new([1u8; 15]) is .None
+        for size in [24u64, 32] {
+            let .Some(k) = Key.new(Vec.filled<u8>(size, 9).view_of()) else { return }
+            assert k.decrypt(k.encrypt([7u8; 12], "x")?)? == b"x".to_vec()
+        }
+    }
 }
 
 test "ids come from the Xbox user id" {
