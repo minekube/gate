@@ -1,10 +1,12 @@
 /// The stock proxy: reads the config and wires the default layers.
 Package {
     name: "gate"
-    version: "0.1.0"
     src: "."
     entry: "gate.main"
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: ["gate_template"]
+        common: Link { c_sources: ["templates.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"] }
+    }
     deps: [
         Dep { name: "gate.proto" }
         Dep { name: "gate.crypto", allow_ffi: true }

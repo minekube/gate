@@ -8,6 +8,18 @@ priv const PNG: [u8; 8] = [0x89, 'P', 'N', 'G', 13, 10, 26, 10]
 /// Forwarding secrets kept out of the config file. They win over those in it.
 pub struct Secrets { pub velocity: str = "", pub bungee_guard: str = "" }
 
+/// The text of the config file at `path`. Gate reads YAML and JSON, and goes by the ending.
+pub fn read(path: str) -> str needs { std.sys.Fs } fails { BadConfig } {
+    let json = path.ends_with(".json")
+    if !json && !path.ends_with(".yml") && !path.ends_with(".yaml") { fail BadConfig { why: "unsupported config file format, use .yml, .yaml or .json" } }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail BadConfig { why: if kind == .NotFound { "no such file or directory" } else { "$kind" } },
+        std.Malformed { .. } => fail BadConfig { why: "not UTF-8 text" },
+    }
+    if json { let _ = std.json.Value.parse(text) catch { _ => fail BadConfig { why: "no valid JSON" } } }
+    text
+}
+
 /// `parse`, with `secrets` and with the icon files the text names in place of their paths.
 pub fn load(text: str, secrets: Secrets) -> Settings needs { std.sys.Fs } fails { BadConfig } {
     let s = parse(text)?

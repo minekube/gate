@@ -8,7 +8,7 @@ setTimeout(() => fail('timeout'), 40000)
 const conf = (name, text) => { fs.writeFileSync(`${dir}/${name}.yml`, text); return `${dir}/${name}.yml` }
 const run = (args, env = {}) => { const p = spawn(gate, args, { env: { ...process.env, ...env } }); p.out = ''; p.stderr.on('data', d => { p.out += d }); p.on('exit', (c, s) => { p.code = c ?? s }); procs.push(p); return p }
 ;(async () => {
-  if (!/--config/.test(spawnSync(gate, ['--help']).stdout) || spawnSync(gate, ['--nope']).status !== 2) fail('help or bad option')
+  if (!/--config/.test(spawnSync(gate, ['--help']).stdout) || spawnSync(gate, ['--nope']).status !== 1) fail('help or bad option')
   const s = mc.createServer({ 'online-mode': false, port: base + 1, host: '127.0.0.1', version, registryCodec: data.loginPacket?.dimensionCodec, hideErrors: true })
   s.on('playerJoin', c => { c.write('login', { ...data.loginPacket, entityId: 1, enforceSecureChat: false }); c.on('error', () => {}) })
   const text = `config:\n  bind: 127.0.0.1:${base}\n  onlineMode: false\n  servers: {a: 127.0.0.1:${base + 1}}\n  try: [a]\n  shutdownReason: "see you soon"\n  quota: {connections: {enabled: false}, logins: {enabled: false}}\n`

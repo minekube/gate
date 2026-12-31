@@ -1,7 +1,8 @@
 /// Reads Gate's `config.yml`.
 namespace gate.config
 
-pub struct BadConfig { pub why: str }
+/// Why a config cannot be used. `errors` lists what is wrong with a file that could be read.
+pub struct BadConfig { pub why: str, pub errors: Vec<str> = [], pub warnings: Vec<str> = [] }
 
 @derive(Eq)
 pub struct Query { pub port: u16, pub show_plugins: bool }
