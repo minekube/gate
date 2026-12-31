@@ -50,6 +50,8 @@ pub struct Config {
     pub reserved_names: Vec<str> = [],
     /// Reserves the name of every checked player who is online, too.
     pub reserve_online_names: bool = false,
+    /// Reserves names only from players who come through a tunnel. See `Origin.tunnel`.
+    pub reserve_in_tunnels: bool = false,
     pub reserved_reason: gate.proto.text.Text = gate.proto.text.Text.parse("§cThis username is reserved for its authenticated owner."),
     /// Follows the server's name on the debug screen of the client.
     pub brand_suffix: str = PROXY_BRAND,
@@ -113,7 +115,10 @@ pub struct Player {
     /// The host name the player typed, without Forge markers.
     pub host: str,
     pub address: str,
+    /// The session server knows this player.
     pub online: bool = false,
+    /// Who they are is proven, by the session server or by who handed the connection over.
+    pub authenticated: bool = false,
     /// The server the player is on, or empty.
     pub server: str = "",
     /// What the client calls itself, such as `vanilla` or `fabric`. Empty until it says so.

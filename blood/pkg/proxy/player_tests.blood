@@ -65,7 +65,7 @@ test "tab lists end with the server, unless it only reconfigures" {
 }
 
 test "an answer about data packs reaches only the server that asked" {
-    provide { gate.crypto.Sys, gate.proxy.Events.Default, gate.proxy.Players.Live, std.Log.Null } {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.sys.Net.Live, gate.proxy.Players.Live, std.Log.Null } {
         let key = gate.crypto.KeyPair.generate(1024)?
         let none: Vec<u8> = []
         let fixed = Fixed { config: Config {}, key, instance: gate.proto.wire.Uuid {}, mojang: none }
@@ -110,7 +110,7 @@ test "brands are read with and without a length" {
 priv layer Guests: Events { fn pre_login(_player: Player) -> Entry { Entry.Offline } }
 
 test "a guest cannot take the name of a checked player" {
-    provide { gate.crypto.Sys, Guests, gate.proxy.Players.Live, std.Log.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+    provide { gate.crypto.Sys, Guests, std.sys.Net.Live, gate.proxy.Players.Live, std.Log.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let key = gate.crypto.KeyPair.generate(1024)?
         let none: Vec<u8> = []
         let fixed = Fixed { config: Config { reserve_online_names: true, reserved_names: ["Jeb"] }, key, instance: gate.proto.wire.Uuid {}, mojang: none }

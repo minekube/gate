@@ -30,7 +30,7 @@ test "a player's own list replaces the default and denials win" {
 }
 
 test "built-in commands answer, and refuse without permission" {
-    provide { gate.proxy.Players.Live, gate.proxy.Events.Default } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, gate.proxy.Events.Default } {
         let c = proxy()
         let me = named("Me", "lobby")
         let _ = Hub.enter(me.profile.id, "Me", at(2))
@@ -64,7 +64,7 @@ test "built-in commands answer, and refuse without permission" {
 }
 
 test "built-in commands complete each argument" {
-    provide { gate.proxy.Players.Live, gate.proxy.Events.Default } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, gate.proxy.Events.Default } {
         let c = proxy()
         let me = named("Me", "lobby")
         let _ = Hub.enter(me.profile.id, "Me", at(1))
@@ -79,7 +79,7 @@ test "built-in commands complete each argument" {
 }
 
 test "an author's commands come first and ask for their permission" {
-    provide { gate.proxy.Players.Live, Mine } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, Mine } {
         let c = proxy()
         let me = named("Me", "")
         assert reply(run_command(c, me, "glist  a b ")).contains("Me glist a b")

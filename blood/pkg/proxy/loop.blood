@@ -90,6 +90,9 @@ fn serve(worker: u64, listener: std.os.Fd, key: gate.crypto.KeyPair, instance: g
                     l.sessions[to.slot].receive(fixed, move mail)
                     l.settle(to.slot, fixed, mut net)
                 }
+                Vec.drain_with<Arrival>(Hub.arrivals()) { move a =>
+                    if stop_by == 0 { l.adopt(move a, fixed, mut net) } else { Arrival.close(move a) }
+                }
             } else {
                 l.ready(e, fixed, mut net)
             }
@@ -120,28 +123,49 @@ fn Loop.accept(mut l: Loop, listener: std.os.Fd, fixed: Fixed, mut net: Sockets)
             std.sys.Net.close_quiet(move fd)
             continue
         }
-        let slot = l.free.pop() ?? l.sessions.len()
-        l.turn += 1
-        let at = Address { worker: l.worker, slot, turn: l.turn }
-        let s = Session.new(at, address, std.sys.Clock.now())
-        s.port = port
-        s.header = fixed.config.proxy_protocol
-        if slot == l.sessions.len() {
-            l.sessions.push(move s)
-            l.used.push(true)
-            l.attempts.push([0, 0])
-            l.linger.push(0)
-            net.reserve((slot + 1) * SOCKETS)
-        } else {
-            l.sessions[slot] = move s
-            l.used[slot] = true
-            l.attempts[slot] = [0, 0]
-            l.linger[slot] = 0
-        }
-        l.open += 1
-        net.put(slot * SOCKETS, move fd)
+        let slot = l.seat(move fd, address, port, mut net)
+        l.sessions[slot].header = fixed.config.proxy_protocol
         if (try net.watch(slot * SOCKETS, READ)).is_err() { l.release(slot, mut net) }
     }
+}
+
+/// Gives the client behind `fd` a session. Answers its slot.
+priv fn Loop.seat(mut l: Loop, move fd: std.os.Fd, address: str, port: u16, mut net: Sockets) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let slot = l.free.pop() ?? l.sessions.len()
+    l.turn += 1
+    let at = Address { worker: l.worker, slot, turn: l.turn }
+    let s = Session.new(at, address, std.sys.Clock.now())
+    s.port = port
+    if slot == l.sessions.len() {
+        l.sessions.push(move s)
+        l.used.push(true)
+        l.attempts.push([0, 0])
+        l.linger.push(0)
+        net.reserve((slot + 1) * SOCKETS)
+    } else {
+        l.sessions[slot] = move s
+        l.used[slot] = true
+        l.attempts[slot] = [0, 0]
+        l.linger[slot] = 0
+    }
+    l.open += 1
+    net.put(slot * SOCKETS, move fd)
+    slot
+}
+
+/// Serves a connection somebody else accepted.
+priv fn Loop.adopt(mut l: Loop, move a: Arrival, fixed: Fixed, mut net: Sockets) needs { Events, Hub, gate.crypto.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } {
+    let Arrival { fd, read, origin } = move a
+    let often = Hub.too_many(false, fixed.config.connection_quota, origin.address, std.sys.Clock.now())
+    if often { std.Log.info("${origin.address} connects too often") }
+    if often || (try std.sys.Net.set_nonblocking(fd, true)).is_err() {
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    let slot = l.seat(move fd, origin.address, origin.port, mut net)
+    l.sessions[slot].origin = move origin
+    l.sessions[slot].client.rx.feed(read.view_of())
+    l.settle(slot, fixed, mut net)
 }
 
 /// The address and port of who is connected to `fd`, or nothing when the system does not say.

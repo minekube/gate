@@ -15,7 +15,7 @@ test "a patch changes, adds and removes parts of a config" {
 
 test "only Lite routes and messages change without a restart" {
     let .Ok(settings) = (try gate.config.parse(LITE)) else { return assert false }
-    provide { gate.proxy.Players.Live, std.sys.Fs.Empty } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, std.sys.Fs.Empty } {
         gate.proxy.Players.change { mut c => c = settings.proxy.clone() }
         // A server added at runtime outlives a reload.
         assert gate.proxy.Players.add_server(gate.proxy.Server { name: "b", address: "b:1" })

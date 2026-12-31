@@ -6,7 +6,7 @@ pub struct Online {
     pub id: gate.proto.wire.Uuid,
     pub name: str,
     pub server: str,
-    /// The session server knows this player.
+    /// Who they are is proven. See `Player.authenticated`.
     pub authenticated: bool = false,
     priv at: Address,
 }
@@ -33,6 +33,10 @@ pub shareable service Players {
     /// `connect` or `kick` is carried out. `bind`, `workers` and `key_bits` are read only at start.
     /// `edit` must not call `Players` itself.
     fn change(edit: (mut Config) -> ())
+    /// Serves a player whose connection you accepted yourself. `conn` is a stream socket, such as one
+    /// end of `std.sys.Unix.pair`, and now belongs to the proxy. `read` is what you already read from
+    /// it. Works from anywhere, also before `run` listens.
+    fn adopt(move conn: std.os.Fd, move read: Vec<u8>, move origin: Origin)
     /// Disconnects everybody and makes `run` return.
     fn stop()
 }
@@ -94,7 +98,7 @@ priv shareable service Hub {
     fn changed(mut seen: u64) -> Option<Config>
     /// Claims the player's name and id. Answers who already holds one of them otherwise.
     fn enter(id: gate.proto.wire.Uuid, name: str, at: Address) -> Option<Address>
-    /// Notes that the session server knows this player.
+    /// Notes that it is proven who this player is.
     fn vouch(id: gate.proto.wire.Uuid)
     fn named(name: str) -> Option<Online>
     fn moved(id: gate.proto.wire.Uuid, server: str)
@@ -116,14 +120,18 @@ priv shareable service Hub {
     /// Waits for work. `.None` once the proxy stops.
     fn next_job() -> Option<Job>
     fn stopping() -> bool
+    /// Takes the connections given to `Players.adopt`.
+    fn arrivals() -> Vec<Arrival>
 }
-
 
 priv struct Shared {
     /// One mailbox per loop.
     boxes: Vec<Vec<Letter>> = [],
     /// Holds linear values, so it needs the `_linear` calls.
     wakers: Vec<Option<std.sys.Waker>> = Vec.new_linear<Option<std.sys.Waker>>(),
+    /// Wait for the loop that is woken next, which is another one each time.
+    arrivals: Vec<Arrival> = Vec.new_linear<Arrival>(),
+    next_loop: u64 = 0,
     online: Vec<Online> = [],
     /// Positions in `online`.
     by_name: Map<str, u64> = Map.new(),
@@ -168,16 +176,17 @@ priv fn Shared.remove(mut s: Shared, i: u64) {
 
 // A layer's steps must be plain calls, so its generic state goes through these.
 priv fn open_shared() -> std.sync.Shared<std.sync.Mutex<Shared>> { std.sync.Shared.new_mutex<Shared>(Shared {}) }
-priv fn close_shared(move s: std.sync.Shared<std.sync.Mutex<Shared>>) {
+priv fn close_shared(move s: std.sync.Shared<std.sync.Mutex<Shared>>) needs { std.sys.Net } {
     std.sync.Shared.release_mutex_with<Shared>(move s) { move v =>
-        let Shared { wakers, .. } = move v
+        let Shared { wakers, arrivals, .. } = move v
         Vec.drain_with<Option<std.sys.Waker>>(move wakers) { move w => drop_waker(move w) }
+        Vec.drain_with<Arrival>(move arrivals) { move a => Arrival.close(move a) }
     }
 }
 priv fn open_jobs() -> std.sync.Channel<Job> { std.sync.Channel.unbounded<Job>() }
 priv fn close_jobs(move c: std.sync.Channel<Job>) { std.sync.Channel.release(move c) }
 
-pub layer gate.proxy.Players.Live: Players, Hub {
+pub layer gate.proxy.Players.Live: Players, Hub needs { std.sys.Net } {
     let shared: std.sync.Shared<std.sync.Mutex<Shared>> = open_shared()
     defer close_shared(move shared)
     let jobs: std.sync.Channel<Job> = open_jobs()
@@ -231,6 +240,17 @@ pub layer gate.proxy.Players.Live: Players, Hub {
             }
         }
     }
+    fn adopt(move conn: std.os.Fd, move read: Vec<u8>, move origin: Origin) {
+        shared.with_mutex { mut s =>
+            s.arrivals.push_linear(Arrival { fd: move conn, read: move read, origin: move origin })
+            if s.boxes.is_empty() { return }
+            s.next_loop = (s.next_loop + 1) % s.boxes.len()
+            if s.wakers[s.next_loop] is .Some(w) { w.wake() }
+        }
+    }
+    fn arrivals() -> Vec<Arrival> {
+        shared.with_mutex { mut s => std.mem.replace<Vec<Arrival>>(mut s.arrivals, Vec.new_linear<Arrival>()) }
+    }
     fn stop() {
         halt.store(true, std.sync.Ordering.Release)
         std.sync.Channel.close(jobs)
@@ -250,6 +270,7 @@ pub layer gate.proxy.Players.Live: Players, Hub {
     fn open_box(worker: u64, move waker: std.sys.Waker) {
         shared.with_mutex { mut s =>
             s.grow(worker)
+            if !s.arrivals.is_empty_linear() { waker.wake() }
             drop_waker(std.mem.replace<Option<std.sys.Waker>>(mut s.wakers[worker], .Some(move waker)))
         }
     }

@@ -4,7 +4,7 @@ priv fn id(n: u64) -> gate.proto.wire.Uuid { gate.proto.wire.Uuid { hi: n, lo: n
 priv fn at(n: u64) -> Address { Address { worker: n % 2, slot: n, turn: 1 } }
 
 test "names and ids are held by one session at a time" {
-    provide { gate.proxy.Players.Live } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live } {
         assert Hub.enter(id(1), "Notch", at(1)) is .None
         assert Hub.enter(id(2), "notch", at(2)) is .Some(_)
         assert Hub.enter(id(1), "Other", at(2)) is .Some(_)
@@ -24,7 +24,7 @@ test "names and ids are held by one session at a time" {
 }
 
 test "messages reach the player's own loop" {
-    provide { gate.proxy.Players.Live } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live } {
         let _ = Hub.enter(id(1), "A", at(1))
         let _ = Hub.enter(id(2), "B", at(2))
         Players.broadcast(gate.proto.text.Text.plain("hi"))
@@ -37,7 +37,7 @@ test "messages reach the player's own loop" {
 }
 
 test "stopping ends the job queue" {
-    provide { gate.proxy.Players.Live } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live } {
         Hub.submit(Job.Resolve { from: at(1), link: 0, attempt: 1, host: "a" })
         assert Hub.next_job() is .Some(_)
         Players.stop()
@@ -47,7 +47,7 @@ test "stopping ends the job queue" {
 }
 
 test "settings change while the proxy runs" {
-    provide { gate.proxy.Players.Live } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live } {
         Players.change { mut c => c = Config { servers: [Server { name: "Lobby", address: "a:1" }], max_players: 7 } }
         let seen = 0u64
         assert Hub.changed(mut seen).is_some() && Hub.changed(mut seen).is_none()

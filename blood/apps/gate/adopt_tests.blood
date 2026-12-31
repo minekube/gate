@@ -1,0 +1,24 @@
+namespace gate
+
+priv layer Nobody: gate.proxy.Auth {
+    fn has_joined(_name: str, _server_id: str, _address: str) -> gate.proxy.Profile fails { gate.proxy.AuthError } { fail gate.proxy.AuthError.NotJoined }
+}
+
+test "a proxy serves connections it is given" {
+    provide { std.sys.Host, std.os.Libc, gate.crypto.Sys, gate.proxy.Players.Live, gate.proxy.Events.Default, Nobody, std.Log.Null, std.tasks.PoolTasks } {
+        let (mine, theirs) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move mine)
+        // A handshake and a status request. The proxy gets the first part as already read.
+        let sent: [u8; 11] = [8, 0, 0xfd, 5, 1, 'a', 0, 1, 1, 1, 0]
+        gate.proxy.Players.adopt(move theirs, sent[0..5].to_vec(), gate.proxy.Origin { address: "10.0.0.1" })
+        std.sys.Net.send(mine, sent[5..11])?
+        let answer = std.bytes.Bytes.new()
+        scope {
+            let proxy = fork { let _ = try gate.proxy.run(gate.proxy.Config { bind: "127.0.0.1:0", workers: 2, max_players: 77 }) }
+            let _ = try std.sys.Net.recv_upto(mine, mut answer, 65536)
+            gate.proxy.Players.stop()
+            std.tasks.Task.join_ok(move proxy)
+        }
+        assert std.text.from_utf8(answer.view_of()[5..answer.len()].to_vec())?.contains("\"max\":77")
+    }
+}

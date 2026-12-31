@@ -85,8 +85,9 @@ layer Mine: gate.proxy.Events needs { gate.proxy.Players } {
 
 `gate.proxy.Players` works from hooks and from your own tasks. It lists players, sends messages,
 connects, kicks, and `act` does the rest: titles, action bars, tab list texts, resource packs,
-transfers and cookies. All hooks are in `pkg/proxy/api.blood`. They run on the event loop that serves
-the player, so they must not block.
+transfers and cookies. `adopt` takes over a connection you accepted yourself, such as the end of a
+tunnel, with what you know about its player. All hooks are in `pkg/proxy/api.blood`. They run on the
+event loop that serves the player, so they must not block.
 
 ## Work on it
 

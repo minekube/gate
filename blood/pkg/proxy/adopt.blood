@@ -1,0 +1,31 @@
+/// Players who come over a transport of your own instead of the proxy's port.
+namespace gate.proxy
+
+/// Where a connection given to `Players.adopt` comes from.
+pub struct Origin {
+    /// The player's address, for limits, logs and servers.
+    pub address: str = "",
+    pub port: u16 = 0,
+    /// Who the player is. An online mode login takes this instead of asking the session server.
+    pub profile: Option<Profile> = .None,
+    /// Whether `profile` is proven. If not, the player counts as one in offline mode, who cannot
+    /// take a reserved name.
+    pub authenticated: bool = false,
+    /// The player comes through a tunnel. See `Config.reserve_in_tunnels`.
+    pub tunnel: bool = false,
+}
+
+/// A connection on its way to an event loop. `read` was already taken from it.
+linear struct Arrival { fd: std.os.Fd, read: Vec<u8>, origin: Origin }
+
+fn Arrival.close(move a: Arrival) needs { std.sys.Net } {
+    let Arrival { fd, .. } = move a
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Whether the player only claims to be `name`: nobody proved it, or the id is the one offline mode
+/// makes from a name.
+fn Origin.offline(o: Origin, name: str) -> bool {
+    let .Some(p) = o.profile else { return false }
+    !o.authenticated || p.id == gate.proto.wire.Uuid.offline(name) || p.id == gate.proto.wire.Uuid.offline(p.name)
+}

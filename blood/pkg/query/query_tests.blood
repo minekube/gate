@@ -5,7 +5,7 @@ priv fn ask(packet: [u8]) -> std.bytes.Bytes needs { gate.proxy.Players } {
 }
 
 test "queries need a token and list what the proxy has" {
-    provide { gate.proxy.Players.Live } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live } {
         gate.proxy.Players.change { mut c => c.motd = gate.proto.text.Text.parse("§bA §lproxy\n…"); c.max_players = 5 }
         assert ask(b"\xfe\xfd\x09\0\0\0\x01").view_of() == b"\x09\0\0\0\x017\0"
         assert ask(b"\xfe\xfd\0\0\0\0\x01\0\0\0\x08").is_empty() && ask(b"\xfe\xfd\0\0\0\0\x01").is_empty() && ask(b"\xfe").is_empty()

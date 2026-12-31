@@ -98,6 +98,8 @@ struct Session {
     pinged: bool = false,
     seen: u64 = 0,
     port: u16 = 0,
+    /// Says more than an address for a connection from `Players.adopt`.
+    origin: Origin = Origin {},
     /// A PROXY header may still come first.
     header: bool = false,
     meter: Meter = Meter {},
@@ -336,14 +338,22 @@ priv fn Session.start(mut s: Session, fixed: Fixed, move start: gate.proto.login
             return
         },
     }
-    if !online {
+    if (!online || s.origin.offline(start.name)) && s.may_reserve(fixed.config) {
         for n in fixed.config.reserved_names {
             if n.eq_ignore_ascii_case(start.name) {
                 s.client.disconnect(fixed.config.reserved_reason)
                 return
             }
         }
+    }
+    if !online {
         s.player.profile.id = gate.proto.wire.Uuid.offline(start.name)
+        s.complete(fixed)
+        return
+    }
+    if s.origin.profile is .Some(known) {
+        s.player.authenticated = !s.origin.offline(start.name)
+        s.player.profile = known.clone()
         s.complete(fixed)
         return
     }
@@ -371,6 +381,9 @@ priv fn Session.start(mut s: Session, fixed: Fixed, move start: gate.proto.login
     s.client.send(.EncryptionRequest, b)
     s.stage = .Encrypt
 }
+
+/// Whether reserved names hold for this player.
+priv fn Session.may_reserve(s: Session, config: Config) -> bool { s.origin.tunnel || !config.reserve_in_tunnels }
 
 /// Whether Mojang signed this chat key. 1.19 signs the key's PEM text, 1.19.1 ties it to the player.
 priv fn chat_key_valid(k: gate.proto.login.PlayerKey, holder: gate.proto.wire.Uuid, protocol: i32, mojang: [u8]) -> bool needs { gate.crypto.Sys } {
@@ -441,6 +454,7 @@ priv fn Session.authenticated(mut s: Session, fixed: Fixed, move profile: Profil
     if s.stage != .Authenticate { return }
     s.player.profile = move profile
     s.player.online = true
+    s.player.authenticated = true
     if s.next_ciphers.is_empty() {
         s.complete(fixed)
         return
@@ -460,8 +474,8 @@ priv fn Session.complete(mut s: Session, fixed: Fixed) needs { Events, Hub, gate
     let id = s.player.profile.id
     let held = Hub.enter(id, s.player.profile.name, s.at)
     if held is .Some(other) {
-        if !(fixed.config.kick_existing && s.player.online) {
-            if fixed.config.reserve_online_names && !s.player.online && Hub.named(s.player.profile.name) is .Some(o) {
+        if !(fixed.config.kick_existing && s.player.authenticated) {
+            if fixed.config.reserve_online_names && !s.player.authenticated && s.may_reserve(fixed.config) && Hub.named(s.player.profile.name) is .Some(o) {
                 if o.authenticated && o.id != id {
                     s.client.disconnect(fixed.config.reserved_reason)
                     return
@@ -478,7 +492,7 @@ priv fn Session.complete(mut s: Session, fixed: Fixed) needs { Events, Hub, gate
         }
     }
     s.registered = true
-    if s.player.online { Hub.vouch(id) }
+    if s.player.authenticated { Hub.vouch(id) }
     let p = s.client.protocol
     let success = gate.proto.login.Success { id, name: s.player.profile.name.clone(), properties: s.player.profile.properties.clone(), session: fixed.instance }
     s.client.level = fixed.config.compression_level

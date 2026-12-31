@@ -23,7 +23,7 @@ test "raw messages have to be JSON" {
 }
 
 test "players are found by name and server" {
-    provide { gate.proxy.Players.Live } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live } {
         let c = Config { servers: [Server { name: "Lobby", address: "a:1" }, Server { name: "games", address: "b:1" }] }
         for (n, name) in [(1u64, "Ann"), (2, "Bob"), (3, "Cid")] {
             let who = gate.proto.wire.Uuid { hi: n, lo: n }
