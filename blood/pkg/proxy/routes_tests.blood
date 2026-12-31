@@ -1,0 +1,77 @@
+namespace gate.proxy
+
+priv fn groups(host: str, pattern: str) -> str {
+    let .Some(g) = wildcards(host, pattern) else { return "no" }
+    let out = "ok:"
+    for i in 0..g.len() {
+        if i > 0 { out.push(",") }
+        out.push(g[i])
+    }
+    out
+}
+
+test "host patterns match and capture like Gate's" {
+    assert groups("example.com", "example.com") == "ok:"
+    assert groups("Example.COM", "example.com") == "ok:"
+    assert groups("a.example.com", "example.com") == "no"
+    assert groups("abc.example.com", "*.example.com") == "ok:abc"
+    assert groups("a.b.example.com", "*.*.example.com") == "ok:a,b"
+    assert groups("a.b.c.example.com", "*.*.example.com") == "ok:a,b.c"
+    assert groups("x1.test", "x?.test") == "ok:1"
+    assert groups("x.test", "x?.test") == "no"
+    assert groups("anything", "*") == "ok:anything"
+    assert groups("", "*") == "ok:"
+    assert groups("example.com.evil", "*.com") == "no"
+    assert groups("examplexcom", "example.com") == "no"
+    assert groups("a-b-c", "*-c") == "ok:a-b"
+    assert groups("ab.cd.x", "*.c?.*") == "ok:ab,d,x"
+    // Slow if it tried every way to split this.
+    let long = ""
+    for _ in 0..250u64 { long.push("a") }
+    assert groups(long, "*a*a*a*a*a*a*a*b") == "no"
+}
+
+test "backends take what the wildcards matched" {
+    let g: Vec<str> = ["one", "two"]
+    assert fill_in("$1.servers.svc:25565", g) == "one.servers.svc:25565"
+    assert fill_in("$2-$1.svc", g) == "two-one.svc"
+    assert fill_in("$3.svc", g) == "$$3.svc"
+    let routes: Vec<Route> = [
+        Route { hosts: ["localhost", "127.0.0.1"], backends: ["a:1"] },
+        Route { hosts: ["*.example.com"], backends: ["$1.svc:2", "b:3"] },
+    ]
+    let .Some(f) = find_route(routes, "hub.example.com") else { assert false; return }
+    assert f.route == 1 && f.backends[0] == "hub.svc:2" && f.host == "*.example.com"
+    assert find_route(routes, "nobody.org") is .None
+}
+
+test "TCPShield host names" {
+    assert is_tcp_shield("a.com///1.2.3.4:5///99") && !is_tcp_shield("a.com")
+    assert tcp_shield("a.com", "1.2.3.4", 5, 99) == "a.com///1.2.3.4:5///99"
+    assert tcp_shield("a.com\0FML2\0", "::1", 5, 99) == "a.com///[::1]:5///99\0FML2\0"
+}
+
+test "strategies" {
+    let b = Balance {}
+    let s: Vec<str> = ["a", "b", "c"]
+    assert b.pick(.Sequential, "h", s, 7, 1) == 0 && b.pick(.Random, "h", s, 7, 1) == 1
+    for want in [0u64, 1, 2, 0] { assert b.pick(.RoundRobin, "h", s, 0, 1) == want }
+    assert b.pick(.RoundRobin, "other", s, 0, 1) == 0
+    b.opened("a")
+    b.opened("a")
+    b.opened("b")
+    assert b.pick(.LeastConnections, "h", s, 0, 1) == 2
+    b.opened("c")
+    b.opened("c")
+    assert b.pick(.LeastConnections, "h", s, 0, 1) == 1
+    b.closed("a")
+    b.closed("a")
+    assert b.pick(.LeastConnections, "h", s, 0, 1) == 0
+    b.measured("a", 30, 1)
+    b.measured("b", 10, 1)
+    assert b.pick(.LowestLatency, "h", s, 0, 2) == 2
+    b.measured("c", 20, 1)
+    assert b.pick(.LowestLatency, "h", s, 0, 2) == 1
+    b.remember("k", .Some("x"), 100, 1)
+    assert b.recall("k", 50) == .Some(.Some("x")) && b.recall("k", 100) is .None && b.recall("z", 1) is .None
+}

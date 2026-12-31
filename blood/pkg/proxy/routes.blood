@@ -1,0 +1,192 @@
+/// Lite mode: picks a server by the host name a player typed and joins the two connections without
+/// looking inside. The server does the login itself.
+namespace gate.proxy
+
+@derive(Copy, Eq, Show)
+pub enum Strategy { Sequential, Random, RoundRobin, LeastConnections, LowestLatency }
+
+pub struct Route {
+    /// Host names. `*` stands for anything, `?` for one character.
+    pub hosts: Vec<str>,
+    /// Addresses. `$1`, `$2` and so on are what the host's wildcards matched.
+    pub backends: Vec<str>,
+    pub strategy: Strategy = Strategy.Sequential,
+    /// How long a server list answer is reused. `0` asks the server every time.
+    pub cache_ping_ms: u64 = 10000,
+    /// The server list entry while no server answers.
+    pub fallback: Option<Status> = .None,
+    /// Shown to a player when no server answers. An empty text closes the connection silently.
+    pub no_backend_message: Option<gate.proto.text.Text> = .None,
+    /// Tells the server the player's address with a PROXY header.
+    pub proxy_protocol: bool = false,
+    /// Answers TCPShield's RealIP host names.
+    pub tcp_shield: bool = false,
+    /// Puts the server's own host name into the handshake.
+    pub rewrite_host: bool = false,
+}
+
+/// What `host`'s wildcards stand for in `pattern`, or `.None` when it does not match.
+priv fn wildcards(host: str, pattern: str) -> Option<Vec<str>> {
+    let groups: Vec<str> = []
+    if match_from(host.lower(), 0, pattern.lower(), 0, mut groups) is .Whole { .Some(move groups) } else { .None }
+}
+
+@derive(Copy)
+priv enum Matched {
+    Whole,
+    /// The text up to the next `*` is not here, but may be further on.
+    NotHere,
+    /// It is here and what follows is nowhere, so looking further on is no use.
+    Never,
+}
+
+/// Matches as few characters as possible for each `*`, as Gate does.
+priv fn match_from(host: str, h: u64, pattern: str, p: u64, mut groups: Vec<str>) -> Matched {
+    let i = h
+    let j = p
+    let mark = groups.len()
+    while j < pattern.len() && pattern.byte(j) != '*' {
+        if i >= host.len() || (pattern.byte(j) != '?' && pattern.byte(j) != host.byte(i)) {
+            groups.truncate(mark)
+            return .NotHere
+        }
+        let next = i + 1
+        if pattern.byte(j) == '?' {
+            while next < host.len() && host.byte(next) & 0xc0 == 0x80 { next += 1 }
+            groups.push(host[i..next].clone())
+        }
+        i = next
+        j += 1
+    }
+    if j == pattern.len() {
+        if i == host.len() { return .Whole }
+        groups.truncate(mark)
+        return .NotHere
+    }
+    let here = groups.len()
+    for end in i..host.len() + 1 {
+        if end < host.len() && host.byte(end) & 0xc0 == 0x80 { continue }
+        groups.push(host[i..end].clone())
+        match match_from(host, end, pattern, j + 1, mut groups) {
+            .Whole => return .Whole,
+            .Never => break,
+            .NotHere => groups.truncate(here),
+        }
+    }
+    groups.truncate(mark)
+    .Never
+}
+
+/// Replaces `$1` and so on. A number without a wildcard stays as it is.
+priv fn fill_in(template: str, groups: Vec<str>) -> str {
+    let out = template.clone()
+    let i = groups.len()
+    while i > 0 {
+        out = out.replace("$$$i", groups[i - 1])
+        i -= 1
+    }
+    out
+}
+
+struct Found { route: u64, host: str, backends: Vec<str> }
+
+/// The first route with a pattern for `host`.
+fn find_route(routes: Vec<Route>, host: str) -> Option<Found> {
+    for i in 0..routes.len() {
+        for pattern in routes[i].hosts {
+            if wildcards(host, pattern) is .Some(groups) {
+                let backends: Vec<str> = []
+                for b in routes[i].backends { backends.push(fill_in(b, groups)) }
+                return .Some(Found { route: i, host: pattern.clone(), backends: move backends })
+            }
+        }
+    }
+    .None
+}
+
+priv fn is_tcp_shield(host: str) -> bool { host.contains("///") }
+
+/// `host` with the player's address in TCPShield's format. It keeps the Forge marker.
+priv fn tcp_shield(host: str, address: str, port: u16, unix_seconds: i64) -> str {
+    let marker = forge_marker(host)
+    let ip = if address.contains(":") { "[$address]:$port" } else { "$address:$port" }
+    let first = if marker.is_empty() { "" } else {
+        let parts = marker.split("\0")
+        "\0${parts[1]}\0"
+    }
+    "${host[0..host.len() - marker.len()]}///$ip///$unix_seconds$first"
+}
+
+/// What the loops share to choose between servers.
+struct Balance {
+    turns: Map<str, u64> = Map.new(),
+    active: Map<str, u64> = Map.new(),
+    latency: Map<str, Timed<u64>> = Map.new(),
+    /// Server list answers by address and version. `.None` is a server that did not answer.
+    pings: Map<str, Timed<Option<str>>> = Map.new(),
+}
+
+struct Timed<T> { value: T, until: u64 }
+
+priv const LATENCY_TTL: u64 = 180_000_000_000
+priv const MAX_REMEMBERED: u64 = 10000
+
+/// The position in `backends` of the server to try next.
+fn Balance.pick(mut b: Balance, strategy: Strategy, host: str, backends: Vec<str>, random: u64, now: u64) -> u64 {
+    match strategy {
+        .Sequential => 0,
+        .Random => random % backends.len(),
+        .RoundRobin => {
+            let turn = b.turns.get_cloned(host) ?? 0
+            b.turns.insert(host.clone(), turn + 1)
+            turn % backends.len()
+        },
+        .LeastConnections => {
+            let best = 0u64
+            for i in 1..backends.len() { if b.connections(backends[i]) < b.connections(backends[best]) { best = i } }
+            best
+        },
+        .LowestLatency => {
+            let best = 0u64
+            let least = 0u64
+            for i in 0..backends.len() {
+                // One that was never measured goes first, to be measured.
+                let l = b.latency.get(backends[i]) catch { std.NotFound { .. } => return i }
+                if l.until <= now { return i }
+                if i == 0 || l.value < least {
+                    best = i
+                    least = l.value
+                }
+            }
+            best
+        },
+    }
+}
+
+priv fn Balance.connections(b: Balance, backend: str) -> u64 { b.active.get_cloned(backend) ?? 0 }
+
+fn Balance.opened(mut b: Balance, backend: str) { b.active.insert(backend.clone(), b.connections(backend) + 1) }
+
+fn Balance.closed(mut b: Balance, backend: str) {
+    let n = b.connections(backend)
+    if n <= 1 { let _ = b.active.remove(backend) } else { b.active.insert(backend.clone(), n - 1) }
+}
+
+fn Balance.measured(mut b: Balance, backend: str, ns: u64, now: u64) {
+    if b.latency.len() >= MAX_REMEMBERED { b.latency.clear() }
+    b.latency.insert(backend.clone(), Timed<u64> { value: ns, until: now + LATENCY_TTL })
+}
+
+fn Balance.remember(mut b: Balance, key: str, answer: Option<str>, until: u64, now: u64) {
+    if b.pings.len() >= MAX_REMEMBERED {
+        b.pings.retain { _, p => p.until > now }
+        if b.pings.len() >= MAX_REMEMBERED { b.pings.clear() }
+    }
+    b.pings.insert(key.clone(), Timed<Option<str>> { value: answer.clone(), until })
+}
+
+/// The remembered answer: `.None` when there is none, `.Some(.None)` when the server was down.
+fn Balance.recall(b: Balance, key: str, now: u64) -> Option<Option<str>> {
+    let p = b.pings.get(key) catch { std.NotFound { .. } => return .None }
+    if p.until > now { .Some(p.value.clone()) } else { .None }
+}
