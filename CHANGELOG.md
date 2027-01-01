@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.89.0](https://github.com/minekube/gate/compare/v0.88.5...v0.89.0) (2027-01-01)
+
+
+### Features
+
+* **via:** Vivianite translates between Minecraft versions ([#1513](https://github.com/minekube/gate/issues/1513)) ([3b3a601](https://github.com/minekube/gate/commit/3b3a601912d02149ab1433b3eb02f630d27dfa7d))
+
 ## [0.88.5](https://github.com/minekube/gate/compare/v0.88.4...v0.88.5) (2026-12-31)
 
 
