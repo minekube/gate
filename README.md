@@ -48,9 +48,10 @@ Follow our [quick start guide](https://gate.minekube.com/guide/quick-start/) on 
 
 ## Bedrock Cross-Play Support
 
-Gate includes built-in **Bedrock Edition support** through Geyser enabling cross-play between
-Java Edition (PC) and Bedrock Edition (Mobile, Console, Windows) players
-through integrated Geyser & Floodgate technology - **zero plugins required**!
+Gate has **Bedrock Edition support** built in, so that players of Java Edition (PC) and
+Bedrock Edition (Mobile, Console, Windows) play together. It uses
+[Geyserite](https://connect.minekube.com/geyserite/), a port of Geyser and Floodgate to Rust:
+no Java and **no plugins required**.
 
 Enable managed Bedrock support with one config line:
 
@@ -63,7 +64,7 @@ See the [Bedrock Guide](https://gate.minekube.com/guide/bedrock/) for setup inst
 ```mermaid
 graph LR
     A[Java Players<br/>PC] -->|25565| D(Gate Proxy)
-    B[Bedrock Players<br/>Mobile/Console/Win] -->|19132| C(Geyser)
+    B[Bedrock Players<br/>Mobile/Console/Win] -->|19132| C(Geyserite)
     C -->|25567| D
     D -->|Java Protocol| E[Backend Server<br/>Paper/Spigot/Vanilla]
 

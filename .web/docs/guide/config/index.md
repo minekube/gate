@@ -104,7 +104,7 @@ status:
 ```
 
 - **`versionName`** (v0.77.0 and newer) replaces the version text only. Left empty, Gate advertises its
-  supported range, e.g. `Gate 1.7.2-1.7.5-26.3`. The advertised `protocol` and the set of client versions
+  supported range, e.g. `Gate 1.7.2-1.7.5-26.4.1`. The advertised `protocol` and the set of client versions
   Gate accepts are untouched by it, so a custom name never changes who can join.
 - **`showMaxPlayers`** is display text as well: it does not limit how many players Gate accepts. Use
   `quota`/`packetLimiter` for admission control instead.
