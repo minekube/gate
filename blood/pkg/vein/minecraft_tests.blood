@@ -1,0 +1,131 @@
+namespace vein
+
+priv fn read(t: Type, line: str) -> Option<Value> {
+    let s = Scanner.new(line)
+    let v = t.read(mut s) catch { _ => return .None }
+    if s.more() { .None } else { .Some(move v) }
+}
+
+priv fn says(t: Type, line: str) -> str {
+    let s = Scanner.new(line)
+    match try t.read(mut s) {
+        .Ok(_) => if s.more() { "rest: ${s.rest()}" } else { "" },
+        .Err(b) => "${b.at} ${b.key}",
+    }
+}
+
+priv fn every() -> Vec<Type> {
+    [
+        Type.Bool, int(), int_in(-500, 500), long(), float(), double_in(-2000.5, 2.5), Type.Word, Type.Phrase, Type.Greedy, entity(), entities(), player(), players(), Type.GameProfile, Type.BlockPos,
+        Type.ColumnPos, Type.Vec3 { center: true }, Type.Vec2 { center: true }, Type.BlockState, Type.BlockPredicate, Type.ItemStack, Type.ItemPredicate, Type.TeamColor, Type.HexColor, Type.Component,
+        Type.Style, Type.Message, Type.NbtCompound, Type.NbtTag, Type.NbtPath, Type.Objective, Type.ObjectiveCriteria, Type.Operation, Type.Particle, Type.Angle, Type.Rotation, Type.ScoreboardSlot,
+        Type.ScoreHolder { many: false }, Type.ScoreHolder { many: true }, Type.Swizzle, Type.Team, Type.ItemSlot, Type.ItemSlots, Type.ResourceLocation, Type.Function, Type.EntityAnchor, Type.IntRange,
+        Type.FloatRange, Type.Dimension, Type.GameMode, time(), Type.ResourceOrTag("minecraft:item"), Type.ResourceOrTagKey("minecraft:item"), Type.Resource("minecraft:item"),
+        Type.ResourceKey("minecraft:item"), Type.ResourceSelector("minecraft:item"), Type.TemplateMirror, Type.TemplateRotation, Type.Heightmap, Type.Uuid, Type.LootTable(0), Type.LootPredicate(0),
+        Type.LootModifier(0), Type.FloatProvider(0), Type.IntProvider(0), Type.SlotSource(0), Type.Dialog, Type.Feature, Type.SwingAnimation,
+        Type.Pattern { pattern: "[a-z]+", says: .Some(ink.text("letters only").color(ink.RED)) }, Type.Modded { name: "mod:thing", id: 70, data: [1, 2, 3] },
+    ].to_vec()
+}
+
+test "every type takes its examples" {
+    for t in every() {
+        for e in t.examples() {
+            // These are what some of the types suggest, not what they take.
+            if e == "*" || e.starts_with("@e") { continue }
+            let why = says(t, e)
+            if why != "" { assert "$t $e $why" == "" }
+        }
+    }
+}
+
+test "places" {
+    assert read(.BlockPos, "1 -2 3") == .Some(.Place([Axis { v: 1.0 }, Axis { v: -2.0 }, Axis { v: 3.0 }]))
+    assert read(.BlockPos, "~ ~-1 ~2") == .Some(.Place([Axis { v: 0.0, from: .Here }, Axis { v: -1.0, from: .Here }, Axis { v: 2.0, from: .Here }]))
+    assert read(.Vec3 { center: true }, "1 2 3.0") == .Some(.Place([Axis { v: 1.5 }, Axis { v: 2.0 }, Axis { v: 3.0 }]))
+    assert read(.Vec3 { center: false }, "1 2 3") == .Some(.Place([Axis { v: 1.0 }, Axis { v: 2.0 }, Axis { v: 3.0 }]))
+    assert read(.Vec3 { center: true }, "^ ^1 ^-2") == .Some(.Place([Axis { v: 0.0, from: .Sight }, Axis { v: 1.0, from: .Sight }, Axis { v: -2.0, from: .Sight }]))
+    assert says(.BlockPos, "1 2") == "0 argument.pos3d.incomplete"
+    assert says(.ColumnPos, "1") == "0 argument.pos2d.incomplete"
+    assert says(.BlockPos, "1 2 ^3") == "4 argument.pos.mixed"
+    assert says(.BlockPos, "^1 2 ^3") == "0 argument.pos.mixed" || says(.BlockPos, "^1 2 ^3") == "3 argument.pos.mixed"
+    assert says(.Rotation, "1") == "0 argument.rotation.incomplete"
+}
+
+priv fn place(line: str) -> Vec<Axis> { if read(.Vec3 { center: false }, line) is .Some(.Place(v)) { move v } else { [] } }
+
+test "places for somebody" {
+    let here: (f64, f64, f64) = (10.0, 64.0, -5.0)
+    assert resolve(place("~1 ~ 7"), here, 0.0, 0.0) == (11.0, 64.0, 7.0)
+    // Looking south, ahead is +z, left is +x.
+    let (x, y, z) = resolve(place("^1 ^2 ^3"), here, 0.0, 0.0)
+    assert std.f64.abs(x - 11.0) < 0.001 && std.f64.abs(y - 66.0) < 0.001 && std.f64.abs(z + 2.0) < 0.001
+}
+
+test "selectors" {
+    let s = if read(entities(), "@e[type=!minecraft:pig, distance=..5,limit=3,sort=nearest,scores={a=1..2},name=\"a b\",tag=,nbt={a:1b}]") is .Some(.Target(s)) { s } else { Selector { who: .Self_ } }
+    assert s.who == .AllEntities
+    assert s.filters.len() == 8
+    assert s.filters[0] == Filter { name: "type", value: "minecraft:pig", not: true }
+    assert s.get("distance") == .Some("..5")
+    assert s.get("name") == .Some("a b")
+    assert s.get("scores") == .Some("{a=1..2}")
+    assert s.limit() == .Some(3)
+    assert s.finds_others()
+    assert read(entity(), "dd12be42-52a9-4a91-a8a1-11c01849e498") is .Some(.Target(Selector { who: .Uuid(_), .. }))
+    assert says(entity(), "@") == "1 argument.entity.selector.missing"
+    assert says(entity(), "@x") == "0 argument.entity.selector.unknown"
+    assert says(entity(), "@é") == "0 argument.entity.selector.unknown"
+    assert says(entity(), "@e") == "0 argument.entity.toomany"
+    assert says(player(), "@a") == "0 argument.player.toomany"
+    assert says(players(), "@e") == "0 argument.player.entities"
+    assert says(players(), "@e[type=player]") == ""
+    assert says(entities(), "@e[foo=1]") == "3 argument.entity.options.unknown"
+    assert says(entities(), "@e[limit]") == "8 argument.entity.options.valueless"
+    assert says(entities(), "@e[limit=1") == "10 argument.entity.options.unterminated"
+    assert says(entities(), "@e[limit=0]") == "9 argument.entity.options.limit.toosmall"
+    assert says(entity(), "name_that_is_too_long") == "0 argument.entity.invalid"
+}
+
+test "ranges and times" {
+    assert read(.IntRange, "1..5") == .Some(.Range(Span { min: .Some(1.0), max: .Some(5.0) }))
+    assert read(.IntRange, "..5") == .Some(.Range(Span { max: .Some(5.0) }))
+    assert read(.IntRange, "3") == .Some(.Range(Span { min: .Some(3.0), max: .Some(3.0) }))
+    assert read(.FloatRange, "0..5.25") == .Some(.Range(Span { min: .Some(0.0), max: .Some(5.25) }))
+    assert read(.FloatRange, "1.5..") == .Some(.Range(Span { min: .Some(1.5) }))
+    assert says(.IntRange, "1.5") == "0 argument.range.ints"
+    assert says(.IntRange, "5..1") == "0 argument.range.swapped"
+    assert says(.IntRange, "..") == "0 argument.range.empty"
+    assert read(time(), "1.5d") == .Some(.Int(36000))
+    assert read(time(), "2s") == .Some(.Int(40))
+    assert read(time(), "7") == .Some(.Int(7))
+    assert says(time(), "7x") == "1 argument.time.invalid_unit"
+    assert says(time(), "-7") == "2 argument.time.tick_count_too_low"
+}
+
+test "things" {
+    let t = if read(.BlockPredicate, "#logs[axis=y,note=\"a,b\"]{a:1b}") is .Some(.Thing(t)) { t } else { Thing { id: "" } }
+    assert t.id == "#minecraft:logs"
+    assert t.entries() == ["axis=y", "note=\"a,b\""]
+    assert t.nbt.is_some()
+    assert read(.ItemPredicate, "*[count~{min:2}]").is_some()
+    assert read(.ItemStack, "stick") == .Some(.Thing(Thing { id: "minecraft:stick" }))
+    assert says(.BlockState, "stone[a=b") == "9 argument.block.property.unclosed"
+}
+
+test "small types" {
+    assert read(.TeamColor, "red") == .Some(.Color(.Some(ink.RED)))
+    assert read(.TeamColor, "reset") == .Some(.Color(.None))
+    assert read(.HexColor, "F80") == .Some(.Color(.Some(ink.rgb(255, 136, 0))))
+    assert read(.Swizzle, "zx") == .Some(.Text("xz"))
+    assert says(.Swizzle, "xx") == "0 arguments.swizzle.invalid"
+    assert read(.Operation, "><") == .Some(.Text("><"))
+    assert read(.ItemSlots, "armor.*") == .Some(.Text("armor.*"))
+    assert says(.ItemSlot, "armor.*") == "0 slot.unknown"
+    assert read(.ScoreboardSlot, "sidebar.team.red") == .Some(.Text("sidebar.team.red"))
+    assert read(.Component, "{text:\"a\",color:red}") == .Some(.Component(ink.text("a").color(ink.RED)))
+    assert read(.Dialog, "my:dialog") == .Some(.Text("my:dialog"))
+    assert read(.LootPredicate(0), "{condition:a}") is .Some(.Nbt(_))
+    assert read(.NbtPath, "a.\"b c\"[0].{x:1}").is_some()
+    assert says(.NbtPath, "a..b") == "0 arguments.nbtpath.node.invalid"
+    assert says(.GameMode, "foo") == "0 argument.gamemode.invalid"
+}

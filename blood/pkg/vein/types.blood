@@ -1,0 +1,361 @@
+namespace vein
+
+/// The bounds of a whole number.
+@derive(Copy, Eq, Show)
+pub struct Bounds { pub min: Option<i64> = .None, pub max: Option<i64> = .None }
+
+/// The bounds of a number with a fraction.
+@derive(Copy, Eq, Show)
+pub struct Span { pub min: Option<f64> = .None, pub max: Option<f64> = .None }
+
+/// What an argument takes. The names are those of Minecraft, and what clients of an older version
+/// do not know, they get as the nearest type they do.
+@derive(Eq, Show)
+pub enum Type {
+    Bool,
+    Int(Bounds),
+    Long(Bounds),
+    Float(Span),
+    Double(Span),
+    /// One word of letters, digits and `_-.+`.
+    Word,
+    /// One word, or several in quotes.
+    Phrase,
+    /// The rest of the line.
+    Greedy,
+    /// Players or other entities: a name, a UUID or a selector such as `@a[limit=3]`.
+    Entity { single: bool, players: bool },
+    /// Players by name or selector, also those who are not online.
+    GameProfile,
+    BlockPos,
+    ColumnPos,
+    /// A place. `center` moves whole numbers to the middle of their block.
+    Vec3 { center: bool },
+    Vec2 { center: bool },
+    BlockState,
+    BlockPredicate,
+    ItemStack,
+    ItemPredicate,
+    /// One of the 16 colors, or `reset`.
+    TeamColor,
+    HexColor,
+    Component,
+    Style,
+    /// The rest of the line, in which servers fill in selectors.
+    Message,
+    NbtCompound,
+    NbtTag,
+    NbtPath,
+    Objective,
+    ObjectiveCriteria,
+    Operation,
+    Particle,
+    Angle,
+    Rotation,
+    ScoreboardSlot,
+    ScoreHolder { many: bool },
+    /// Axes, such as `xz`.
+    Swizzle,
+    Team,
+    ItemSlot,
+    ItemSlots,
+    /// Any key, such as `minecraft:stone`.
+    ResourceLocation,
+    Function,
+    EntityAnchor,
+    IntRange,
+    FloatRange,
+    Dimension,
+    GameMode,
+    /// A time in ticks. `1d`, `2s` and `3t` are days, seconds and ticks.
+    Time(Bounds),
+    /// Something from a registry of the client, such as `minecraft:item`, or a tag of them.
+    ResourceOrTag(str),
+    ResourceOrTagKey(str),
+    Resource(str),
+    ResourceKey(str),
+    /// Things from a registry by a pattern with `*` and `?`.
+    ResourceSelector(str),
+    TemplateMirror,
+    TemplateRotation,
+    Heightmap,
+    Uuid,
+    /// These come with the set of values their contents may use, by its number.
+    LootTable(i32),
+    LootPredicate(i32),
+    LootModifier(i32),
+    FloatProvider(i32),
+    IntProvider(i32),
+    SlotSource(i32),
+    Dialog,
+    Feature,
+    SwingAnimation,
+    /// A word that matches a regular expression, which the client checks. `says` is its complaint.
+    Pattern { pattern: str, says: Option<ink.Text> },
+    /// A type only mods know, by its name or, since 1.19, its number.
+    Modded { name: str, id: i32, data: Vec<u8> },
+}
+
+pub fn int() -> Type { .Int(.{}) }
+pub fn int_from(min: i64) -> Type { .Int(min: .Some(min)) }
+pub fn int_in(min: i64, max: i64) -> Type { .Int(min: .Some(min), max: .Some(max)) }
+pub fn long() -> Type { .Long(.{}) }
+pub fn long_in(min: i64, max: i64) -> Type { .Long(min: .Some(min), max: .Some(max)) }
+pub fn float() -> Type { .Float(.{}) }
+pub fn float_in(min: f64, max: f64) -> Type { .Float(min: .Some(min), max: .Some(max)) }
+pub fn double() -> Type { .Double(.{}) }
+pub fn double_in(min: f64, max: f64) -> Type { .Double(min: .Some(min), max: .Some(max)) }
+pub fn entity() -> Type { .Entity { single: true, players: false } }
+pub fn entities() -> Type { .Entity { single: false, players: false } }
+pub fn player() -> Type { .Entity { single: true, players: true } }
+pub fn players() -> Type { .Entity { single: false, players: true } }
+pub fn time() -> Type { .Time(.{}) }
+
+/// What an argument said.
+@derive(Eq, Show)
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    /// A word, a name or a key. Keys come with their namespace, and tags with their `#`.
+    Text(str),
+    Target(Selector),
+    /// The coordinates of a place, a rotation or an angle.
+    Place(Vec<Axis>),
+    /// `.None` is `reset`.
+    Color(Option<ink.Color>),
+    Component(ink.Text),
+    Style(ink.Style),
+    Nbt(ink.nbt.Tag),
+    Thing(Thing),
+    Range(Span),
+    Uuid(ink.Uuid),
+}
+
+/// A block, an item, a particle, or what such a thing has to look like.
+@derive(Eq, Show)
+pub struct Thing {
+    /// A key, a tag such as `#minecraft:logs`, or `*`.
+    pub id: str,
+    /// What stands between `[` and `]`.
+    pub inside: Option<str> = .None,
+    pub nbt: Option<ink.nbt.Tag> = .None,
+}
+
+/// The entries between `[` and `]`, such as `facing=north`.
+pub fn Thing.entries(t: Thing) -> Vec<str> { if t.inside is .Some(s) { entries(s) } else { [] } }
+
+/// Splits at commas that are not in quotes or brackets.
+priv fn entries(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from = 0u64
+    let deep = 0u64
+    let quote: u8 = 0
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote != 0 {
+            if b == '\\' { i += 1 } else if b == quote { quote = 0 }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if b == '[' || b == '{' {
+            deep += 1
+        } else if b == ']' || b == '}' {
+            if deep > 0 { deep -= 1 }
+        } else if b == ',' && deep == 0 {
+            out.push(s[from..i].trim().clone())
+            from = i + 1
+        }
+        i += 1
+    }
+    if !s[from..s.len()].trim().is_empty() { out.push(s[from..s.len()].trim().clone()) }
+    move out
+}
+
+/// Reads what an argument of this type takes from the line.
+pub fn Type.read(t: Type, mut s: Scanner) -> Value fails { Bad } {
+    match t {
+        .Bool => .Bool(s.bool()?),
+        .Int(b) => {
+            let from = s.at
+            let v = s.int()?.to_i64()
+            .Int(in_bounds(mut s, from, v, b, "integer", "Integer")?)
+        },
+        .Long(b) => {
+            let from = s.at
+            let v = s.long()?
+            .Int(in_bounds(mut s, from, v, b, "long", "Long")?)
+        },
+        .Float(b) => {
+            let from = s.at
+            let v = s.float()?.to_f64()
+            .Float(in_span(mut s, from, v, b, "float", "Float")?)
+        },
+        .Double(b) => {
+            let from = s.at
+            let v = s.double()?
+            .Float(in_span(mut s, from, v, b, "double", "Double")?)
+        },
+        .Word => .Text(s.word()),
+        .Phrase => .Text(s.phrase()?),
+        .Greedy | .Message => {
+            let v = s.rest()
+            s.at = s.line.len()
+            .Text(move v)
+        },
+        .Entity { single, players } => .Target(read_target(mut s, single, players)?),
+        .GameProfile => if s.peek() == '@' { .Target(read_target(mut s, false, true)?) } else { .Text(s.token()) },
+        .ScoreHolder { many } => if s.peek() == '@' { .Target(read_target(mut s, !many, false)?) } else { .Text(s.token()) },
+        .BlockPos => .Place(read_place(mut s, 3, true, false)?),
+        .ColumnPos => .Place(read_place(mut s, 2, true, false)?),
+        .Vec3 { center } => .Place(read_place(mut s, 3, false, center)?),
+        .Vec2 { center } => .Place(read_place(mut s, 2, false, center)?),
+        .Rotation => .Place(read_rotation(mut s)?),
+        .Angle => .Place(read_angle(mut s)?),
+        .BlockState | .ItemStack | .Particle => .Thing(read_thing(mut s, false, false)?),
+        .BlockPredicate => .Thing(read_thing(mut s, true, false)?),
+        .ItemPredicate => .Thing(read_thing(mut s, true, true)?),
+        .TeamColor => read_color(mut s)?,
+        .HexColor => read_hex(mut s)?,
+        .Component => {
+            let from = s.at
+            let tag = s.nbt()?
+            let text = ink.from_tag(tag) catch { _ => fail bad_value(from, "argument.component.invalid", "Invalid chat component: @", tag.to_snbt()) }
+            .Component(move text)
+        },
+        .Style => {
+            let from = s.at
+            let tag = s.nbt()?
+            let style = ink.style_from_tag(tag) catch { _ => fail bad_value(from, "argument.style.invalid", "Invalid style: @", tag.to_snbt()) }
+            .Style(move style)
+        },
+        .NbtCompound => {
+            let from = s.at
+            let tag = s.nbt()?
+            if !(tag is .Compound(_)) { fail bad(from, "argument.nbt.expected.compound", "Expected compound tag") }
+            .Nbt(move tag)
+        },
+        .NbtTag => .Nbt(s.nbt()?),
+        .NbtPath => .Text(read_path(mut s)?),
+        .Objective | .Team => .Text(s.word()),
+        .ObjectiveCriteria | .Pattern { .. } | .Modded { .. } => .Text(s.token()),
+        .Operation => one_of(mut s, false, OPERATIONS, "arguments.operation.invalid", "Invalid operation")?,
+        .Swizzle => .Text(read_swizzle(mut s)?),
+        .ScoreboardSlot => read_slot(mut s, true, "argument.scoreboardDisplaySlot.invalid", "Unknown display slot '@'", is_display_slot)?,
+        .ItemSlot => read_slot(mut s, false, "slot.unknown", "Unknown slot '@'", is_item_slot)?,
+        .ItemSlots => read_slot(mut s, false, "slot.unknown", "Unknown slot '@'", is_item_slots)?,
+        .ResourceLocation | .Dimension | .Resource(_) | .ResourceKey(_) => .Text(s.key()?),
+        .Function | .ResourceOrTag(_) | .ResourceOrTagKey(_) => .Text(read_tag_key(mut s)?),
+        .ResourceSelector(_) => .Text(read_pattern(mut s)),
+        .LootTable(_) | .LootPredicate(_) | .LootModifier(_) | .FloatProvider(_) | .IntProvider(_) | .SlotSource(_) | .Dialog | .Feature | .SwingAnimation => {
+            // Either its name, or all of it written out.
+            let b = s.peek()
+            if b == '{' || b == '[' || is_digit(b) { .Nbt(s.nbt()?) } else { .Text(s.key()?) }
+        },
+        .EntityAnchor => one_of(mut s, true, ["feet", "eyes"], "argument.anchor.invalid", "Invalid entity anchor position @")?,
+        .GameMode => one_of(mut s, true, GAME_MODES, "argument.gamemode.invalid", "Unknown game mode: @")?,
+        .TemplateMirror => one_of(mut s, true, MIRRORS, "argument.enum.invalid", "Invalid value \"@\"")?,
+        .TemplateRotation => one_of(mut s, true, ROTATIONS, "argument.enum.invalid", "Invalid value \"@\"")?,
+        .Heightmap => one_of(mut s, true, HEIGHTMAPS, "argument.enum.invalid", "Invalid value \"@\"")?,
+        .IntRange => .Range(read_range(mut s, true)?),
+        .FloatRange => .Range(read_range(mut s, false)?),
+        .Time(b) => .Int(read_time(mut s, b)?),
+        .Uuid => {
+            let from = s.at
+            let v = s.take({ b => b == '-' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') })
+            if (try ink.Uuid.parse(v)) is .Ok(id) { return .Uuid(id) }
+            s.at = from
+            fail bad(from, "argument.uuid.invalid", "Invalid UUID")
+        },
+    }
+}
+
+priv fn in_bounds(mut s: Scanner, from: u64, v: i64, b: Bounds, what: str, name: str) -> i64 fails { Bad } {
+    if b.min is .Some(min) { if v < min {
+        s.at = from
+        fail bad_bound(from, "argument.$what.low", "$name must not be less than", "$min", "$v")
+    } }
+    if b.max is .Some(max) { if v > max {
+        s.at = from
+        fail bad_bound(from, "argument.$what.big", "$name must not be more than", "$max", "$v")
+    } }
+    v
+}
+
+priv fn in_span(mut s: Scanner, from: u64, v: f64, b: Span, what: str, name: str) -> f64 fails { Bad } {
+    if b.min is .Some(min) { if v < min {
+        s.at = from
+        fail bad_bound(from, "argument.$what.low", "$name must not be less than", "$min", "$v")
+    } }
+    if b.max is .Some(max) { if v > max {
+        s.at = from
+        fail bad_bound(from, "argument.$what.big", "$name must not be more than", "$max", "$v")
+    } }
+    v
+}
+
+priv const OPERATIONS: [str; 9] = ["=", "+=", "-=", "*=", "/=", "%=", "<", ">", "><"]
+priv const GAME_MODES: [str; 4] = ["survival", "creative", "adventure", "spectator"]
+priv const MIRRORS: [str; 3] = ["none", "left_right", "front_back"]
+priv const ROTATIONS: [str; 4] = ["none", "clockwise_90", "180", "counterclockwise_90"]
+priv const HEIGHTMAPS: [str; 4] = ["world_surface", "motion_blocking", "motion_blocking_no_leaves", "ocean_floor"]
+
+/// Lines that the type takes.
+pub fn Type.examples(t: Type) -> Vec<str> {
+    let list = match t {
+        .Bool => "true|false",
+        .Int(_) | .Long(_) => "0|123|-123",
+        .Float(_) | .Double(_) => "0|1.2|.5|-1|-.5|-1234.56",
+        .Word => "word|words_with_underscores",
+        .Phrase => "\"quoted phrase\"|word|\"\"",
+        .Greedy => "word|words with spaces|\"and symbols\"",
+        .Entity { single, players } => if players { "Player|0123|@a[limit=1]" } else { "Player|0123|@e|@e[type=foo]" },
+        .GameProfile | .ScoreHolder { .. } => "Player|0123|*|@e",
+        .BlockPos => "0 0 0|~ ~ ~|^ ^ ^|^1 ^ ^-5|~0.5 ~1 ~-5",
+        .ColumnPos => "0 0|~ ~|~1 ~-2",
+        .Vec3 { .. } => "0 0 0|~ ~ ~|^ ^ ^|0.1 -0.5 .9|~0.5 ~1 ~-5",
+        .Vec2 { .. } => "0 0|~ ~|0.1 -0.5|~1 ~-2",
+        .Rotation => "0 0|~ ~|~-5 ~5",
+        .Angle => "0|~|~-5",
+        .BlockState => "stone|minecraft:stone|stone[foo=bar]|foo{bar:baz}",
+        .BlockPredicate => "stone|minecraft:stone|stone[foo=bar]|#stone",
+        .ItemStack => "stick|minecraft:stick|stick{foo:bar}",
+        .ItemPredicate => "stick|minecraft:stick|#stick",
+        .TeamColor => "red|green",
+        .HexColor => "F00|FF0000",
+        .Component => "\"hello world\"|\"\"|{text:\"hello world\"}",
+        .Style => "{bold: true}|{color: 'red'}",
+        .Message => "Hello world!|foo|@e",
+        .NbtCompound => "{}|{foo:bar}",
+        .NbtTag => "0|0b|0l|0.0|\"foo\"|{foo:bar}",
+        .NbtPath => "foo|foo.bar|foo[0]|[0]|[]",
+        .Objective => "foo|*|012",
+        .ObjectiveCriteria => "foo|foo.bar.baz|minecraft:foo",
+        .Operation => "=|>|<",
+        .Particle => "foo|foo:bar",
+        .ScoreboardSlot => "sidebar|list",
+        .Swizzle => "xyz|x",
+        .Team => "foo|123",
+        .ItemSlot => "container.5|weapon",
+        .ItemSlots => "container.*|container.5|weapon",
+        .Function => "foo|foo:bar|#foo",
+        .EntityAnchor => "eyes|feet",
+        .IntRange => "0..5|0|-5|-100..|..100",
+        .FloatRange => "0..5.2|0|-5.4|-100.76..|..100",
+        .Dimension => "overworld|the_nether",
+        .GameMode => "survival|creative",
+        .Time(_) => "0d|0s|0t|0",
+        .ResourceOrTag(_) | .ResourceOrTagKey(_) => "foo|foo:bar|012|#skeletons|#minecraft:skeletons",
+        .ResourceSelector(_) => "minecraft:*|*:asset|*",
+        .TemplateMirror => "none|left_right",
+        .TemplateRotation => "none|180",
+        .Heightmap => "world_surface|ocean_floor",
+        .Uuid => "dd12be42-52a9-4a91-a8a1-11c01849e498",
+        .Pattern { .. } | .Modded { .. } => "",
+        .ResourceLocation | .Resource(_) | .ResourceKey(_) | .LootTable(_) | .LootPredicate(_) | .LootModifier(_) | .FloatProvider(_) | .IntProvider(_)
+            | .SlotSource(_) | .Dialog | .Feature | .SwingAnimation => "foo|foo:bar|012",
+    }
+    let out: Vec<str> = []
+    for e in list.split("|") { if !e.is_empty() { out.push(e.clone()) } }
+    move out
+}
