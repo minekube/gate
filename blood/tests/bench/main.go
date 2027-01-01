@@ -241,6 +241,17 @@ func backend(c *conn) {
 		}
 	case "play":
 		c.world(gone)
+	case "idle":
+		// The answers keep the players from being dropped.
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for c.send(playKeepAlive, 0, 0, 0, 0, 0, 0, 0, 1) == nil {
+			select {
+			case <-gone:
+				return
+			case <-t.C:
+			}
+		}
 	default:
 		<-gone
 	}
