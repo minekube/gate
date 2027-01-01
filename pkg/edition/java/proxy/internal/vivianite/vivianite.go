@@ -55,6 +55,7 @@ type Options struct {
 	Bind               string    // where to listen for the only backend, may be empty
 	Backends           []Backend // the static ones, which share a process
 	MaxDynamicBackends int       // 0 means no limit
+	DynamicMemoryMB    int       // for the process of each dynamic backend, only on Linux, 0 means no limit
 
 	// Reserve returns an address on this machine that nobody else gets until it is
 	// released.
@@ -176,6 +177,7 @@ func (s *Server) AddBackend(ctx context.Context, backend Backend) (string, error
 	}
 	// Where to listen for the configured server is of no use for another one.
 	child := s.newChild("", []Backend{backend})
+	child.memory = uint64(max(s.opts.DynamicMemoryMB, 0)) << 20
 	s.dynamic[key] = child
 	s.mu.Unlock()
 

@@ -96,6 +96,7 @@ func (r *viaManagedRunner) newVivianite() *vivianite.Server {
 		Bind:               via.Bind,
 		Backends:           r.staticBackends(),
 		MaxDynamicBackends: via.MaxDynamicBackends,
+		DynamicMemoryMB:    via.DynamicBackendMemoryMB,
 		Reserve:            r.reserveRuntimeLoopbackAddress,
 		Log:                r.logger(),
 	})

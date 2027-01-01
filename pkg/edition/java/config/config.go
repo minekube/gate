@@ -330,9 +330,10 @@ type (
 		// be translated at once, as each has a process of the engine. 0 means
 		// unlimited (the default). A registration beyond it fails.
 		MaxDynamicBackends int `yaml:"maxDynamicBackends,omitempty" json:"maxDynamicBackends,omitempty"`
-		// DynamicBackendMemoryMB caps the managed heap and direct memory of each
-		// dynamic ViaLite backend. 0 leaves ViaLite's own default, which grows with
-		// the memory and CPU count of the host. Vivianite has nothing to cap.
+		// DynamicBackendMemoryMB limits the memory of the process of each dynamic
+		// backend. With Vivianite it is the most data that Linux gives it, and 0 means
+		// no limit. With ViaLite it is the managed heap and direct memory, and 0 leaves
+		// its own default, which grows with the memory and CPU count of the host.
 		DynamicBackendMemoryMB int `yaml:"dynamicBackendMemoryMB,omitempty" json:"dynamicBackendMemoryMB,omitempty"`
 	}
 	// ViaEngine selects the program that translates between versions.

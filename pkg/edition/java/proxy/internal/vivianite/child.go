@@ -29,6 +29,7 @@ type child struct {
 	path     string
 	bind     string
 	backends []Backend
+	memory   uint64 // the most bytes of data, 0 means no limit
 	reserve  func(host string) (string, func(), error)
 	tooOld   sync.Once
 
@@ -217,6 +218,14 @@ func (c *child) run(ready func(map[string]string)) error {
 	program.OwnProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
+	}
+	if c.memory > 0 {
+		if err := program.LimitMemory(cmd.Process, c.memory); err != nil {
+			c.log.Warn("the memory of vivianite has no limit", "backends", c.names(), "error", err)
+		}
+	}
+	if err := program.EndsFirst(cmd.Process); err != nil {
+		c.log.Debug("if the machine has no memory left, vivianite may not be the first to end", "error", err)
 	}
 	ended := make(chan error, 1)
 	go func() {

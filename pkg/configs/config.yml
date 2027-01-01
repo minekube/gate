@@ -191,12 +191,13 @@ config:
     # process of its own, which needs less than 2 MB with Vivianite while nobody plays.
     # A registration beyond it fails. 0 = unlimited (the default).
     #maxDynamicBackends: 0
+    # The memory that each of these processes may use, in MB and at least 16. Vivianite is
+    # only limited on Linux. 0 = no limit, or the default of vialite.
+    #dynamicBackendMemoryMB: 0
     # Only for vialite: run it as a shared library inside of Gate (embedded), which then
-    # only translates to the configured servers, and limit the memory of each process for
-    # a server that is registered by API (in MB, minimum 16, 0 = its default).
+    # only translates to the configured servers.
     #mode: subprocess
     #libraryPath: /opt/vialite/libvialite.so
-    #dynamicBackendMemoryMB: 128
   # Proxy protocol (HA-Proxy) determines whether Gate should support proxy protocol for players.
   # Do not enable this if you don't know what it is.
   proxyProtocol: false

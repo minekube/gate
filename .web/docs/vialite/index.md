@@ -21,7 +21,7 @@ fraction of the memory: 1.4 MiB instead of 182 MiB while nobody plays, and about
 | --- | --- |
 | `via: {enabled: true}`, or also `mode: subprocess` | Update Gate. It takes Vivianite by itself |
 | `version`, `binaryPath`, `libraryPath`, `mirror`, `offline` or `mode: embedded` | Remove it. Gate keeps ViaLite as long as it is there and no `engine` is set |
-| `dynamicBackendMemoryMB` | Remove it. Vivianite has nothing to limit |
+| `dynamicBackendMemoryMB` | Keep it, or remove it. It limits Vivianite on Linux |
 | A server older than 1.8 | Set `engine: vialite`. Vivianite can't translate to it |
 
 ```yaml
