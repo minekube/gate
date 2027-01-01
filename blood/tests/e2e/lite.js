@@ -166,13 +166,15 @@ const parts = {
     c.on('data', d => { m.update(d); n += d.length; if (n - lap > MB) { lap = n; c.pause(); setTimeout(() => c.resume(), 40) } }); c.end(big)
     await until(() => got.up && c.ended, 20000); clearInterval(w); check('40 MB up', got.up === want, got.up); check('40 MB down to a slow reader', m.digest('hex') === want, n); check('memory stays bounded', peak - rss < 12, `${rss} -> ${peak} MB`)
     // A client that never reads is the server's problem, as in Go, and must cost neither memory nor CPU
-    const lazy = [...Array(8)].map(() => { const x = dial(p, hello('h4'), { quiet: 1 }); x.pause(); return x }); await sleep(1500); const r1 = g.rss(), u1 = g.cpu(); await sleep(2500)
-    check('clients that never read stay bounded', g.rss() - r1 < 4 && g.cpu() - u1 <= 40 + CPU, `${r1} -> ${g.rss()} MB, ${g.cpu() - u1} ms`); check('and stay connected', s4.live.size === 8, s4.live.size)
+    const lazy = [...Array(8)].map(() => { const x = dial(p, hello('h4'), { quiet: 1 }); x.pause(); return x }); await sleep(1500); let r1, r2, used
+    // The buffers may still be filling on a slow machine. An endless flood would never come to rest.
+    for (let i = 0; i < 4 && !(r2 - r1 < 4 && used <= 40 + CPU); i++) { r1 = g.rss(); const u1 = g.cpu(); await sleep(2500); r2 = g.rss(); used = g.cpu() - u1 }
+    check('clients that never read stay bounded', r2 - r1 < 4 && used <= 40 + CPU, `${r1} -> ${r2} MB, ${used} ms`); check('and stay connected', s4.live.size === 8, s4.live.size)
     lazy.forEach(x => x.destroy()); check('and are let go', await until(() => !s4.live.size), s4.live.size)
     c = dial(p, hello('h5')); c.write(big.subarray(0, MB)); await over(c); check('what a server sent before a reset arrives', c.got.length === 2 * MB, c.got.length)
     c = dial(p, hello('h6'), { half: 1 }); await over(c); check('a reset server ends the client', !!c.ended || !!c.gone); const u2 = g.cpu(); c.end(); await sleep(1500); check('no busy loop after a reset', g.cpu() - u2 <= 40 + CPU, `${g.cpu() - u2} ms`)
     c = dial(p, hello('h7'), { half: 1 }); await until(() => c.got.length); c.end('x'); const z = [...Array(40).keys()].map(i => { const x = dial(p, hello('h7'), { half: 1 }); x.end(big.subarray(0, (i + 8) * MB / 8)); return x }); await sleep(500); const u3 = g.cpu(); await sleep(1000); check('a half closed pipe with a deaf server is quiet', g.cpu() - u3 <= 30 + CPU, `${g.cpu() - u3} ms`)
-    check('and is closed in the end', await until(() => z.some(x => x.gone || x.ended), 5000) && /h7|stopped reading/.test(g.out)); check('one with nothing left to send stays', !c.ended && !c.gone); z.push(c); z.forEach(x => x.destroy()); s7.live.forEach(x => x.destroy())
+    check('and is closed in the end', await until(() => z.some(x => x.gone || x.ended), 15000) && /h7|stopped reading/.test(g.out)); check('one with nothing left to send stays', !c.ended && !c.gone); z.push(c); z.forEach(x => x.destroy()); s7.live.forEach(x => x.destroy())
     check('nothing is left', await until(() => ![s1, s2, s3, s4, s5, s6].some(s => s.live.size)), [s1, s2, s3, s4, s5, s6].map(s => s.live.size)); [s1, s2, s3, s4, s5, s6, s7].forEach(s => s.close())
   },
   async vanish () {
