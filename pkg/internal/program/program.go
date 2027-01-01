@@ -1,7 +1,11 @@
-package managed
+// Package program downloads and runs the native programs that Gate manages, such as
+// Geyserite and Vivianite. Each is published in the releases of its repository on
+// GitHub, with the checksums of its files and a versions.json.
+package program
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,119 +29,102 @@ const (
 	downloadTimeout = 10 * time.Minute
 )
 
-// release says what a published version of a program supports. Each release has
+// Release says what a published version of a program supports. Each release has
 // it as the file versions.json.
-type release struct {
-	Version         string `json:"version"`
-	BedrockProtocol int    `json:"bedrockProtocol"` // of the newest Bedrock that can join
-	BedrockVersion  string `json:"bedrockVersion"`
+type Release struct {
+	Version   string
+	Protocol  int    // of the newest Minecraft that it supports, Java or Bedrock
+	Minecraft string // the name of that
 }
 
 // releaseVersion is what may become part of a path and of an address.
 var releaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$`)
 
-func readRelease(data []byte) (release, error) {
-	var r release
-	if err := json.Unmarshal(data, &r); err != nil {
-		return release{}, err
+func readRelease(data []byte) (Release, error) {
+	var file struct {
+		Version         string `json:"version"`
+		Protocol        int    `json:"protocol"`
+		Minecraft       string `json:"minecraft"`
+		BedrockProtocol int    `json:"bedrockProtocol"`
+		BedrockVersion  string `json:"bedrockVersion"`
 	}
-	if !releaseVersion.MatchString(r.Version) || r.BedrockProtocol <= 0 {
-		return release{}, fmt.Errorf("unexpected content %.200q", data)
+	if err := json.Unmarshal(data, &file); err != nil {
+		return Release{}, err
+	}
+	r := Release{
+		Version:   file.Version,
+		Protocol:  cmp.Or(file.Protocol, file.BedrockProtocol),
+		Minecraft: cmp.Or(file.Minecraft, file.BedrockVersion),
+	}
+	if !releaseVersion.MatchString(r.Version) || r.Protocol <= 0 {
+		return Release{}, fmt.Errorf("unexpected content %.200q", data)
 	}
 	return r, nil
 }
 
-// program is one that Gate gets from the releases of its repository on GitHub,
+// Program is one that Gate gets from the releases of its repository on GitHub,
 // and keeps, so that it also starts without the internet.
-type program struct {
-	name      string
-	releases  string // address of all releases
-	checksums string // the file with the SHA-256 of each file of a release
-	asset     string // the file for this system, empty if there is none
-	dir       string // where to keep it
+type Program struct {
+	Name      string
+	Releases  string // address of all releases
+	Checksums string // the file with the SHA-256 of each file of a release
+	Asset     string // the file for this system, empty if there is none
+	Dir       string // where to keep it
 }
 
-func geyseriteProgram(dir string) program {
-	return program{
-		name:      "geyserite",
-		releases:  "https://github.com/minekube/geyserite/releases",
-		checksums: "SHA256SUMS",
-		asset:     geyseriteAsset(runtime.GOOS, runtime.GOARCH),
-		dir:       filepath.Join(dir, "geyserite"),
-	}
-}
-
-func geyserliteProgram(dir string) program {
-	return program{
-		name:      "geyserlite",
-		releases:  "https://github.com/minekube/geyserlite/releases",
-		checksums: "checksums.txt",
-		asset:     geyserliteAsset(runtime.GOOS, runtime.GOARCH),
-		dir:       filepath.Join(dir, "geyserlite"),
-	}
-}
-
-func geyseriteAsset(system, architecture string) string {
+// NativeAsset is the file of a program for a system, as the releases of Geyserite
+// and Vivianite name them. It is empty if there is none.
+func NativeAsset(name, system, architecture string) string {
 	switch target := system + "-" + architecture; target {
 	case "linux-amd64", "linux-arm64":
 		// The one for Alpine needs nothing of the system, so it runs on every Linux,
 		// also on an old one and in an image that only has Gate.
-		return "geyserite-" + target + "-musl"
+		return name + "-" + target + "-musl"
 	case "darwin-arm64":
-		return "geyserite-" + target
+		return name + "-" + target
 	case "windows-amd64":
-		return "geyserite-" + target + ".exe"
+		return name + "-" + target + ".exe"
 	}
 	return ""
 }
 
-func geyserliteAsset(system, architecture string) string {
-	switch target := system + "-" + architecture; target {
-	case "linux-amd64", "linux-arm64":
-		return "geyserlite-" + target
-	case "windows-amd64":
-		return "geyserlite-" + target + ".exe"
-	}
-	return ""
-}
-
-// programDir is where Gate keeps programs that it downloads.
-func programDir() (string, error) {
+// Dir is where Gate keeps programs that it downloads, in a folder for each purpose.
+func Dir(purpose string) (string, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		// Such as for a service without a home
-		return filepath.Abs(filepath.Join(".gate", "bedrock"))
+		return filepath.Abs(filepath.Join(".gate", purpose))
 	}
-	return filepath.Join(cache, "gate", "bedrock"), nil
+	return filepath.Join(cache, "gate", purpose), nil
 }
 
 // latest asks for the newest release.
-func (p program) latest(ctx context.Context) (release, error) {
-	if p.asset == "" {
-		return release{}, p.unsupported()
+func (p Program) latest(ctx context.Context) (Release, error) {
+	if p.Asset == "" {
+		return Release{}, p.unsupported()
 	}
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
-	data, err := getSmall(ctx, p.releases+"/latest/download/versions.json")
+	data, err := getSmall(ctx, p.Releases+"/latest/download/versions.json")
 	if err != nil {
-		return release{}, fmt.Errorf("can't ask for the newest %s: %w", p.name, err)
+		return Release{}, fmt.Errorf("can't ask for the newest %s: %w", p.Name, err)
 	}
 	newest, err := readRelease(data)
 	if err != nil {
-		return release{}, fmt.Errorf("can't ask for the newest %s: %w", p.name, err)
+		return Release{}, fmt.Errorf("can't ask for the newest %s: %w", p.Name, err)
 	}
 	return newest, nil
 }
 
-func (p program) unsupported() error {
-	return fmt.Errorf("there is no %s for %s/%s", p.name, runtime.GOOS, runtime.GOARCH)
+func (p Program) unsupported() error {
+	return fmt.Errorf("there is no %s for %s/%s", p.Name, runtime.GOOS, runtime.GOARCH)
 }
 
-// kept returns the release that was downloaded last, and its program.
-func (p program) kept() (release, string, bool) {
-	files, _ := filepath.Glob(filepath.Join(p.dir, "*", "versions.json"))
+// Kept returns the release that was downloaded last, and its program.
+func (p Program) Kept() (Release, string, bool) {
+	files, _ := filepath.Glob(filepath.Join(p.Dir, "*", "versions.json"))
 	var (
-		newest release
+		newest Release
 		path   string
 		time   time.Time
 	)
@@ -163,16 +150,16 @@ func (p program) kept() (release, string, bool) {
 	return newest, path, path != ""
 }
 
-func (p program) path(version string) string { return filepath.Join(p.dir, version, p.asset) }
+func (p Program) path(version string) string { return filepath.Join(p.Dir, version, p.Asset) }
 
-// get returns the program of a version. It downloads it if it isn't there yet.
-func (p program) get(ctx context.Context, version string) (string, error) {
+// Get returns the program of a version. It downloads it if it isn't there yet.
+func (p Program) Get(ctx context.Context, version string) (string, error) {
 	version = strings.TrimPrefix(version, "v")
-	if p.asset == "" {
+	if p.Asset == "" {
 		return "", p.unsupported()
 	}
 	if !releaseVersion.MatchString(version) {
-		return "", fmt.Errorf("%q is not a version of %s", version, p.name)
+		return "", fmt.Errorf("%q is not a version of %s", version, p.Name)
 	}
 	path := p.path(version)
 	if _, err := os.Stat(path); err == nil {
@@ -181,18 +168,18 @@ func (p program) get(ctx context.Context, version string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
 	if err := p.download(ctx, version, path); err != nil {
-		return "", fmt.Errorf("can't download %s %s: %w", p.name, version, err)
+		return "", fmt.Errorf("can't download %s %s: %w", p.Name, version, err)
 	}
 	return path, nil
 }
 
-func (p program) download(ctx context.Context, version, path string) error {
-	files := p.releases + "/download/v" + version + "/"
-	checksums, err := getSmall(ctx, files+p.checksums)
+func (p Program) download(ctx context.Context, version, path string) error {
+	files := p.Releases + "/download/v" + version + "/"
+	checksums, err := getSmall(ctx, files+p.Checksums)
 	if err != nil {
 		return err
 	}
-	want, err := checksumOf(checksums, p.asset)
+	want, err := checksumOf(checksums, p.Asset)
 	if err != nil {
 		return err
 	}
@@ -206,12 +193,12 @@ func (p program) download(ctx context.Context, version, path string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	body, err := get(ctx, files+p.asset)
+	body, err := get(ctx, files+p.Asset)
 	if err != nil {
 		return err
 	}
 	defer body.Close()
-	file, err := os.CreateTemp(dir, p.asset+".*.tmp")
+	file, err := os.CreateTemp(dir, p.Asset+".*.tmp")
 	if err != nil {
 		return err
 	}
@@ -222,7 +209,7 @@ func (p program) download(ctx context.Context, version, path string) error {
 		return err
 	}
 	if got := hex.EncodeToString(sum.Sum(nil)); got != want {
-		return fmt.Errorf("%s has the checksum %s instead of %s", p.asset, got, want)
+		return fmt.Errorf("%s has the checksum %s instead of %s", p.Asset, got, want)
 	}
 	if err := file.Close(); err != nil {
 		return err
@@ -232,17 +219,17 @@ func (p program) download(ctx context.Context, version, path string) error {
 	}
 	// The program comes last: with it, nothing is downloaded again.
 	if about != nil {
-		if err := replaceFile(filepath.Join(dir, "versions.json"), about, 0o644); err != nil {
+		if err := ReplaceFile(filepath.Join(dir, "versions.json"), about, 0o644); err != nil {
 			return err
 		}
 	}
 	return os.Rename(file.Name(), path)
 }
 
-// replaceFile writes a file that nobody ever sees half written, also if several do
+// ReplaceFile writes a file that nobody ever sees half written, also if several do
 // it at once. One that is there may belong to somebody else, only its directory has
 // to be writable.
-func replaceFile(name string, content []byte, mode os.FileMode) error {
+func ReplaceFile(name string, content []byte, mode os.FileMode) error {
 	file, err := os.CreateTemp(filepath.Dir(name), filepath.Base(name)+".*.tmp")
 	if err != nil {
 		return err
