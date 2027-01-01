@@ -1,0 +1,172 @@
+namespace vein
+
+/// Reads the parts of a command from a line.
+pub struct Scanner { pub line: str, pub at: u64 = 0 }
+
+pub fn Scanner.new(line: str) -> Scanner { Scanner { line: line.clone() } }
+
+pub fn Scanner.more(s: Scanner) -> bool { s.at < s.line.len() }
+/// The next byte, or 0 at the end.
+pub fn Scanner.peek(s: Scanner) -> u8 { if s.at < s.line.len() { s.line.byte(s.at) } else { 0 } }
+pub fn Scanner.rest(s: Scanner) -> str { s.line[s.at..s.line.len()].clone() }
+pub fn Scanner.skip_spaces(mut s: Scanner) { while s.peek() == ' ' { s.at += 1 } }
+
+pub fn Scanner.expect(mut s: Scanner, c: u8) fails { Bad } {
+    if s.peek() != c || !s.more() { fail bad_value(s.at, "parsing.expected", "Expected '@'", std.text.from_scalar(c.to_u32())) }
+    s.at += 1
+}
+
+priv fn is_word(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '-' || b == '.' || b == '+'
+}
+priv fn is_digit(b: u8) -> bool { (b >= '0' && b <= '9') || b == '.' || b == '-' }
+priv fn is_key(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || b == '_' || b == ':' || b == '/' || b == '.' || b == '-' }
+priv fn no_space(b: u8) -> bool { b != ' ' }
+
+/// Everything as long as `ok` takes the next byte.
+pub fn Scanner.take(mut s: Scanner, ok: u8 -> bool) -> str {
+    let from = s.at
+    while s.more() && ok(s.peek()) { s.at += 1 }
+    s.line[from..s.at].clone()
+}
+
+/// Letters, digits and `_-.+`, or nothing if something else comes next.
+pub fn Scanner.word(mut s: Scanner) -> str { s.take(is_word) }
+/// Everything up to the next space.
+pub fn Scanner.token(mut s: Scanner) -> str { s.take(no_space) }
+
+/// A text in `"` or `'`.
+pub fn Scanner.quoted(mut s: Scanner) -> str fails { Bad } {
+    if !s.more() { return "" }
+    let q = s.peek()
+    if q != '"' && q != '\'' { fail bad(s.at, "parsing.quote.expected.start", "Expected quote to start a string") }
+    s.at += 1
+    s.until(q)?
+}
+
+priv fn Scanner.until(mut s: Scanner, q: u8) -> str fails { Bad } {
+    let out = ""
+    let from = s.at
+    while s.more() {
+        let b = s.peek()
+        if b == q {
+            out.push(s.line[from..s.at])
+            s.at += 1
+            return out
+        }
+        if b == '\\' {
+            out.push(s.line[from..s.at])
+            s.at += 1
+            let c = s.peek()
+            if !s.more() { break }
+            if c != q && c != '\\' {
+                let end = s.at + 1
+                while end < s.line.len() && !s.line.is_char_boundary(end) { end += 1 }
+                fail bad_value(s.at, "parsing.quote.escape", "Invalid escape sequence '@' in quoted string", s.line[s.at..end])
+            }
+            from = s.at
+        }
+        s.at += 1
+    }
+    fail bad(s.line.len(), "parsing.quote.expected.end", "Unclosed quoted string")
+}
+
+/// A word, or a text in quotes.
+pub fn Scanner.phrase(mut s: Scanner) -> str fails { Bad } {
+    let q = s.peek()
+    if q == '"' || q == '\'' { s.quoted()? } else { s.word() }
+}
+
+pub fn Scanner.bool(mut s: Scanner) -> bool fails { Bad } {
+    let from = s.at
+    let v = s.phrase()?
+    if v.is_empty() { fail bad(s.at, "parsing.bool.expected", "Expected boolean") }
+    if v != "true" && v != "false" {
+        s.at = from
+        fail bad_value(from, "parsing.bool.invalid", "Invalid boolean, expected 'true' or 'false' but found '@'", v)
+    }
+    v == "true"
+}
+
+priv fn Scanner.digits(mut s: Scanner, what: str) -> str fails { Bad } {
+    let v = s.take(is_digit)
+    if v.is_empty() { fail bad(s.at, "parsing.$what.expected", "Expected ${what_called(what)}") }
+    move v
+}
+
+priv fn what_called(what: str) -> str { if what == "int" { "integer" } else { what.clone() } }
+
+priv fn bad_number(mut s: Scanner, from: u64, what: str, v: str) -> Bad {
+    s.at = from
+    bad_value(from, "parsing.$what.invalid", "Invalid ${what_called(what)} '@'", v)
+}
+
+pub fn Scanner.int(mut s: Scanner) -> i32 fails { Bad } {
+    let from = s.at
+    let v = s.digits("int")?
+    std.num.parse_i32(v) catch { _ => fail bad_number(mut s, from, "int", v) }
+}
+
+pub fn Scanner.long(mut s: Scanner) -> i64 fails { Bad } {
+    let from = s.at
+    let v = s.digits("long")?
+    std.num.parse_i64(v) catch { _ => fail bad_number(mut s, from, "long", v) }
+}
+
+pub fn Scanner.double(mut s: Scanner) -> f64 fails { Bad } { s.decimal("double")? }
+pub fn Scanner.float(mut s: Scanner) -> f32 fails { Bad } { s.decimal("float")?.to_f32() }
+
+priv fn Scanner.decimal(mut s: Scanner, what: str) -> f64 fails { Bad } {
+    let from = s.at
+    let v = s.digits(what)?
+    if fraction(v) is .Some(n) { return n }
+    fail bad_number(mut s, from, what, v)
+}
+
+/// A number such as `1`, `-.5` or `1.`.
+priv fn fraction(s: str) -> Option<f64> {
+    let negative = s.starts_with("-")
+    let body = if negative { s[1..s.len()].clone() } else { s.clone() }
+    if body.is_empty() || body == "." || body.contains("-") { return .None }
+    let whole = if body.starts_with(".") { "0$body" } else { body }
+    let even = if whole.ends_with(".") { "${whole}0" } else { whole }
+    let v = std.num.parse_f64(even) catch { _ => return .None }
+    .Some(if negative { -v } else { v })
+}
+
+/// A key such as `stone` or `minecraft:stone`, which comes back with its namespace.
+pub fn Scanner.key(mut s: Scanner) -> str fails { Bad } {
+    let from = s.at
+    let v = s.take(is_key)
+    if (try ink.key(v)) is .Ok(k) { return move k }
+    s.at = from
+    fail bad(from, "argument.id.invalid", "Invalid ID")
+}
+
+/// Everything from an opening bracket to the closing one that belongs to it, without the two.
+pub fn Scanner.enclosed(mut s: Scanner, key: str, says: str) -> str fails { Bad } {
+    let from = s.at
+    let deep = 0u64
+    while s.more() {
+        let b = s.peek()
+        if b == '"' || b == '\'' {
+            let _ = s.quoted()?
+            continue
+        }
+        s.at += 1
+        if b == '[' || b == '{' { deep += 1 }
+        if b == ']' || b == '}' {
+            deep -= 1
+            if deep == 0 { return s.line[from + 1..s.at - 1].clone() }
+        }
+    }
+    fail bad(s.at, key, says)
+}
+
+/// Reads a tag as text, such as `{a:1b}`.
+pub fn Scanner.nbt(mut s: Scanner) -> ink.nbt.Tag fails { Bad } {
+    let line = s.rest()
+    let d = ink.nbt.Tag.scan_snbt(line) catch { _ => fail bad(s.at, "argument.nbt.trailing", "Invalid NBT") }
+    s.at += d.used
+    move d.tag
+}
