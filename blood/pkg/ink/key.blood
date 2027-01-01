@@ -1,0 +1,59 @@
+namespace ink
+
+@derive(Copy, Eq, Show)
+pub struct BadKey { pub at: u64 }
+
+/// Checks a name such as `minecraft:stone` and puts `minecraft:` before one without a namespace.
+pub fn key(s: str) -> str fails { BadKey } {
+    let colon = s.find(":") catch { _ => s.len() }
+    let from = if colon == s.len() { 0 } else { colon + 1 }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.'
+        if !plain && !(i == colon) && !(b == '/' && i >= from) { fail BadKey { at: i } }
+    }
+    if colon == s.len() { "minecraft:$s" } else if colon == 0 { "minecraft$s" } else { s.clone() }
+}
+
+/// The name without `minecraft:`.
+pub fn short_key(s: str) -> str { std.text.strip_prefix(s, "minecraft:") catch { _ => s.clone() } }
+
+/// Like `key`, but keeps what is no valid name.
+priv fn full_key(s: str) -> str { key(s) catch { _ => s.clone() } }
+
+@derive(Copy, Eq, Show, Hash)
+pub struct Uuid { pub hi: u64 = 0, pub lo: u64 = 0 }
+
+@derive(Copy, Eq, Show)
+pub struct BadUuid {}
+
+/// Accepts the id with and without dashes.
+pub fn Uuid.parse(s: str) -> Uuid fails { BadUuid } {
+    let hex = s.replace("-", "")
+    if hex.len() != 32 || (s.len() != 32 && s.len() != 36) { fail BadUuid {} }
+    for i in 0..32u64 { if hex_digit(hex.byte(i)).is_none() { fail BadUuid {} } }
+    Uuid {
+        hi: std.num.parse_u64_radix(hex[0..16], 16) catch { _ => fail BadUuid {} },
+        lo: std.num.parse_u64_radix(hex[16..32], 16) catch { _ => fail BadUuid {} },
+    }
+}
+
+pub fn Uuid.dashed(u: Uuid) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_be(u.hi)
+    b.push_u64_be(u.lo)
+    let h = std.enc.hex_str(b.view_of())
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+/// The four ints NBT stores an id as.
+pub fn Uuid.ints(u: Uuid) -> Vec<i32> {
+    [(u.hi >> 32).to_u32().to_i32(), u.hi.to_u32().to_i32(), (u.lo >> 32).to_u32().to_i32(), u.lo.to_u32().to_i32()].to_vec()
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    let l = b | 0x20
+    if l >= 'a' && l <= 'f' { return .Some(l - 'a' + 10) }
+    .None
+}
