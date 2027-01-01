@@ -49,7 +49,7 @@ Bedrock player -> Geyserite  -> Gate -> Vivianite -> server
 - If it ends, Gate starts it again. Players on its servers have to join again.
 
 One process translates for all servers in your config. Each server that is registered
-through the API gets a process of its own, which needs less than 2 MB while nobody plays.
+through the API gets a process of its own, which needs about 6 MB while nobody plays.
 
 ## Options
 

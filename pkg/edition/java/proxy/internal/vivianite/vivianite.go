@@ -64,7 +64,7 @@ type Options struct {
 }
 
 // Server has a process for all static backends, and one for each dynamic backend:
-// an idle one needs less than 2 MB. Whatever ends is started again.
+// an idle one needs about 6 MB. Whatever ends is started again.
 type Server struct {
 	opts   Options
 	timing timing

@@ -188,7 +188,7 @@ config:
     # Where the engine listens for Gate if there is only one server.
     #bind: 127.0.0.1:0
     # How many servers that are registered by API may be translated at once. Each has a
-    # process of its own, which needs less than 2 MB with Vivianite while nobody plays.
+    # process of its own, which needs about 6 MB with Vivianite while nobody plays.
     # A registration beyond it fails. 0 = unlimited (the default).
     #maxDynamicBackends: 0
     # The memory that each of these processes may use, in MB and at least 16. Vivianite is
