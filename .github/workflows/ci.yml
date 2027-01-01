@@ -173,6 +173,9 @@ jobs:
       - name: Smoke test - managed Bedrock is downloaded and starts
         run: go test ./pkg/edition/bedrock/geyser -tags=managed_smoke -run TestAutoManagedRunnerDownloadSmoke -count=1 -timeout 6m -v
 
+      - name: Smoke test - Vivianite is downloaded and starts
+        run: go test ./pkg/edition/java/proxy -tags=managed_smoke -run TestVivianiteDownloadSmoke -count=1 -timeout 6m -v
+
       - name: Smoke test - Geyserlite Windows auto-download starts
         if: matrix.platform == 'windows-latest'
         run: go test ./pkg/edition/bedrock/geyser -tags=geyserlite_smoke -run TestLiteManagedRunnerWindowsAutoDownloadSmoke -count=1 -timeout 6m -v

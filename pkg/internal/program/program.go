@@ -152,6 +152,16 @@ func (p Program) Kept() (Release, string, bool) {
 
 func (p Program) path(version string) string { return filepath.Join(p.Dir, version, p.Asset) }
 
+// Has tells whether a version is on this machine, so that Get needs no internet.
+func (p Program) Has(version string) bool {
+	version = strings.TrimPrefix(version, "v")
+	if !releaseVersion.MatchString(version) {
+		return false
+	}
+	_, err := os.Stat(p.path(version))
+	return err == nil
+}
+
 // Get returns the program of a version. It downloads it if it isn't there yet.
 func (p Program) Get(ctx context.Context, version string) (string, error) {
 	version = strings.TrimPrefix(version, "v")

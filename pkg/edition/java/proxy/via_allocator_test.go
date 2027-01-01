@@ -1,23 +1,19 @@
-//go:build !musl
-
 package proxy
 
 import (
-	"context"
 	"net"
 	"testing"
 
 	"go.minekube.com/gate/pkg/edition/java/config"
 	"go.minekube.com/gate/pkg/util/loopback"
-	vialite "go.minekube.com/vialite"
 )
 
 // The template for the tests in this file: one loopback allocator per process.
 //
 // Gate owns the loopback ports of every dynamic listener it creates (the
-// per-join translation bridges) and now also hands the vialite runtime the
+// per-join translation bridges) and also hands the engine the
 // address each dynamic backend is told to bind, through
-// vialite.Options.ReserveLoopbackAddress. Neither consumer may ever name a port
+// reserveRuntimeLoopbackAddress. Neither consumer may ever name a port
 // the other is holding, and a dynamically allocated address must never come from
 // the kernel's ephemeral range (kanban t_abef60dc / t_6199659e).
 
@@ -27,24 +23,14 @@ import (
 func TestViaManagedRunnerInjectsGateLoopbackAllocator(t *testing.T) {
 	runner := newViaManagedRunner(&config.Config{Via: config.Via{Enabled: true}})
 
-	opts, err := runner.options()
-	if err != nil {
-		t.Fatalf("options: %v", err)
-	}
-	if opts.ReserveLoopbackAddress == nil {
-		t.Fatal("options().ReserveLoopbackAddress = nil: a dynamic backend's address is then " +
-			"allocated by the runtime from a second range, so Gate cannot guarantee that no two " +
-			"dynamic loopback listeners in this process share a port")
-	}
-
 	alloc, err := loopback.Default()
 	if err != nil {
 		t.Fatalf("loopback.Default: %v", err)
 	}
 
-	first, releaseFirst, err := opts.ReserveLoopbackAddress("127.0.0.1")
+	first, releaseFirst, err := runner.reserveRuntimeLoopbackAddress("127.0.0.1")
 	if err != nil {
-		t.Fatalf("ReserveLoopbackAddress: %v", err)
+		t.Fatalf("reserveRuntimeLoopbackAddress: %v", err)
 	}
 	if releaseFirst == nil {
 		t.Fatal("ReserveLoopbackAddress returned a nil release: the address would stay reserved for the process lifetime")
@@ -65,9 +51,9 @@ func TestViaManagedRunnerInjectsGateLoopbackAllocator(t *testing.T) {
 		t.Fatalf("allocator does not hold %s after reserving it for the runtime", first)
 	}
 
-	second, releaseSecond, err := opts.ReserveLoopbackAddress("127.0.0.1")
+	second, releaseSecond, err := runner.reserveRuntimeLoopbackAddress("127.0.0.1")
 	if err != nil {
-		t.Fatalf("second ReserveLoopbackAddress: %v", err)
+		t.Fatalf("second reserveRuntimeLoopbackAddress: %v", err)
 	}
 	if second == first {
 		t.Fatalf("two dynamic backends were handed the same address %s", first)
@@ -83,38 +69,6 @@ func TestViaManagedRunnerInjectsGateLoopbackAllocator(t *testing.T) {
 	}
 }
 
-// TestViaManagedRunnerStartPassesAllocatorToRuntime proves the option reaches the
-// runtime constructor, not just options().
-func TestViaManagedRunnerStartPassesAllocatorToRuntime(t *testing.T) {
-	cfg := &config.Config{
-		Servers: map[string]string{"lobby": "127.0.0.1:25566"},
-		Via:     config.Via{Enabled: true},
-	}
-	runner := newViaManagedRunner(cfg)
-	// A live runtime blocks in Start until it stops. Returning immediately
-	// races the runner's early-exit check and makes this wiring test flaky.
-	fake := &fakeVialiteServer{
-		backends: map[string]string{"lobby": "127.0.0.1:25590"},
-		die:      make(chan struct{}),
-	}
-	var got vialite.Options
-	runner.newServer = func(opts vialite.Options) (vialiteServer, error) {
-		got = opts
-		return fake, nil
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := runner.Start(ctx); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer runner.Stop()
-
-	if got.ReserveLoopbackAddress == nil {
-		t.Fatal("the runtime was constructed without ReserveLoopbackAddress")
-	}
-}
-
 // TestViaBackendDialAddressAcceptsAddressTheAllocatorReserved is the regression
 // guard for the adoption itself: a dynamic backend's published address now comes
 // from Gate's own bridge range, and the ownership check must accept exactly the
@@ -122,21 +76,13 @@ func TestViaManagedRunnerStartPassesAllocatorToRuntime(t *testing.T) {
 // bridge range".
 func TestViaBackendDialAddressAcceptsAddressTheAllocatorReserved(t *testing.T) {
 	runner := newViaManagedRunner(&config.Config{Via: config.Via{Enabled: true}})
-	opts, err := runner.options()
+	addr, release, err := runner.reserveRuntimeLoopbackAddress("")
 	if err != nil {
-		t.Fatalf("options: %v", err)
-	}
-	if opts.ReserveLoopbackAddress == nil {
-		t.Fatal("options().ReserveLoopbackAddress = nil: the runtime allocates dynamic backend " +
-			"addresses from a second range, so Gate cannot keep them apart from its own listeners")
-	}
-	addr, release, err := opts.ReserveLoopbackAddress("")
-	if err != nil {
-		t.Fatalf("ReserveLoopbackAddress: %v", err)
+		t.Fatalf("reserveRuntimeLoopbackAddress: %v", err)
 	}
 	defer release()
 
-	runner.server = &fakeVialiteServer{backends: map[string]string{"dyn-lobby": addr}}
+	runner.server = &fakeViaRuntime{backends: map[string]string{"dyn-lobby": addr}}
 	runner.dynamicBackends = map[string]*viaDynamicBackend{"dyn-lobby": {}}
 
 	got, err := runner.BackendDialAddress("dyn-lobby")
@@ -163,11 +109,8 @@ func TestViaBackendDialAddressAcceptsAddressTheAllocatorReserved(t *testing.T) {
 // the runtime (for example a bridge listener of this process) stays refused.
 func TestViaBackendDialAddressRefusesUnreservedAddressInBridgeRange(t *testing.T) {
 	runner := newViaManagedRunner(&config.Config{Via: config.Via{Enabled: true}})
-	if _, err := runner.options(); err != nil {
-		t.Fatalf("options: %v", err)
-	}
 	bridge := mustBridge(t, "dyn-other")
-	runner.server = &fakeVialiteServer{backends: map[string]string{"dyn-lobby": bridge.Addr().String()}}
+	runner.server = &fakeViaRuntime{backends: map[string]string{"dyn-lobby": bridge.Addr().String()}}
 	runner.dynamicBackends = map[string]*viaDynamicBackend{"dyn-lobby": {}}
 
 	if got, err := runner.BackendDialAddress("dyn-lobby"); err == nil {
