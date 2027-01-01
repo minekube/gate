@@ -95,6 +95,7 @@ The proxy refuses a config for the same mistakes as Gate. Two things differ: `ve
 | `gate.proxy` | The proxy: sessions, servers, hooks, commands, Lite mode, limits |
 | `gate.proto` | Packets, packet ids |
 | `ink` | Chat text: components, MiniMessage, `§` codes, JSON and NBT of every version. Works without the proxy |
+| `vein` | Commands with typed arguments: reading, completing, and the packets that show them to players. Works without the proxy |
 | `gate.crypto` | Login encryption |
 | `gate.mojang` | Asks Mojang's session server about players |
 | `gate.bedrock` | Bedrock players: Floodgate, the listener for Geyser, and running Geyser |
