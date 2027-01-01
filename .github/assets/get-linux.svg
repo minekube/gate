@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 142 48" width="142" height="48" role="img" color="#1f2328" font-family="-apple-system, BlinkMacSystemFont, &#34;Segoe UI&#34;, &#34;Noto Sans&#34;, Helvetica, Arial, sans-serif">
+<title>Linux, amd64, arm64</title>
+<rect x="0.5" y="0.5" width="141" height="47" fill="#1f6feb" rx="23.5" stroke="#1f6feb"/>
+<circle cx="24" cy="24" r="13" fill="#1552b5"/>
+<path transform="translate(16.2 16.2) scale(0.65)" d="M12 15V3M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="43" y="22" font-size="14" font-weight="650" fill="#ffffff" text-anchor="start">Linux</text>
+<text x="43" y="36" font-size="11" font-weight="400" fill="#dbe9ff" text-anchor="start">amd64, arm64</text>
+</svg>

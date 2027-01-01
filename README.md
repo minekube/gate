@@ -1,4 +1,11 @@
-[![Logo](.web/docs/public/og-image.png)](https://gate.minekube.com)
+<p align="center">
+  <a href="https://gate.minekube.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/header-dark.svg">
+      <img src=".github/assets/header-light.svg" alt="Gate: the lightweight Minecraft proxy. Java and Bedrock players on one network." width="960">
+    </picture>
+  </a>
+</p>
 
 # The extensible Minecraft Proxy
 
@@ -13,6 +20,13 @@
 Minecraft proxy** server with scalability, flexibility,
 cross-platform compatibility & excellent server version support -
 _written in Go and ready for the cloud!_
+
+<p align="center">
+  <a href="https://github.com/minekube/gate/releases/latest"><img src=".github/assets/get-linux.svg" alt="Download Gate for Linux" width="142"></a>
+  <a href="https://github.com/minekube/gate/releases/latest"><img src=".github/assets/get-macos.svg" alt="Download Gate for macOS" width="142"></a>
+  <a href="https://github.com/minekube/gate/releases/latest"><img src=".github/assets/get-windows.svg" alt="Download Gate for Windows" width="142"></a>
+  <a href="https://github.com/minekube/gate/pkgs/container/gate"><img src=".github/assets/get-container.svg" alt="The container of Gate" width="142"></a>
+</p>
 
 ## [Website & Documentation](https://gate.minekube.com)
 

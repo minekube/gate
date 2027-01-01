@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 142 48" width="142" height="48" role="img" color="#1f2328" font-family="-apple-system, BlinkMacSystemFont, &#34;Segoe UI&#34;, &#34;Noto Sans&#34;, Helvetica, Arial, sans-serif">
+<title>Container, ghcr.io</title>
+<rect x="0.5" y="0.5" width="141" height="47" fill="#24292f" rx="23.5" stroke="#57606a"/>
+<circle cx="24" cy="24" r="13" fill="#3d444d"/>
+<path transform="translate(16.2 16.2) scale(0.65)" d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16ZM3.3 7l8.7 5 8.7-5M12 22V12" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="43" y="22" font-size="14" font-weight="650" fill="#ffffff" text-anchor="start">Container</text>
+<text x="43" y="36" font-size="11" font-weight="400" fill="#c9d1d9" text-anchor="start">ghcr.io</text>
+</svg>
