@@ -238,6 +238,7 @@ func (c *child) run(ready func(map[string]string)) error {
 		return fmt.Errorf("it did not listen within %s", c.timing.startup)
 	case <-isListening:
 	}
+	_ = os.Remove(file) // It has been read
 	c.log.Debug("started vivianite", "pid", cmd.Process.Pid, "backends", c.names())
 	ready(addresses)
 	return <-ended

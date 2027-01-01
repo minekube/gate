@@ -877,7 +877,7 @@ func TestViaEngine(t *testing.T) {
 		"pin":                            {Via{Version: "v0.3.1"}, ViaEngineViaLite},
 		"mirror":                         {Via{Mirror: "https://mirror.example.com/vialite"}, ViaEngineViaLite},
 		"offline":                        {Via{Offline: true}, ViaEngineViaLite},
-		"auto with a pin":                {Via{Engine: "auto", Version: "v0.3.1"}, ViaEngineViaLite},
+		"auto with a pin":                {Via{Engine: "auto", Version: "0.1.0"}, ViaEngineVivianite},
 		"vivianite with all":             {Via{Engine: "vivianite", Version: "0.1.0", BinaryPath: "/opt/vivianite", Offline: true}, ViaEngineVivianite},
 		"vialite":                        {Via{Engine: "vialite"}, ViaEngineViaLite},
 	} {
@@ -895,6 +895,7 @@ func TestViaEngine(t *testing.T) {
 	}
 	for name, via := range map[string]Via{
 		"unknown":                {Engine: "viaproxy"},
+		"auto embedded":          {Engine: "auto", Mode: "embedded"},
 		"vivianite embedded":     {Engine: "vivianite", Mode: "embedded"},
 		"vivianite as a library": {Engine: "vivianite", LibraryPath: "libvialite.so"},
 	} {

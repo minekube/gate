@@ -304,7 +304,7 @@ type (
 	Via struct {
 		// Enabled starts the managed engine for backend connections.
 		Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-		// Engine is what translates. Empty means ViaEngineAuto, see RunsEngine.
+		// Engine is what translates. See RunsEngine for what empty means.
 		Engine ViaEngine `yaml:"engine,omitempty" json:"engine,omitempty"`
 		// Mode is how ViaLite runs: "subprocess" (default) or "embedded" (in-process
 		// shared library). Vivianite always is a process of its own.
@@ -704,7 +704,7 @@ func validateBackendFloodgate(c *Config, e func(string, ...any)) {
 }
 
 const (
-	// ViaEngineAuto is Vivianite, unless the config sets up ViaLite.
+	// ViaEngineAuto is the best one that there is, which is Vivianite.
 	ViaEngineAuto ViaEngine = "auto"
 	// ViaEngineVivianite is a port of ViaVersion, ViaBackwards and ViaRewind to Rust.
 	ViaEngineVivianite ViaEngine = "vivianite"
@@ -715,12 +715,14 @@ const (
 
 // RunsEngine returns the engine to start, which is never ViaEngineAuto.
 //
-// Without a chosen engine, a config that says which ViaLite to run was made for it,
+// Without any engine, a config that says which ViaLite to run was made for it,
 // from when there was no other, and keeps it. "mode: subprocess" says nothing, as
 // it was in every config that Gate generated.
 func (v *Via) RunsEngine() ViaEngine {
 	switch engine := ViaEngine(strings.ToLower(string(v.Engine))); engine {
-	case "", ViaEngineAuto:
+	case ViaEngineAuto:
+		return ViaEngineVivianite
+	case "":
 		if v.Mode == "embedded" || v.LibraryPath != "" || v.BinaryPath != "" || v.PinnedVersion() != "" ||
 			v.Mirror != "" || v.Offline {
 			return ViaEngineViaLite
