@@ -6,6 +6,35 @@ A Minecraft proxy written in [Blood](https://github.com/anomalyco/blood). It is 
 Players connect to the proxy, and the proxy puts them on your servers and moves them between those
 without a new login. You can run it as it is, or use it as a library and build your own proxy.
 
+## Speed
+
+How much each proxy gets done when it has nothing left to spare:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="tests/bench/speed-dark.svg">
+  <img src="tests/bench/speed-light.svg" width="880" alt="Logins, server switches and chunk data per second on 1, 2 and 4 cores. gate-blood does the most in every test.">
+</picture>
+
+What the same crowd of moving players costs:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="tests/bench/load-dark.svg">
+  <img src="tests/bench/load-light.svg" width="880" alt="Typical delay, CPU and memory with 1,000, 3,000 and 5,000 players. gate-blood has the lowest value in every test.">
+</picture>
+
+- All players were simulated 26.4.1 clients with encryption, on the same machine as the proxy and
+  without a real network. They only walked around and received chunks.
+- The core counts are three different machines: a small shared server, a dedicated server and a desktop
+  PC. Compare the proxies within a group, not the groups with each other.
+- 1 and 4 cores were measured with version 0.1.0 and show the middle of three rounds. 2 cores were
+  measured with a later build and show the mean of two rounds.
+- Velocity ran with the settings its documentation recommends, which reserve 1 GB of memory. With a heap
+  of 256 MB it used 493 MB for 1,000 idle players, and gate-blood 37 MB.
+- 5,000 players were too many for 2 cores: the typical delay was 31 ms with gate-blood and 223 ms with
+  Gate, and Velocity did not finish the test within 90 seconds.
+
+[`tests/bench/run.sh`](tests/bench/run.sh) repeats the tests.
+
 ## State
 
 This is an early port. Blood itself is pre-alpha.
@@ -179,6 +208,7 @@ never tell who a player is. Traces contain names and addresses.
 - **End-to-end tests:** `tests/e2e/run.sh` plays whole sessions with bots, also on real Paper servers.
   It needs Node.js.
 - **Benchmarks:** `tests/bench/run.sh` puts the same load on several builds. It needs Go.
+  `tests/bench/charts.py` draws the charts above from the numbers in it.
 
 ## License
 
