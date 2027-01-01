@@ -1,7 +1,6 @@
 package managed
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	bconfig "go.minekube.com/gate/pkg/edition/bedrock/config"
+	"go.minekube.com/gate/pkg/internal/program"
 )
 
 // geyseriteTiming is a field of the runner so that tests don't have to wait.
@@ -212,16 +212,16 @@ func (r *GeyseriteRunner) findProgram(ctx context.Context) (string, error) {
 			return filepath.Abs(program)
 		}
 	}
-	dir, err := programDir()
+	dir, err := program.Dir("bedrock")
 	if err != nil {
 		return "", err
 	}
 	geyserite := geyseriteProgram(dir)
 	if settings.Version != "" {
-		return geyserite.get(ctx, settings.Version)
+		return geyserite.Get(ctx, settings.Version)
 	}
-	_, path, err := choose(ctx, r.log, []program{geyserite})
-	return path, err
+	chosen, err := chooseEngine(ctx, r.log, geyserite)
+	return chosen.Path, err
 }
 
 func (r *GeyseriteRunner) prepare(program string) (*geyseriteProcess, error) {
@@ -276,7 +276,7 @@ func (r *GeyseriteRunner) makeDataDir() (string, error) {
 	if err == nil || chosen != bconfig.DefaultGeyserite.DataDir {
 		return dir, err
 	}
-	programs, programsErr := programDir()
+	programs, programsErr := program.Dir("bedrock")
 	if programsErr != nil {
 		return "", err
 	}
@@ -338,22 +338,22 @@ func (p *geyseriteProcess) run(ctx context.Context, ready func()) error {
 	// on its own can only be written into.
 	file := filepath.Join(p.dir, "config.yml")
 	if os.WriteFile(file, p.config, 0o600) != nil {
-		if err := replaceFile(file, p.config, 0o600); err != nil {
+		if err := program.ReplaceFile(file, p.config, 0o600); err != nil {
 			return err
 		}
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
-	stdout := &geyseriteOutput{log: p.log, level: slog.LevelInfo}
+	stdout := geyseriteOutput(p.log, slog.LevelInfo)
 	// Geyserite only writes there if it can't use its log anymore, such as in a panic.
-	stderr := &geyseriteOutput{log: p.log, level: slog.LevelError}
+	stderr := geyseriteOutput(p.log, slog.LevelError)
 	cmd := exec.CommandContext(ctx, p.program, p.args...)
 	cmd.Dir = p.dir
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	cmd.Cancel = func() error { return askToStop(cmd.Process) }
+	cmd.Cancel = func() error { return program.AskToStop(cmd.Process) }
 	cmd.WaitDelay = p.timing.shutdown
-	ownProcessGroup(cmd)
+	program.OwnProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -362,8 +362,8 @@ func (p *geyseriteProcess) run(ctx context.Context, ready func()) error {
 	ended := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
-		stdout.flush()
-		stderr.flush()
+		stdout.Flush()
+		stderr.Flush()
 		ended <- err
 	}()
 
@@ -433,40 +433,17 @@ func (p *geyseriteProcess) check(ctx context.Context) error {
 	}
 }
 
-// geyseriteLineLimit is far more than Geyserite writes in one line. Whatever is
-// longer gets cut, but it is always read to its end: a child whose pipe is full
-// stands still.
-const geyseriteLineLimit = 64 << 10
-
 // geyseriteOutput writes the lines of Geyserite to Gate's log, with their level.
-type geyseriteOutput struct {
-	log   *slog.Logger
-	level slog.Level // of lines that don't name one, the same as the line before
-	line  []byte
-}
-
-func (o *geyseriteOutput) Write(data []byte) (int, error) {
-	length := len(data)
-	for {
-		line, rest, complete := bytes.Cut(data, []byte{'\n'})
-		o.line = append(o.line, line[:min(len(line), geyseriteLineLimit-len(o.line))]...)
-		if !complete {
-			return length, nil
+// Lines that don't name one have that of the line before.
+func geyseriteOutput(log *slog.Logger, level slog.Level) *program.Lines {
+	return &program.Lines{Line: func(line string) {
+		if named, message, ok := parseGeyseriteLine(line); ok {
+			level, line = named, message
 		}
-		o.flush()
-		data = rest
-	}
-}
-
-func (o *geyseriteOutput) flush() {
-	line := strings.TrimRight(string(o.line), "\r")
-	o.line = o.line[:0]
-	if level, message, ok := parseGeyseriteLine(line); ok {
-		o.level, line = level, message
-	}
-	if strings.TrimSpace(line) != "" {
-		o.log.Log(context.Background(), o.level, line)
-	}
+		if strings.TrimSpace(line) != "" {
+			log.Log(context.Background(), level, line)
+		}
+	}}
 }
 
 // parseGeyseriteLine takes the time and the level off a line such as

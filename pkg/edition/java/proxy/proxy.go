@@ -229,7 +229,7 @@ func (p *Proxy) Start(ctx context.Context) error {
 
 	if p.via != nil && p.via.enabled() {
 		if err := p.via.Start(ctx); err != nil {
-			return fmt.Errorf("error starting vialite: %w", err)
+			return fmt.Errorf("error starting the via engine: %w", err)
 		}
 		defer p.via.Stop()
 	}

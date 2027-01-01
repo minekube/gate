@@ -23,6 +23,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	bconfig "go.minekube.com/gate/pkg/edition/bedrock/config"
+	"go.minekube.com/gate/pkg/internal/program"
 )
 
 // fakeGeyserite makes this test program behave like Geyserite when a runner
@@ -289,7 +290,7 @@ func TestGeyseriteNeverWaitsForItsLog(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return strings.Contains(log.String(), "after the long line")
 	}, 10*time.Second, time.Millisecond)
-	require.Less(t, len(log.String()), 2*geyseriteLineLimit)
+	require.Less(t, len(log.String()), 2*program.LineLimit)
 }
 
 func TestGeyseriteNeedsItsProgram(t *testing.T) {
@@ -341,7 +342,7 @@ func TestGeyseriteDataDirThatCanNotBeWritten(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, entries)
 
-	programs, err := programDir()
+	programs, err := program.Dir("bedrock")
 	require.NoError(t, err)
 	if runtime.GOOS != "windows" && os.Getuid() != 0 {
 		// It is there, but belongs to somebody else

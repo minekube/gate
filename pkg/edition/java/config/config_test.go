@@ -859,3 +859,51 @@ func TestAnnounceForgeNames(t *testing.T) {
 		require.True(t, cfg.AnnounceForgeEnabled(), text)
 	}
 }
+
+func TestViaEngine(t *testing.T) {
+	for name, tt := range map[string]struct {
+		via  Via
+		want ViaEngine
+	}{
+		"default":                        {Via{}, ViaEngineVivianite},
+		"auto":                           {Via{Engine: "auto"}, ViaEngineVivianite},
+		"any case":                       {Via{Engine: "Vivianite"}, ViaEngineVivianite},
+		"generated config of older Gate": {Via{Mode: "subprocess"}, ViaEngineVivianite},
+		"newest version":                 {Via{Version: "latest"}, ViaEngineVivianite},
+		"limits":                         {Via{Bind: "127.0.0.1:0", MaxDynamicBackends: 2, DynamicBackendMemoryMB: 128}, ViaEngineVivianite},
+		"embedded":                       {Via{Mode: "embedded"}, ViaEngineViaLite},
+		"library":                        {Via{LibraryPath: "libvialite.so"}, ViaEngineViaLite},
+		"binary":                         {Via{BinaryPath: "/opt/vialite"}, ViaEngineViaLite},
+		"pin":                            {Via{Version: "v0.3.1"}, ViaEngineViaLite},
+		"mirror":                         {Via{Mirror: "https://mirror.example.com/vialite"}, ViaEngineViaLite},
+		"offline":                        {Via{Offline: true}, ViaEngineViaLite},
+		"auto with a pin":                {Via{Engine: "auto", Version: "0.1.0"}, ViaEngineVivianite},
+		"vivianite with all":             {Via{Engine: "vivianite", Version: "0.1.0", BinaryPath: "/opt/vivianite", Offline: true}, ViaEngineVivianite},
+		"vialite":                        {Via{Engine: "vialite"}, ViaEngineViaLite},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt.via.Enabled = true
+			if got := tt.via.RunsEngine(); got != tt.want {
+				t.Errorf("RunsEngine() = %q, want %q", got, tt.want)
+			}
+			cfg := DefaultConfig
+			cfg.Via = tt.via
+			if _, errs := cfg.Validate(); len(errs) != 0 {
+				t.Errorf("Validate() = %v", errs)
+			}
+		})
+	}
+	for name, via := range map[string]Via{
+		"unknown":                {Engine: "viaproxy"},
+		"auto embedded":          {Engine: "auto", Mode: "embedded"},
+		"vivianite embedded":     {Engine: "vivianite", Mode: "embedded"},
+		"vivianite as a library": {Engine: "vivianite", LibraryPath: "libvialite.so"},
+	} {
+		via.Enabled = true
+		cfg := DefaultConfig
+		cfg.Via = via
+		if _, errs := cfg.Validate(); len(errs) == 0 {
+			t.Errorf("%s: Validate() accepted it", name)
+		}
+	}
+}

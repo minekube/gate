@@ -72,7 +72,7 @@ func TestDynamicBackendBridgeDialIsBoundedAndNamed(t *testing.T) {
 	cfg.Try = []string{"dyn"}
 	cfg.Via.Enabled = true
 
-	fake := &fakeVialiteServer{useBackendAddress: true}
+	fake := &fakeViaRuntime{useBackendAddress: true}
 	_, logs, client, bridgeAddr := startJoinWithDynamicBackend(t, &cfg, fake, dynamic)
 
 	// The dynamic path must really be in play: Gate dialled the bridge the
@@ -85,7 +85,7 @@ func TestDynamicBackendBridgeDialIsBoundedAndNamed(t *testing.T) {
 	}
 
 	// 1. The stalled dial is abandoned within the configured budget and named.
-	line := logs.waitFor(t, "behind the vialite bridge", 5*time.Second)
+	line := logs.waitFor(t, "behind the via bridge", 5*time.Second)
 	for _, want := range []string{
 		`"backend"=` + `"dyn"`,
 		`"address"=` + `"` + bridgeAddr + `"`,
@@ -143,7 +143,7 @@ func TestDynamicBackendBridgeDialFailureIsNotReportedWhenTheBackendAnswers(t *te
 	cfg.Try = []string{"dyn"}
 	cfg.Via.Enabled = true
 
-	fake := &fakeVialiteServer{useBackendAddress: true}
+	fake := &fakeViaRuntime{useBackendAddress: true}
 	_, logs, _, _ := startJoinWithDynamicBackend(t, &cfg, fake, dynamic)
 
 	// The configured read timeout reaps the silent backend and the teardown
@@ -153,7 +153,7 @@ func TestDynamicBackendBridgeDialFailureIsNotReportedWhenTheBackendAnswers(t *te
 	if !strings.Contains(line, `"backend"="dyn"`) {
 		t.Errorf("silent backend diagnostic must name the dynamic backend:\n%s", line)
 	}
-	if got := logs.countContaining("behind the vialite bridge"); got != 0 {
+	if got := logs.countContaining("behind the via bridge"); got != 0 {
 		t.Errorf("a backend that answered must not be reported as a bridge dial failure, got %d lines:\n%s",
 			got, strings.Join(logs.snapshot(), "\n"))
 	}
@@ -181,7 +181,7 @@ func TestBridgeDialFailureErrorNamesBackendAddressAndStage(t *testing.T) {
 func startJoinWithDynamicBackend(
 	t *testing.T,
 	cfg *config.Config,
-	fake *fakeVialiteServer,
+	fake *fakeViaRuntime,
 	dynamic *dynamicDialServer,
 ) (*Proxy, *logCapture, net.Conn, string) {
 	t.Helper()

@@ -65,7 +65,7 @@ Gate's Bedrock support uses a **proxy-in-front-of-proxy** architecture with buil
 3. **Gate** receives translated connections, handles Floodgate authentication internally, and presents them as regular Java players to backend servers by default
 4. **Backend servers** see normal Java Edition connections - no plugins required unless you explicitly enable backend Floodgate compatibility for specific servers
 
-If [ViaLite](/vialite/) is enabled, it runs behind Gate after Geyser has
+If [multi-version support](/guide/multi-version) is enabled, it runs behind Gate after Geyser has
 already translated Bedrock traffic to Java protocol. That can help with Java
 backend version differences, but it does not replace Geyser's Bedrock protocol
 support.

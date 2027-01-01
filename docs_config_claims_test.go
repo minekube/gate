@@ -210,3 +210,19 @@ func TestMemoryPressureProfileCaptureDocumented(t *testing.T) {
 		}
 	}
 }
+
+// TestViaLiteRetirementDocumented does the same for ViaLite, which is still needed
+// for servers older than 1.8.
+func TestViaLiteRetirementDocumented(t *testing.T) {
+	requireDocContains(t, ".web/docs/vialite/index.md", []string{
+		"ViaLite is retired",
+		"https://connect.minekube.com/vivianite/",
+		"engine: vivianite",
+		"engine: vialite",
+		"older than 1.8",
+	})
+	requireDocContains(t, ".web/docs/guide/multi-version.md", []string{
+		"`engine`", "`version`", "`binaryPath`", "`mirror`", "`offline`", "`bind`", "`maxDynamicBackends`",
+	})
+	requireDocContains(t, embeddedConfigTemplate, []string{"engine: auto"})
+}

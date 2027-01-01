@@ -2,13 +2,13 @@ package managed
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
-	"sync"
+	"path/filepath"
+	"runtime"
 
 	bconfig "go.minekube.com/gate/pkg/edition/bedrock/config"
+	"go.minekube.com/gate/pkg/internal/program"
 )
 
 // Choose returns the config with the engine that the engine "auto" stands for at
@@ -23,20 +23,20 @@ func Choose(ctx context.Context, cfg *bconfig.Config, withGeyserlite bool) (*bco
 		// Somebody has already chosen.
 		return withProgram(cfg, bconfig.ManagedEngineGeyserite, own.BinaryPath), nil
 	}
-	dir, err := programDir()
+	dir, err := program.Dir("bedrock")
 	if err != nil {
 		return nil, err
 	}
-	programs := []program{geyseriteProgram(dir)}
+	programs := []program.Program{geyseriteProgram(dir)}
 	if withGeyserlite {
 		programs = append(programs, geyserliteProgram(dir))
 	}
 	log := slog.Default().With("component", "bedrock.managed")
-	engine, path, err := choose(ctx, log, programs)
+	chosen, err := chooseEngine(ctx, log, programs...)
 	if err != nil {
 		return nil, fmt.Errorf("%w; without the internet, install Geyserite and set bedrock.managed.geyserite.binaryPath", err)
 	}
-	return withProgram(cfg, bconfig.ManagedEngine(engine), path), nil
+	return withProgram(cfg, bconfig.ManagedEngine(chosen.Name), chosen.Path), nil
 }
 
 func withProgram(cfg *bconfig.Config, engine bconfig.ManagedEngine, path string) *bconfig.Config {
@@ -56,69 +56,42 @@ func withProgram(cfg *bconfig.Config, engine bconfig.ManagedEngine, path string)
 	return &chosen
 }
 
-// choose returns the name and the path of the program that supports the newest
-// Bedrock, or the first of them if several do. One that can't be downloaded only
-// counts with the release that is on this machine.
-func choose(ctx context.Context, log *slog.Logger, programs []program) (string, string, error) {
-	type candidate struct {
-		program
-		release
-		path   string // empty until it is on this machine
-		reason error  // why it isn't the newest release
-	}
-	candidates := make([]candidate, len(programs))
-	var asked sync.WaitGroup
-	for i, p := range programs {
-		asked.Go(func() {
-			newest, err := p.latest(ctx)
-			candidates[i] = candidate{program: p, release: newest, reason: err}
-		})
-	}
-	asked.Wait()
-
-	// keep makes a candidate the release that was downloaded before, if there is one.
-	keep := func(c *candidate, reason error) bool {
-		var ok bool
-		c.reason = reason
-		c.release, c.path, ok = c.kept()
-		return ok
-	}
-	var problems []error
-	for i := 0; i < len(candidates); {
-		c := &candidates[i]
-		if c.reason != nil && !keep(c, c.reason) {
-			problems = append(problems, c.reason)
-			candidates = slices.Delete(candidates, i, i+1)
-			continue
-		}
-		i++
-	}
-	for len(candidates) > 0 {
-		best := 0
-		for i, c := range candidates {
-			if c.BedrockProtocol > candidates[best].BedrockProtocol {
-				best = i
-			}
-		}
-		c := &candidates[best]
-		if c.path == "" {
-			path, err := c.get(ctx, c.Version)
-			if err != nil {
-				// Another one may be better than what is left of this one.
-				if !keep(c, err) {
-					problems = append(problems, err)
-					candidates = slices.Delete(candidates, best, best+1)
-				}
-				continue
-			}
-			c.path = path
-		}
-		if c.reason != nil {
-			log.Warn("using what was downloaded before", "engine", c.name, "version", c.Version, "reason", c.reason)
-		}
+// chooseEngine is program.Choose that says what it took.
+func chooseEngine(ctx context.Context, log *slog.Logger, programs ...program.Program) (program.Choice, error) {
+	chosen, err := program.Choose(ctx, log, programs...)
+	if err == nil {
 		log.Info("chose the engine for bedrock players",
-			"engine", c.name, "version", c.Version, "newestBedrock", c.BedrockVersion)
-		return c.name, c.path, nil
+			"engine", chosen.Name, "version", chosen.Version, "newestBedrock", chosen.Minecraft)
 	}
-	return "", "", errors.Join(problems...)
+	return chosen, err
+}
+
+func geyseriteProgram(dir string) program.Program {
+	return program.Program{
+		Name:      "geyserite",
+		Releases:  "https://github.com/minekube/geyserite/releases",
+		Checksums: "SHA256SUMS",
+		Asset:     program.NativeAsset("geyserite", runtime.GOOS, runtime.GOARCH),
+		Dir:       filepath.Join(dir, "geyserite"),
+	}
+}
+
+func geyserliteProgram(dir string) program.Program {
+	return program.Program{
+		Name:      "geyserlite",
+		Releases:  "https://github.com/minekube/geyserlite/releases",
+		Checksums: "checksums.txt",
+		Asset:     geyserliteAsset(runtime.GOOS, runtime.GOARCH),
+		Dir:       filepath.Join(dir, "geyserlite"),
+	}
+}
+
+func geyserliteAsset(system, architecture string) string {
+	switch target := system + "-" + architecture; target {
+	case "linux-amd64", "linux-arm64":
+		return "geyserlite-" + target
+	case "windows-amd64":
+		return "geyserlite-" + target + ".exe"
+	}
+	return ""
 }

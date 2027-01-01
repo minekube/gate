@@ -28,8 +28,8 @@ Gate's OpenTelemetry implementation can be configured using the following [envir
 | OTEL_EXPORTER_OTLP_ENDPOINT | No       | `localhost:4317`       | Endpoint for OTLP export  |
 | OTEL_LOG_LEVEL              | No       | `info`                 | Logging level             |
 | OTEL_PROPAGATORS            | No       | `tracecontext,baggage` | Configured propagators    |
-| OTEL_METRICS_ENABLED        | No       | `true`                 | Enable metrics collection |
-| OTEL_TRACES_ENABLED         | No       | `true`                 | Enable trace collection   |
+| OTEL_METRICS_ENABLED        | No       | `false`                | Enable metrics collection |
+| OTEL_TRACES_ENABLED         | No       | `false`                | Enable trace collection   |
 
 Additional environment variables for exporters:
 
@@ -45,6 +45,10 @@ Additional environment variables for exporters:
 | OTEL_EXPORTER_OTLP_METRICS_PERIOD   | No       | `30s`            | Metrics reporting interval           |
 | OTEL_EXPORTER_OTLP_PROTOCOL         | No       | `grpc`           | Protocol for OTLP export             |
 | OTEL_RESOURCE_ATTRIBUTES            | No       | -                | Additional resource attributes       |
+
+### Vivianite
+
+If [`via`](/guide/multi-version) is enabled, the Vivianite that Gate starts reports to the same collector: who plays with which version, why logins fail and how long translations take. Its service name is the one of Gate with `-vivianite` at the end. Vivianite only speaks `http/protobuf`, so set `OTEL_EXPORTER_OTLP_PROTOCOL` to that, and an endpoint with port 4318. With gRPC, only Gate reports. [More about it](https://connect.minekube.com/vivianite/monitoring)
 
 ## Example Configuration
 

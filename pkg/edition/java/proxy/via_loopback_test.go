@@ -72,7 +72,7 @@ func portOfAddr(t *testing.T, addr net.Addr) int {
 // optionally with a translation bridge.
 func dynamicRunner(name string, bridge *viaBackendBridge, published string) *viaManagedRunner {
 	runner := &viaManagedRunner{
-		server:          &fakeVialiteServer{backends: map[string]string{name: published}},
+		server:          &fakeViaRuntime{backends: map[string]string{name: published}},
 		dynamicBackends: map[string]*viaDynamicBackend{name: {bridge: bridge}},
 	}
 	return runner
@@ -141,7 +141,7 @@ func TestViaBackendDialAddressRefusesAnotherBackendsBridge(t *testing.T) {
 
 	// A's bridge is what answers B's published address.
 	runner := &viaManagedRunner{
-		server: &fakeVialiteServer{backends: map[string]string{"dyn-b": bridgeA.Addr().String()}},
+		server: &fakeViaRuntime{backends: map[string]string{"dyn-b": bridgeA.Addr().String()}},
 		dynamicBackends: map[string]*viaDynamicBackend{
 			"dyn-a": {bridge: bridgeA},
 			"dyn-b": {bridge: bridgeB},
@@ -203,7 +203,7 @@ func TestViaBackendDialAddressRefusesAddressInBridgePortRange(t *testing.T) {
 // Gate allocated, even when they use a port inside the bridge range.
 func TestViaBackendDialAddressLeavesStaticBackendsAlone(t *testing.T) {
 	runner := &viaManagedRunner{
-		server: &fakeVialiteServer{backends: map[string]string{"lobby": "127.0.0.1:31002"}},
+		server: &fakeViaRuntime{backends: map[string]string{"lobby": "127.0.0.1:31002"}},
 	}
 	got, err := runner.BackendDialAddress("lobby")
 	if err != nil {

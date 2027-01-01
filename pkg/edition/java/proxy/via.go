@@ -1,5 +1,3 @@
-//go:build !musl
-
 package proxy
 
 import (
@@ -8,8 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
-	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,24 +19,31 @@ import (
 
 	"go.minekube.com/gate/pkg/edition/java/config"
 	javaversion "go.minekube.com/gate/pkg/edition/java/proto/version"
+	"go.minekube.com/gate/pkg/edition/java/proxy/internal/vivianite"
 	"go.minekube.com/gate/pkg/util/loopback"
-	vialite "go.minekube.com/vialite"
 )
 
-type vialiteServer interface {
+// viaBackend is a server that an engine translates to.
+type viaBackend = vivianite.Backend
+
+// viaRuntime is an engine: Vivianite or ViaLite. Start blocks until it has ended.
+type viaRuntime interface {
 	Start(context.Context) error
 	WaitReady(context.Context) error
-	Stop(context.Context) error
-	Healthy() bool
 	BackendDialAddress(name string) (string, error)
-	AddBackend(context.Context, vialite.Backend) (string, error)
+	AddBackend(context.Context, viaBackend) (string, error)
 	RemoveBackend(context.Context, string) error
 }
 
+// errViaBackendsUnsupported says that the engine only takes configured servers.
+var errViaBackendsUnsupported = errors.New("the via engine takes no dynamic backends")
+
+// viaManagedRunner runs the engine that the config selects, and knows which backends
+// it translates.
 type viaManagedRunner struct {
 	cfg             *config.Config
-	newServer       func(vialite.Options) (vialiteServer, error)
-	server          vialiteServer
+	newServer       func() (viaRuntime, error)
+	server          viaRuntime
 	cancel          context.CancelFunc
 	done            chan struct{}
 	exit            *viaRuntimeExit
@@ -45,12 +51,14 @@ type viaManagedRunner struct {
 	death           *viaRuntimeDeath
 	activeBackends  map[string]struct{}
 	dynamicBackends map[string]*viaDynamicBackend
+	mu              sync.Mutex
+
 	// runtimeLoopbackAddresses holds the loopback addresses Gate's allocator
-	// reserved for the running runtime's dynamic backends
-	// (vialite.Options.ReserveLoopbackAddress) and that the runtime has not
-	// released yet.
+	// reserved for the running runtime and that the runtime has not released yet.
+	// They have their own lock, as the runtime also reserves them while Start holds
+	// the other one.
 	runtimeLoopbackAddresses map[string]struct{}
-	mu                       sync.Mutex
+	addressesMu              sync.Mutex
 }
 
 type viaDynamicBackend struct {
@@ -58,13 +66,58 @@ type viaDynamicBackend struct {
 }
 
 func newViaManagedRunner(cfg *config.Config) *viaManagedRunner {
-	return &viaManagedRunner{
-		cfg:        cfg,
-		resolution: &viaRuntimeResolution{},
-		newServer: func(opts vialite.Options) (vialiteServer, error) {
-			return vialite.New(opts)
-		},
+	r := &viaManagedRunner{cfg: cfg, resolution: &viaRuntimeResolution{}}
+	r.newServer = func() (viaRuntime, error) {
+		if r.engine() == config.ViaEngineViaLite {
+			return r.newViaLite()
+		}
+		return r.newVivianite(), nil
 	}
+	return r
+}
+
+// engine is what the config selects.
+func (r *viaManagedRunner) engine() config.ViaEngine {
+	if r == nil || r.cfg == nil {
+		return config.ViaEngineVivianite
+	}
+	return r.cfg.Via.RunsEngine()
+}
+
+func (r *viaManagedRunner) newVivianite() *vivianite.Server {
+	via := &r.cfg.Via
+	return vivianite.New(vivianite.Options{
+		BinaryPath: via.BinaryPath,
+		Version:    via.PinnedVersion(),
+		Mirror:     via.Mirror,
+		Offline:    via.Offline,
+		// Who chose it may have installed it, all others get the newest one.
+		Installed:          strings.EqualFold(string(via.Engine), string(config.ViaEngineVivianite)),
+		Bind:               via.Bind,
+		Backends:           r.staticBackends(),
+		MaxDynamicBackends: via.MaxDynamicBackends,
+		DynamicMemoryMB:    via.DynamicBackendMemoryMB,
+		Reserve:            r.reserveRuntimeLoopbackAddress,
+		Log:                r.logger(),
+	})
+}
+
+// staticBackends are the configured servers.
+func (r *viaManagedRunner) staticBackends() []viaBackend {
+	backends := make([]viaBackend, 0, len(r.cfg.Servers))
+	for _, name := range slices.Sorted(maps.Keys(r.cfg.Servers)) {
+		backends = append(backends, viaBackend{
+			Name:       name,
+			Address:    r.cfg.Servers[name],
+			Forwarding: viaForwarding(r.cfg.Forwarding.Mode),
+		})
+	}
+	return backends
+}
+
+// logger names the engine as the component, for its lines and those about it.
+func (r *viaManagedRunner) logger() *slog.Logger {
+	return slog.Default().With("component", string(r.engine()))
 }
 
 func (r *viaManagedRunner) enabled() bool {
@@ -85,24 +138,22 @@ func (r *viaManagedRunner) Start(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.server != nil {
-		return fmt.Errorf("vialite already running")
+		return fmt.Errorf("via engine already running")
 	}
 	if !r.enabled() {
 		return nil
 	}
-	opts, err := r.options()
+	server, err := r.newServer()
 	if err != nil {
 		return err
 	}
-	server, err := r.newServer(opts)
-	if err != nil {
-		return err
+	activeBackends := make(map[string]struct{}, len(r.cfg.Servers))
+	for name := range r.cfg.Servers {
+		activeBackends[strings.ToLower(name)] = struct{}{}
 	}
-	activeBackends := make(map[string]struct{}, len(opts.Backends))
-	for _, backend := range opts.Backends {
-		activeBackends[strings.ToLower(backend.Name)] = struct{}{}
-	}
-	runCtx, cancel := context.WithCancel(ctx)
+	// Only Stop ends the runtime: when Gate shuts down, its players still have to
+	// read why before their connections to the backends are gone.
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
 	exit := &viaRuntimeExit{}
 	r.server = server
@@ -124,14 +175,11 @@ func (r *viaManagedRunner) Start(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("vialite exited before becoming ready")
+		return fmt.Errorf("via engine exited before becoming ready")
 	default:
 	}
 	if err := server.WaitReady(readyCtx); err != nil {
 		cancel()
-		stopCtx, cancelStop := context.WithTimeout(context.Background(), 30*time.Second)
-		_ = server.Stop(stopCtx)
-		cancelStop()
 		select {
 		case <-done:
 		case <-time.After(30 * time.Second):
@@ -166,7 +214,7 @@ func (r *viaManagedRunner) clearRuntimeLocked() {
 // so that later joins fail with an actionable error instead of the runtime
 // module's "server not started", which reads like a configuration mistake.
 func (r *viaManagedRunner) watchRuntimeDeath(
-	server vialiteServer,
+	server viaRuntime,
 	runCtx context.Context,
 	done <-chan struct{},
 	exit *viaRuntimeExit,
@@ -211,14 +259,14 @@ func (r *viaManagedRunner) watchRuntimeDeath(
 	if cause != nil {
 		attrs = append(attrs, "cause", cause.Error())
 	}
-	viaLogger().Error(
-		"vialite: the managed runtime exited while Gate was serving; translated joins to its backends will fail",
+	r.logger().Error(
+		"via: the managed runtime exited while Gate was serving; translated joins to its backends will fail",
 		attrs...,
 	)
 }
 
 // runtimeVersionLocked names the runtime artifact Gate is (or was) running: the
-// version the runtime module reported on its "vialite: resolved runtime" line,
+// version the runtime module reported on its "resolved runtime" line,
 // falling back to the configured pin when the runtime never reported one (for
 // example when an explicit binary path is used).
 //
@@ -245,7 +293,6 @@ func (r *viaManagedRunner) runtimeDeath() *viaRuntimeDeath {
 
 func (r *viaManagedRunner) Stop() {
 	r.mu.Lock()
-	server := r.server
 	cancel := r.cancel
 	done := r.done
 	dynamicBackends := r.dynamicBackends
@@ -257,33 +304,26 @@ func (r *viaManagedRunner) Stop() {
 			_ = dynamic.bridge.Close()
 		}
 	}
-	if server == nil {
+	if cancel == nil {
 		return
 	}
-	if cancel != nil {
-		cancel()
-	}
-	ctx, cancelStop := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancelStop()
-	_ = server.Stop(ctx)
-	if done != nil {
-		select {
-		case <-done:
-		case <-ctx.Done():
-		}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
 	}
 }
 
 func (r *viaManagedRunner) BackendDialAddress(name string) (string, error) {
 	if r == nil {
-		return "", fmt.Errorf("vialite is not running")
+		return "", fmt.Errorf("the via engine is not running")
 	}
 	r.mu.Lock()
 	server := r.server
 	death := r.death
 	r.mu.Unlock()
 	if server == nil {
-		return "", fmt.Errorf("vialite is not running")
+		return "", fmt.Errorf("the via engine is not running")
 	}
 	if death != nil {
 		// The runtime is gone: report that, not the runtime module's "server not
@@ -315,7 +355,7 @@ func (r *viaManagedRunner) BackendDialAddress(name string) (string, error) {
 // Only runtime-published (dynamic) backends are checked: a static backend's
 // address is the operator's configuration, not an address Gate allocated. A
 // dynamic backend address that Gate's allocator reserved for this runtime
-// (Options.ReserveLoopbackAddress) is accepted: it is that backend's own
+// (reserveRuntimeLoopbackAddress) is accepted: it is that backend's own
 // listener, and the runtime refuses to publish one it does not own.
 func (r *viaManagedRunner) checkPublishedBackendAddress(name, addr string) error {
 	if addr == "" {
@@ -357,8 +397,8 @@ func (r *viaManagedRunner) checkPublishedBackendAddress(name, addr string) error
 	// runtime's own dynamic backend listener, not a bridge: it comes out of the
 	// same reserved range as Gate's bridges, so range membership alone can no
 	// longer tell them apart. The runtime proves it owns the listener before
-	// publishing (vialite.ErrAddressNotOwned), and the reservation is released
-	// exactly when the runtime stops using the address.
+	// publishing (Vivianite by its own word, ViaLite with ErrAddressNotOwned), and
+	// the reservation is released exactly when the runtime stops using the address.
 	if r.runtimeLoopbackAddressReserved(addr) {
 		return nil
 	}
@@ -379,7 +419,7 @@ func (r *viaManagedRunner) checkPublishedBackendAddress(name, addr string) error
 // publishedBackendAddressError names the address, the backend it was published
 // for, and why dialling it would not reach that backend's runtime.
 func publishedBackendAddressError(backend, address, reason string) error {
-	return fmt.Errorf("vialite: refusing to dial %s for dynamic backend %q: %s; the runtime that should "+
+	return fmt.Errorf("via: refusing to dial %s for dynamic backend %q: %s; the runtime that should "+
 		"serve that backend does not own the address, so the join would be routed into another "+
 		"session's tunnel and stall silently in configuration state", address, backend, reason)
 }
@@ -423,15 +463,15 @@ func (r *viaManagedRunner) AddBackend(ctx context.Context, info ServerInfo) (boo
 	}()
 
 	if _, err := server.AddBackend(ctx, backend); err != nil {
-		if errors.Is(err, vialite.ErrDynamicBackendsUnsupported) {
+		if errors.Is(err, errViaBackendsUnsupported) {
 			return false, nil
 		}
-		if errors.Is(err, vialite.ErrDynamicBackendsExhausted) {
+		if errors.Is(err, vivianite.ErrBackendsExhausted) {
 			// Every dynamic backend is its own native runtime process in
 			// subprocess mode, so this refusal is the memory bound doing its
 			// job: say so with the limit instead of only surfacing the
 			// runtime module's error.
-			viaLogger().Warn("vialite: dynamic translation capacity exhausted; refusing this backend registration",
+			r.logger().Warn("via: dynamic translation capacity exhausted; refusing this backend registration",
 				"backend", info.Name(),
 				"maxDynamicBackends", r.DynamicBackendLimit(),
 				"cause", err.Error())
@@ -443,7 +483,7 @@ func (r *viaManagedRunner) AddBackend(ctx context.Context, info ServerInfo) (boo
 	if r.server != server {
 		r.mu.Unlock()
 		_ = server.RemoveBackend(context.Background(), info.Name())
-		return false, vialite.ErrNotStarted
+		return false, vivianite.ErrNotRunning
 	}
 	if r.activeBackends == nil {
 		r.activeBackends = make(map[string]struct{})
@@ -461,7 +501,7 @@ func (r *viaManagedRunner) AddBackend(ctx context.Context, info ServerInfo) (boo
 	r.mu.Unlock()
 	// Log-derived count for operators without a metrics pipeline: the number of
 	// live dynamic translation runtimes (one process each in subprocess mode).
-	viaLogger().Info("vialite: dynamic backend registered",
+	r.logger().Info("via: dynamic backend registered",
 		"backend", info.Name(),
 		"dynamicBackends", active,
 		"maxDynamicBackends", r.DynamicBackendLimit())
@@ -514,7 +554,7 @@ func (r *viaManagedRunner) shouldSkipDynamicBackend(info ServerInfo) bool {
 	return false
 }
 
-func (r *viaManagedRunner) dynamicBackend(info ServerInfo) (vialite.Backend, interface{ Close() error }, error) {
+func (r *viaManagedRunner) dynamicBackend(info ServerInfo) (viaBackend, interface{ Close() error }, error) {
 	address := info.Addr().String()
 	version := ""
 	forwarding := viaForwarding(r.cfg.Forwarding.Mode)
@@ -528,12 +568,12 @@ func (r *viaManagedRunner) dynamicBackend(info ServerInfo) (vialite.Backend, int
 	if dialer, ok := info.(ServerDialer); ok {
 		bridge, err := newViaBackendBridge(dialer, info.Name(), r.bridgeDialTimeout())
 		if err != nil {
-			return vialite.Backend{}, nil, err
+			return viaBackend{}, nil, err
 		}
 		address = bridge.Addr().String()
 		cleanup = bridge
 	}
-	return vialite.Backend{
+	return viaBackend{
 		Name:       info.Name(),
 		Address:    address,
 		Version:    version,
@@ -560,7 +600,7 @@ func (r *viaManagedRunner) RemoveBackend(ctx context.Context, name string) error
 	r.mu.Unlock()
 
 	err := server.RemoveBackend(ctx, name)
-	if err != nil && !errors.Is(err, vialite.ErrBackendNotFound) {
+	if err != nil && !errors.Is(err, vivianite.ErrNoSuchBackend) {
 		return err
 	}
 
@@ -648,43 +688,11 @@ func (r *viaManagedRunner) bridgeDialTimeout() time.Duration {
 	return d - margin
 }
 
-func (r *viaManagedRunner) options() (vialite.Options, error) {
-	opts := vialite.Options{
-		Mode:                   viaMode(r.cfg.Via.Mode, runtime.GOOS, r.cfg.Via.LibraryPath),
-		Bind:                   r.cfg.Via.Bind,
-		LibraryPath:            r.cfg.Via.LibraryPath,
-		BinaryPath:             r.cfg.Via.BinaryPath,
-		Version:                r.cfg.Via.Version,
-		Mirror:                 r.cfg.Via.Mirror,
-		Offline:                r.cfg.Via.Offline,
-		Logger:                 r.logger(),
-		AllowDynamicBackends:   true,
-		MaxDynamicBackends:     r.cfg.Via.MaxDynamicBackends,
-		DynamicBackendMemoryMB: r.cfg.Via.DynamicBackendMemoryMB,
-		// One allocator for every dynamically allocated loopback listener in
-		// this process: the runtime reserves each dynamic backend's address here
-		// instead of allocating from a second range, so Gate's per-join bridges
-		// and the runtime's backends can never name the same port and neither
-		// ever draws from the kernel's ephemeral range (kanban t_6199659e).
-		ReserveLoopbackAddress: r.reserveRuntimeLoopbackAddress,
-		Backends:               make([]vialite.Backend, 0, len(r.cfg.Servers)),
-	}
-	for name, addr := range r.cfg.Servers {
-		opts.Backends = append(opts.Backends, vialite.Backend{
-			Name:       name,
-			Address:    addr,
-			Forwarding: viaForwarding(r.cfg.Forwarding.Mode),
-		})
-	}
-	return opts, nil
-}
-
-// reserveRuntimeLoopbackAddress is the vialite.Options.ReserveLoopbackAddress
-// hook: the runtime asks Gate's allocator for the loopback address a dynamic
-// subprocess backend is told to bind, so every dynamically allocated listener in
-// this process - Gate's per-join translation bridges and the runtime's dynamic
-// backends - comes from one reserved, non-ephemeral range and no address is ever
-// handed out twice (kanban t_6199659e).
+// reserveRuntimeLoopbackAddress is how an engine asks Gate's allocator for the
+// loopback address that a backend is told to bind (for ViaLite only a dynamic one).
+// So every dynamically allocated listener in this process - Gate's per-join
+// translation bridges and the backends of the runtime - comes from one reserved,
+// non-ephemeral range and no address is ever handed out twice (kanban t_6199659e).
 //
 // host is the host the runtime would otherwise bind, derived from the configured
 // runtime bind. The reserved address always uses the allocator's loopback host: a
@@ -697,31 +705,31 @@ func (r *viaManagedRunner) options() (vialite.Options, error) {
 func (r *viaManagedRunner) reserveRuntimeLoopbackAddress(host string) (string, func(), error) {
 	alloc, err := loopback.Default()
 	if err != nil {
-		return "", nil, fmt.Errorf("vialite: the runtime cannot allocate a dynamic backend address: %w", err)
+		return "", nil, fmt.Errorf("via: the runtime cannot allocate a dynamic backend address: %w", err)
 	}
 	addr, release, err := alloc.Reserve()
 	if err != nil {
-		return "", nil, fmt.Errorf("vialite: reserve a dynamic backend address: %w", err)
+		return "", nil, fmt.Errorf("via: reserve a dynamic backend address: %w", err)
 	}
 	if host != "" && host != alloc.Host() {
 		// Not a configuration change, a narrowing: the address the runtime binds
 		// is always the allocator's loopback host.
-		r.logger().Debug("vialite: dynamic backend address uses the loopback allocator host",
+		r.logger().Debug("via: dynamic backend address uses the loopback allocator host",
 			"bind_host", host, "allocated_host", alloc.Host())
 	}
-	r.mu.Lock()
+	r.addressesMu.Lock()
 	if r.runtimeLoopbackAddresses == nil {
 		r.runtimeLoopbackAddresses = make(map[string]struct{})
 	}
 	r.runtimeLoopbackAddresses[addr] = struct{}{}
-	r.mu.Unlock()
+	r.addressesMu.Unlock()
 
 	var once sync.Once
 	return addr, func() {
 		once.Do(func() {
-			r.mu.Lock()
+			r.addressesMu.Lock()
 			delete(r.runtimeLoopbackAddresses, addr)
-			r.mu.Unlock()
+			r.addressesMu.Unlock()
 			if release != nil {
 				release()
 			}
@@ -736,39 +744,14 @@ func (r *viaManagedRunner) runtimeLoopbackAddressReserved(addr string) bool {
 	if r == nil {
 		return false
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.addressesMu.Lock()
+	defer r.addressesMu.Unlock()
 	_, ok := r.runtimeLoopbackAddresses[addr]
 	return ok
 }
 
-// viaLogger is the logger handed to the ViaLite runtime. The runtime logs one
-// "resolved runtime" line per start naming the artifact version and where it
-// came from (download, cache, embedded, local path), which is how an operator
-// or supporter tells which runtime - and therefore which ViaVersion protocol
-// ceiling - the proxy is actually running.
-func viaLogger() *slog.Logger {
-	return slog.Default().With("component", "vialite")
-}
-
-// logger is the runtime logger for this runner. It is the Gate logger above plus
-// a small handler that remembers the version the runtime reports, so a
-// runtime-death diagnostic can name the artifact that died instead of only the
-// configured pin (which is empty for the default "latest" setup).
-func (r *viaManagedRunner) logger() *slog.Logger {
-	if r == nil || r.resolution == nil {
-		return viaLogger()
-	}
-	return slog.New(viaResolutionHandler{Handler: slog.Default().Handler(), resolution: r.resolution}).
-		With("component", "vialite")
-}
-
-// viaResolvedRuntimeMessage is the message the runtime module logs once per start
-// naming the runtime artifact it resolved.
-const viaResolvedRuntimeMessage = "vialite: resolved runtime"
-
 // viaRuntimeResolution remembers the runtime version reported in the runtime
-// module's "vialite: resolved runtime" line.
+// module's "vialite: resolved runtime" line. Vivianite says its own in the log.
 type viaRuntimeResolution struct {
 	version atomic.Value // string
 }
@@ -785,34 +768,6 @@ func (r *viaRuntimeResolution) resolvedVersion() string {
 	}
 	version, _ := r.version.Load().(string)
 	return version
-}
-
-// viaResolutionHandler passes every log record through unchanged and, for the
-// "vialite: resolved runtime" record, remembers its version attribute.
-type viaResolutionHandler struct {
-	slog.Handler
-	resolution *viaRuntimeResolution
-}
-
-func (h viaResolutionHandler) Handle(ctx context.Context, record slog.Record) error {
-	if record.Message == viaResolvedRuntimeMessage {
-		record.Attrs(func(attr slog.Attr) bool {
-			if attr.Key == "version" {
-				h.resolution.recordVersion(attr.Value.String())
-				return false
-			}
-			return true
-		})
-	}
-	return h.Handler.Handle(ctx, record)
-}
-
-func (h viaResolutionHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return viaResolutionHandler{Handler: h.Handler.WithAttrs(attrs), resolution: h.resolution}
-}
-
-func (h viaResolutionHandler) WithGroup(name string) slog.Handler {
-	return viaResolutionHandler{Handler: h.Handler.WithGroup(name), resolution: h.resolution}
 }
 
 // viaRuntimeExit records how the runtime's Start call ended.
@@ -856,38 +811,24 @@ type viaRuntimeDeath struct {
 
 func (d *viaRuntimeDeath) Error() string {
 	if d.cause != nil {
-		return fmt.Sprintf("vialite: the managed runtime (version %s) exited after startup (%v), "+
+		return fmt.Sprintf("via: the managed runtime (version %s) exited after startup (%v), "+
 			"so protocol translation is down; restart Gate to recover", d.version, d.cause)
 	}
-	return fmt.Sprintf("vialite: the managed runtime (version %s) exited after startup, "+
+	return fmt.Sprintf("via: the managed runtime (version %s) exited after startup, "+
 		"so protocol translation is down; restart Gate to recover", d.version)
 }
 
 func (d *viaRuntimeDeath) Unwrap() error { return d.cause }
 
-func viaMode(mode, goos, libraryPath string) vialite.Mode {
-	if mode == "" {
-		return vialite.ModeSubprocess
-	}
-	if goos == "windows" && libraryPath == "" && mode == "embedded" {
-		return vialite.ModeSubprocess
-	}
+// viaForwarding is the name that the engines have for a forwarding mode.
+func viaForwarding(mode config.ForwardingMode) string {
 	switch mode {
-	case "embedded":
-		return vialite.ModeEmbedded
-	default:
-		return vialite.ModeSubprocess
-	}
-}
-
-func viaForwarding(global config.ForwardingMode) vialite.ForwardingMode {
-	switch global {
 	case config.LegacyForwardingMode, config.BungeeGuardForwardingMode:
-		return vialite.ForwardingLegacy
+		return "legacy"
 	case config.VelocityForwardingMode:
-		return vialite.ForwardingVelocity
+		return "velocity"
 	default:
-		return vialite.ForwardingNone
+		return "none"
 	}
 }
 
@@ -986,7 +927,7 @@ const viaBridgeDialStage = "bridge-dial"
 // spoke and stopped (reported by its own stall diagnostic) and from a runtime
 // that is not running at all.
 func bridgeDialFailureError(name, address string, cause error) error {
-	return fmt.Errorf("vialite: the translation bridge could not reach dynamic backend %q "+
+	return fmt.Errorf("via: the translation bridge could not reach dynamic backend %q "+
 		"(bridge address %s, stage: %s): %w", name, address, viaBridgeDialStage, cause)
 }
 
@@ -1026,12 +967,12 @@ func newViaBackendBridge(dialer ServerDialer, name string, dialTimeout time.Dura
 	// that port before the runtime binds it (kanban t_40da126d).
 	alloc, err := loopback.Default()
 	if err != nil {
-		return nil, fmt.Errorf("vialite: the per-join translation bridge cannot allocate a loopback "+
+		return nil, fmt.Errorf("via: the per-join translation bridge cannot allocate a loopback "+
 			"listener for backend %q: %w", name, err)
 	}
 	ln, err := alloc.Listen()
 	if err != nil {
-		return nil, fmt.Errorf("vialite: allocate the per-join translation bridge listener for backend %q: %w", name, err)
+		return nil, fmt.Errorf("via: allocate the per-join translation bridge listener for backend %q: %w", name, err)
 	}
 	b := &viaBackendBridge{
 		ln:          ln,
@@ -1151,7 +1092,7 @@ func (b *viaBackendBridge) reportDialFailure(req *viaBridgeRequest, err error) {
 	if req.player != nil {
 		log = logr.FromContextOrDiscard(req.player.Context())
 	}
-	log.Error(named, "dynamic backend dial behind the vialite bridge failed",
+	log.Error(named, "dynamic backend dial behind the via bridge failed",
 		"backend", b.name,
 		"address", address,
 		"stage", viaBridgeDialStage,

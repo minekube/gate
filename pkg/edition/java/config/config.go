@@ -298,50 +298,46 @@ type (
 		VelocitySecret    string         `yaml:"velocitySecret"`    // Used with "velocity" mode
 		BungeeGuardSecret string         `yaml:"bungeeGuardSecret"` // Used with "bungeeguard" mode
 	}
-	// Via configures managed ViaLite support: Via-powered Java protocol
-	// translation for backend connections, Gate classic only. Gate accepts the
-	// player and picks a backend; ViaLite translates the backend-facing protocol
-	// when client and backend versions differ.
+	// Via configures managed support for other versions: Gate authenticates the
+	// player and picks a backend, and the engine translates between the version of
+	// the player and that of the backend. Classic mode only.
 	Via struct {
-		// Enabled starts the managed ViaLite runtime for backend connections.
+		// Enabled starts the managed engine for backend connections.
 		Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-		// Mode is "subprocess" (portable default) or "embedded" (in-process
-		// shared library). Empty means subprocess.
+		// Engine is what translates. See RunsEngine for what empty means.
+		Engine ViaEngine `yaml:"engine,omitempty" json:"engine,omitempty"`
+		// Mode is how ViaLite runs: "subprocess" (default) or "embedded" (in-process
+		// shared library). Vivianite always is a process of its own.
 		Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
-		// Bind is the runtime's internal loopback bind address. Empty picks a
-		// free port on 127.0.0.1.
+		// Bind is the address on which the engine listens for Gate, if there is only
+		// one configured server. Empty picks a free port on 127.0.0.1.
 		Bind string `yaml:"bind,omitempty" json:"bind,omitempty"`
-		// LibraryPath uses that shared library instead of resolving one.
+		// LibraryPath is the shared library of ViaLite for the embedded mode.
 		LibraryPath string `yaml:"libraryPath,omitempty" json:"libraryPath,omitempty"`
-		// BinaryPath uses that vialite binary for subprocess mode.
+		// BinaryPath uses that program of the engine instead of a downloaded one.
 		BinaryPath string `yaml:"binaryPath,omitempty" json:"binaryPath,omitempty"`
-		// Version selects the runtime release. Empty, "auto" and "latest" all
-		// mean the newest stable ViaLite release, resolved once at startup, so a
-		// newly published runtime applies on the next Gate restart (there is no
-		// hot swap). This is independent of the Go module version Gate links.
-		// With Mirror set, the mirror's own latest release is used; a mirror that
-		// cannot report one falls back to a compiled-in release and logs a
-		// warning. Set an exact tag such as "v0.3.1" to pin a rollout.
+		// Version selects the release of the engine. Empty, "auto" and "latest" all
+		// mean the newest stable one, looked up at each start of Gate. Set an exact
+		// version to pin it.
 		Version string `yaml:"version,omitempty" json:"version,omitempty"`
-		// Mirror overrides the release download base (GitHub release URL layout,
-		// optionally serving <mirror>/latest for version resolution).
+		// Mirror replaces the address of the releases of the engine. It needs the
+		// same layout as the releases on GitHub.
 		Mirror string `yaml:"mirror,omitempty" json:"mirror,omitempty"`
-		// Offline disables runtime downloads entirely: BinaryPath/LibraryPath, an
-		// embedded artifact, or one on $PATH must be present.
+		// Offline never downloads anything: the engine must be at BinaryPath (or
+		// LibraryPath), on $PATH if Engine names it, or downloaded before.
 		Offline bool `yaml:"offline,omitempty" json:"offline,omitempty"`
-		// MaxDynamicBackends bounds how many dynamic (API-registered) ViaLite
-		// backends may be registered at once. In subprocess mode each dynamic
-		// backend is its own native runtime process, so this is the cap on
-		// concurrent translation processes (and their memory). 0 means
-		// unlimited (the default). A registration beyond the cap fails instead
-		// of forking another runtime.
+		// MaxDynamicBackends bounds how many dynamic (API-registered) backends may
+		// be translated at once, as each has a process of the engine. 0 means
+		// unlimited (the default). A registration beyond it fails.
 		MaxDynamicBackends int `yaml:"maxDynamicBackends,omitempty" json:"maxDynamicBackends,omitempty"`
-		// DynamicBackendMemoryMB caps the managed heap and direct memory of
-		// each dynamic-backend runtime process (subprocess mode). 0 leaves the
-		// runtime's own default, which grows with the host's memory and CPU
-		// count. Static (configured) servers are not affected.
+		// DynamicBackendMemoryMB limits the memory of the process of each dynamic
+		// backend. With Vivianite it is the most data that Linux gives it, and 0 means
+		// no limit. With ViaLite it is the managed heap and direct memory, and 0 leaves
+		// its own default, which grows with the memory and CPU count of the host.
 		DynamicBackendMemoryMB int `yaml:"dynamicBackendMemoryMB,omitempty" json:"dynamicBackendMemoryMB,omitempty"`
 	}
+	// ViaEngine selects the program that translates between versions.
+	ViaEngine   string
 	Compression struct {
 		Threshold int `yaml:"threshold"`
 		Level     int `yaml:"level"`
@@ -708,9 +704,57 @@ func validateBackendFloodgate(c *Config, e func(string, ...any)) {
 	}
 }
 
+const (
+	// ViaEngineAuto is the best one that there is, which is Vivianite.
+	ViaEngineAuto ViaEngine = "auto"
+	// ViaEngineVivianite is a port of ViaVersion, ViaBackwards and ViaRewind to Rust.
+	ViaEngineVivianite ViaEngine = "vivianite"
+	// ViaEngineViaLite is ViaProxy as a native program. It is retired, but can also
+	// translate to servers older than 1.8.
+	ViaEngineViaLite ViaEngine = "vialite"
+)
+
+// RunsEngine returns the engine to start, which is never ViaEngineAuto.
+//
+// Without any engine, a config that says which ViaLite to run was made for it,
+// from when there was no other, and keeps it. "mode: subprocess" says nothing, as
+// it was in every config that Gate generated.
+func (v *Via) RunsEngine() ViaEngine {
+	switch engine := ViaEngine(strings.ToLower(string(v.Engine))); engine {
+	case ViaEngineAuto:
+		return ViaEngineVivianite
+	case "":
+		if v.Mode == "embedded" || v.LibraryPath != "" || v.BinaryPath != "" || v.PinnedVersion() != "" ||
+			v.Mirror != "" || v.Offline {
+			return ViaEngineViaLite
+		}
+		return ViaEngineVivianite
+	default:
+		return engine
+	}
+}
+
+// PinnedVersion returns Version, or nothing if that means the newest one.
+func (v *Via) PinnedVersion() string {
+	switch v.Version {
+	case "auto", "latest":
+		return ""
+	}
+	return v.Version
+}
+
 func validateVia(c *Config, e func(string, ...any)) {
 	if !c.Via.Enabled {
 		return
+	}
+	switch engine := c.Via.RunsEngine(); engine {
+	case ViaEngineViaLite:
+	case ViaEngineVivianite:
+		if c.Via.Mode == "embedded" || c.Via.LibraryPath != "" {
+			e("via mode embedded and libraryPath only exist for the via engine %q, not for %q", ViaEngineViaLite, engine)
+		}
+	default:
+		e("Unknown via engine %q, must be one of %s,%s,%s", c.Via.Engine, ViaEngineAuto, ViaEngineVivianite, ViaEngineViaLite)
 	}
 	switch c.Via.Mode {
 	case "", "embedded", "subprocess":

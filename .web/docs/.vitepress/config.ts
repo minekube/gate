@@ -76,7 +76,11 @@ const guideSidebar = [
         link: '/guide/multi-version',
       },
       {
-        text: 'ViaLite',
+        text: 'Vivianite',
+        link: 'https://connect.minekube.com/vivianite/',
+      },
+      {
+        text: 'ViaLite (retired)',
         link: '/vialite/',
       },
       {

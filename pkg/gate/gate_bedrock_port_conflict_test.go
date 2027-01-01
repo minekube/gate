@@ -33,7 +33,7 @@ const bedrockPortConflictStartupBudget = 20 * time.Second
 // enabled. Because the conflict is detected before the native runtime is
 // spawned, this stays hermetic - no Geyser download and no JVM.
 func TestStartupBedrockPortConflictFailsFast(t *testing.T) {
-	// Keep a stray GeyserLite cache/download out of the developer's home; the
+	// Keep a stray Geyserite cache/download out of the developer's home; the
 	// conflict is detected before any download, so this stays hermetic.
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
@@ -57,7 +57,7 @@ config:
     floodgateKeyPath: %s
     managed:
       enabled: true
-      engine: geyserlite
+      engine: geyserite
       configOverrides:
         bedrock:
           address: 127.0.0.1

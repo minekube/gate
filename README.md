@@ -48,9 +48,10 @@ Follow our [quick start guide](https://gate.minekube.com/guide/quick-start/) on 
 
 ## Bedrock Cross-Play Support
 
-Gate includes built-in **Bedrock Edition support** through Geyser enabling cross-play between
-Java Edition (PC) and Bedrock Edition (Mobile, Console, Windows) players
-through integrated Geyser & Floodgate technology - **zero plugins required**!
+Gate has **Bedrock Edition support** built in, so that players of Java Edition (PC) and
+Bedrock Edition (Mobile, Console, Windows) play together. It uses
+[Geyserite](https://connect.minekube.com/geyserite/), a port of Geyser and Floodgate to Rust:
+no Java and **no plugins required**.
 
 Enable managed Bedrock support with one config line:
 
@@ -63,7 +64,7 @@ See the [Bedrock Guide](https://gate.minekube.com/guide/bedrock/) for setup inst
 ```mermaid
 graph LR
     A[Java Players<br/>PC] -->|25565| D(Gate Proxy)
-    B[Bedrock Players<br/>Mobile/Console/Win] -->|19132| C(Geyser)
+    B[Bedrock Players<br/>Mobile/Console/Win] -->|19132| C(Geyserite)
     C -->|25567| D
     D -->|Java Protocol| E[Backend Server<br/>Paper/Spigot/Vanilla]
 
@@ -76,11 +77,12 @@ graph LR
 
 ## Java Version Compatibility
 
-Gate can start **Via-powered backend protocol translation** through managed
-vialite, so Java clients can join configured or API-registered backend servers
-running different Minecraft versions without running a separate Via sidecar.
+With [Vivianite](https://connect.minekube.com/vivianite/), players can join servers that
+run **another Minecraft version** than their own, without a plugin on the server.
+Vivianite is a port of [ViaVersion, ViaBackwards and ViaRewind](https://viaversion.com/)
+to Rust: a single native program of about 13 MB.
 
-Enable managed Via in classic proxy mode with:
+Switch it on in classic mode:
 
 ```yaml
 config:
@@ -88,15 +90,10 @@ config:
     enabled: true
 ```
 
-Gate starts the native vialite subprocess, resolves the latest stable vialite
-release automatically, downloads the checksummed artifact into the local cache,
-and routes backend connections through it. Dynamic backends registered through
-Gate's Go API are added to vialite at runtime, which lets Connect-style session
-backends use the same version compatibility path as static config servers. Exact
-release pins, offline mode, and local artifact paths remain available for
-controlled deployments, but no manual version setting is required for the
-default path. Dynamic API-registered backend translation uses the default
-subprocess mode; embedded mode is limited to configured servers.
+Gate downloads the newest release, checks its checksum, keeps it for starts without the
+internet, and starts it again if it ever ends. That also covers servers that are
+registered through Gate's API while it runs. See the
+[multi-version guide](https://gate.minekube.com/guide/multi-version) for all options.
 
 ## Gate Lite Mode
 

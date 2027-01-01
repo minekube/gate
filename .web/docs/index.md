@@ -54,8 +54,8 @@ features:
     linkText: Developers & Starter Template
   - title: Multi-Version Support
     details:
-      Gate supports Minecraft server versions 1.8 to latest and is constantly updated to support
-      new versions.
+      Gate supports Minecraft 1.7.2 to latest, and lets players join servers of other versions
+      than their own.
     link: /guide/multi-version
     linkText: Multi-Version Support
 ---
