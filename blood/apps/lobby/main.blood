@@ -61,7 +61,7 @@ layer Lobby: gate.proxy.Events needs { gate.proxy.Players } {
         }
     }
 
-    fn commands() -> Vec<gate.proxy.Command> { [command("hub", []), command("pack", ["url"]), command("visit", ["host", "port"]), command("note", ["text"])] }
+    fn commands() -> Vec<gate.proxy.Command> { [command("hub", []), command("pack", ["url"]), command("note", ["text"])] }
 
     fn run(player: gate.proxy.Player, name: str, args: str) -> gate.proxy.Chat {
         let id = player.profile.id
@@ -69,16 +69,20 @@ layer Lobby: gate.proxy.Events needs { gate.proxy.Players } {
             "hub" => return .Connect { server: "lobby" },
             // `/pack URL` offers a resource pack.
             "pack" => gate.proxy.Players.act(id, .OfferPack { pack: gate.proto.play.Pack { url: args.clone() } }),
-            // `/visit HOST PORT` sends the player to another address.
-            "visit" => {
-                let words = args.split(" ")
-                let port: Option<u16> = try std.num.parse_u16(words[words.len() - 1])
-                if words.len() != 2 || port is .None { return .Reply { message: text("§c/visit HOST PORT") } }
-                gate.proxy.Players.act(id, .Transfer { host: words[0].clone(), port: port ?? 25565 })
-            },
             // `/note TEXT` keeps a text on the client, and `/note` alone shows it.
             _ => gate.proxy.Players.act(id, if args.is_empty() { .RequestCookie { key: NOTE } } else { .StoreCookie { key: NOTE, data: std.bytes.of_str(args) } }),
         }
+        .Drop
+    }
+
+    /// `/visit HOST PORT` sends the player to another address. Its arguments have types, so the client checks them.
+    fn branches() -> Vec<vein.Branch<str>> {
+        let port = vein.argument<str>("port", vein.int_in(1, 65535)).runs("visit")
+        [vein.literal<str>("visit").then(vein.argument<str>("host", .Phrase).then(port))]
+    }
+
+    fn execute(player: gate.proxy.Player, c: vein.Found<str>) -> gate.proxy.Chat {
+        gate.proxy.Players.act(player.profile.id, .Transfer { host: c.args.text("host") ?? "", port: (c.args.int("port") ?? 25565).to_u16() })
         .Drop
     }
 
