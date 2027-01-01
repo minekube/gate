@@ -1,0 +1,128 @@
+namespace vein
+
+@derive(Eq, Show)
+priv enum Act { Invite, Leave, Say, As, At }
+
+priv fn commands() -> Tree<Act> fails { NoPath } {
+    let t = Tree.new<Act>()
+    let _ = t.add(literal<Act>("party")
+        .then(literal<Act>("invite").then(argument<Act>("who", player()).runs(.Invite)))
+        .then(literal<Act>("leave").runs(.Leave))
+        .then(literal<Act>("size").needs("party.size").then(argument<Act>("n", int_in(2, 8)).suggests(.Words(["2", "4", "8"])).runs(.Say))))?
+    let _ = t.add(literal<Act>("say").then(argument<Act>("text", .Greedy).runs(.Say)))?
+    let _ = t.add(literal<Act>("execute"))?
+    let _ = t.add(literal<Act>("execute")
+        .then(literal<Act>("run").redirect(""))
+        .then(literal<Act>("as").then(argument<Act>("whom", entities()).via(.As).forks().redirect("execute"))))?
+    let _ = t.alias("p", "party")?
+    move t
+}
+
+test "commands are found" {
+    let t = commands()?
+    let f = t.parse("party invite Steve", all)?
+    assert f.runs == .Invite
+    assert f.args.target("who").map { move w => w.who } == .Some(.Name("Steve"))
+    assert t.path(f.node) == ["party", "invite", "who"]
+    assert t.parse("p leave", all)?.runs == .Leave
+    assert t.parse("say hello  there", all)?.args.text("text") == .Some("hello  there")
+    assert t.parse("party size 4", all)?.args.int("n") == .Some(4)
+}
+
+test "redirects run for several" {
+    let t = commands()?
+    let f = t.parse("execute as @a[limit=2] run say hi", all)?
+    assert f.before.len() == 2
+    assert f.before[0].forks
+    assert f.args.text("text") == .Some("hi")
+    assert f.run("me", { (c: Act, a: Args, who: str) -> Result<Vec<str>, str> => .Ok(["$who+a", "$who+b"].to_vec()) }, { (c: Act, a: Args, who: str) -> Result<i64, str> => .Ok(7) }) == .Ok(2)
+    // One that fails does not stop the others.
+    assert f.run("me", { (c: Act, a: Args, who: str) -> Result<Vec<str>, str> => .Ok(["a", "b"].to_vec()) }, { (c: Act, a: Args, who: str) -> Result<i64, str> => if who == "a" { .Err("no") } else { .Ok(7) } }) == .Ok(1)
+    let plain = t.parse("execute run say hi", all)?
+    assert plain.run("me", { (c: Act, a: Args, who: str) -> Result<Vec<str>, str> => .Ok([]) }, { (c: Act, a: Args, who: str) -> Result<i64, str> => .Err("no") }) == .Err("no")
+}
+
+priv fn why(t: Tree<Act>, line: str) -> str { match try t.parse(line, all) { .Ok(_) => "", .Err(b) => b.format(line) } }
+
+test "errors point at the mistake" {
+    let t = commands()?
+    assert why(t, "party size 9") == "Integer must not be more than 8, found 9 at position 11: ...arty size <--[HERE]"
+    assert why(t, "party size x") == "Expected integer at position 11: ...arty size <--[HERE]"
+    assert why(t, "nope") == "Unknown or incomplete command, see below for error at position 0: <--[HERE]"
+    assert why(t, "party") == "Unknown or incomplete command, see below for error at position 5: party<--[HERE]"
+    assert why(t, "party nope") == "Incorrect argument for command at position 6: party <--[HERE]"
+    assert why(t, "party invite @a").starts_with("Only one player is allowed")
+    assert why(t, "party invite @e[limit=1]").starts_with("Only players may be affected")
+    let b = bad(7, "command.unknown.argument", "Incorrect argument for command")
+    assert b.show("party nope").plain() == "Incorrect argument for command\nparty nope<--[HERE]"
+}
+
+test "permissions hide commands" {
+    let t = commands()?
+    assert (try t.parse("party size 4", { p => p != "party.size" })).is_err()
+    assert t.usage(0, { p => false }).len() == t.usage(0, all).len() - 1
+}
+
+test "completion" {
+    let t = commands()?
+    let words = t.complete("party i", all, { a => [] })
+    assert words.from == 6 && words.to == 7
+    assert words.list == [hint("invite")]
+    let who = t.complete("party invite St", all, { a => [hint("Steve"), hint("Alex"), Hint { text: "Stan", tip: .Some(ink.text("away")) }].to_vec() })
+    assert who.list == [Hint { text: "Stan", tip: .Some(ink.text("away")) }, hint("Steve")]
+    assert t.complete("party size ", all, { a => [] }).list == [hint("2"), hint("4"), hint("8")]
+    // Nothing of what is not allowed.
+    assert t.complete("party ", { p => false }, { a => [] }).list == [hint("invite"), hint("leave")]
+    // Through a redirect.
+    assert t.complete("execute run par", all, { a => [] }).list == [hint("party")]
+    assert fits("stone", "minecraft:stone")
+    assert fits("sl", "stone_slab")
+    assert !fits("tone", "stone")
+}
+
+test "usage" {
+    let t = commands()?
+    let party = t.find("party") ?? 0
+    assert t.usage(party, all) == ["invite <who>", "leave", "size <n>"]
+    let lines = t.summary(0, all)
+    assert lines[0].1 == "party (invite|leave|size)"
+    assert lines[1].1 == "say <text>"
+    assert lines[2].1 == "execute (run|as)"
+    assert lines[3].1 == "p -> party"
+}
+
+test "merging trees" {
+    let t = commands()?
+    let more = Tree.new<Act>()
+    let _ = more.add(literal<Act>("party").then(literal<Act>("kick").runs(.Leave)))?
+    let _ = more.add(literal<Act>("loop").then(literal<Act>("again").redirect("loop")).runs(.Say))?
+    t.merge(more)
+    assert t.parse("party kick", all)?.runs == .Leave
+    assert t.parse("party leave", all)?.runs == .Leave
+    assert t.find("loop again").map { move n => t.nodes[n].redirect } == .Some(t.find("loop"))
+    t.remove("say")
+    assert t.find("say") == .None
+    assert t.find("party kick").is_some()
+}
+
+test "a missing redirect" {
+    let t = Tree.new<Act>()
+    assert (try t.add(literal<Act>("a").redirect("b c"))) == .Err(NoPath { path: "b c" })
+}
+
+test "a line of nothing but redirects" {
+    let t = commands()?
+    let line = "say x"
+    for _ in 0..3000 { line = "execute run $line" }
+    assert (try t.parse(line, all)).is_err()
+    assert t.complete(line, all, { a => [] }).list.is_empty()
+}
+
+test "ambiguities" {
+    let t = Tree.new<Act>()
+    let _ = t.add(literal<Act>("a").then(argument<Act>("n", int())).then(argument<Act>("w", .Word)).then(literal<Act>("word")))?
+    let c = t.ambiguities()
+    assert c.len() == 3
+    assert c[0].inputs == ["0", "123", "-123"]
+    assert c[1].inputs == ["word"]
+}
