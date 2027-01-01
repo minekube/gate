@@ -1,0 +1,186 @@
+namespace ink
+
+/// What goes between joined components.
+@derive(Eq, Show)
+pub struct Join {
+    pub separator: Option<Text> = .None,
+    /// Before the last one, in place of the separator.
+    pub last: Option<Text> = .None,
+    /// Before the last one if there are three or more, in place of `last`.
+    pub last_of_many: Option<Text> = .None,
+    pub prefix: Option<Text> = .None,
+    pub suffix: Option<Text> = .None,
+}
+
+/// Puts the components one after another: `join(names, separator: .Some(text(", ")))`.
+pub fn join(parts: [Text], how: Join) -> Text {
+    if parts.len() == 1 && how.prefix.is_none() && how.suffix.is_none() { return parts[0].clone() }
+    let out = empty()
+    if how.prefix is .Some(p) { out.children.push(p.clone()) }
+    for i in 0..parts.len() {
+        if i > 0 {
+            let between = if i + 1 < parts.len() { how.separator.clone() } else if parts.len() > 2 && how.last_of_many.is_some() { how.last_of_many.clone() } else if how.last.is_some() { how.last.clone() } else { how.separator.clone() }
+            if move between is .Some(s) { out.children.push(s) }
+        }
+        out.children.push(parts[i].clone())
+    }
+    if how.suffix is .Some(s) { out.children.push(s.clone()) }
+    move out
+}
+
+/// Every style with what it leaves open taken from `style`.
+pub fn Text.or_style(move t: Text, style: Style) -> Text {
+    t.style = t.style.or(style)
+    move t
+}
+
+/// Whether the text has `part` in it, across components.
+pub fn Text.contains(t: Text, part: str) -> bool { t.plain().contains(part) }
+
+// Replacing
+
+/// A part of a string, from one byte to another.
+@derive(Copy, Eq, Show)
+pub struct Range { pub from: u64, pub to: u64 }
+
+/// Puts `with` in place of every `what`. A match lies within one component.
+pub fn Text.replace(t: Text, what: str, with: Text) -> Text {
+    if what.is_empty() { return t.clone() }
+    t.replace_by(
+        { s, from => match try s.find_from(what, from) { .Ok(at) => .Some(Range { from: at, to: at + what.len() }), .Err(_) => .None } },
+        { _ => with.clone() },
+    )
+}
+
+/// Replaces all that `find` finds in a component's text from a place on. `with` gets what was
+/// found. Tooltips and the values of translated texts are searched, too.
+pub fn Text.replace_by(t: Text, find: (str, u64) -> Option<Range>, with: str -> Text) -> Text {
+    let out = Text { content: t.content.clone(), style: t.style.clone() }
+    if t.content is .Plain(s) {
+        let at = 0u64
+        let first = true
+        let parts: Vec<Text> = []
+        while at <= s.len() {
+            let .Some(r) = find(s, at) else { break }
+            if r.to <= r.from { break }
+            if first { out.content = .Plain(s[0..r.from].clone()) } else if r.from > at { parts.push(text(s[at..r.from])) }
+            first = false
+            let found = s[r.from..r.to].clone()
+            parts.push(with(found))
+            at = r.to
+        }
+        if !first && at < s.len() { parts.push(text(s[at..s.len()])) }
+        let whole = !first && parts.len() == 1 && out.content == .Plain("")
+        if whole {
+            let only = pop_last(mut parts) ?? empty()
+            out.style = only.style.or(t.style)
+            out.content = move only.content
+            parts = move only.children
+        }
+        out.children = move parts
+    } else if t.content is .Translate { key, fallback, with: args } {
+        let done: Vec<Arg> = []
+        for a in args { done.push(if a is .Text(x) { Arg.Text(x.replace_by(find, with)) } else { a.clone() }) }
+        out.content = .Translate { key: key.clone(), fallback: fallback.clone(), with: move done }
+    }
+    if t.style.hover is .Some(h) {
+        if h is .Text(b) { if out.style.hover == t.style.hover { out.style.hover = .Some(.Text(Box.new(b.view().replace_by(find, with)))) } }
+    }
+    for c in t.children { out.children.push(c.replace_by(find, with)) }
+    move out
+}
+
+// Links
+
+priv fn is_name(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' }
+
+/// The next link from a place on, with or without `https://`.
+pub fn find_link(s: str, from: u64) -> Option<Range> {
+    let i = from
+    while i < s.len() {
+        let host = if std.text.matches_at(s, i, "https://") { i + 8 } else if std.text.matches_at(s, i, "http://") { i + 7 } else { i }
+        let end = std.text.skip_bytes(s, host, { b => is_name(b) || b == '-' || b == '.' })
+        if end == host {
+            i += 1
+            continue
+        }
+        // The name has to end with a dot and two or more letters or digits.
+        let dot = end
+        while dot > host {
+            dot -= 1
+            if s.byte(dot) != '.' || dot == host { continue }
+            let stop = std.text.skip_bytes(s, dot + 1, is_name)
+            if stop - dot <= 2 { continue }
+            if stop < s.len() && s.byte(stop) == '/' {
+                stop = std.text.skip_bytes(s, stop, { b => is_name(b) || "-.~!$$&'()*+,;=:@/%?#".contains(std.text.from_scalar(std.num.min(b.to_u32(), 127))) })
+                // What ends a sentence does not belong to the link.
+                while ".,;:!?')".contains(s[stop - 1..stop]) { stop -= 1 }
+            }
+            return .Some(Range { from: i, to: stop })
+        }
+        i = end
+    }
+    .None
+}
+
+/// Makes every link in the text open by a click, and gives it a style.
+pub fn Text.with_links(t: Text, style: Style) -> Text {
+    t.replace_by(find_link, { url =>
+        let target = if url.starts_with("http://") || url.starts_with("https://") { url.clone() } else { "https://$url" }
+        text(url).restyle(style.clone()).click(.OpenUrl(move target))
+    })
+}
+
+// Compacting
+
+priv fn Text.is_plain(t: Text) -> bool { t.content is .Plain(_) }
+priv fn Text.says(t: Text) -> str { if t.content is .Plain(s) { s.clone() } else { "" } }
+
+priv fn pop_last<T>(mut v: Vec<T>) -> Option<T> { (try v.pop()).ok() }
+
+/// The same text in as few components as possible.
+pub fn Text.compact(t: Text) -> Text { compact_in(t, .None) }
+
+priv fn compact_in(t: Text, parent: Option<Style>) -> Text {
+    let out = Text { content: t.content.clone(), style: if parent is .Some(p) { t.style.unmerge(p) } else { t.style.clone() } }
+    if t.children.is_empty() { return move out }
+    if t.children.len() == 1 && out.content == .Plain("") {
+        let only = t.children[0].clone()
+        only.style = only.style.or(out.style)
+        return only.compact()
+    }
+    let under = if parent is .Some(p) { out.style.or(p) } else { out.style.clone() }
+    let kept: Vec<Text> = []
+    for c in t.children {
+        let c = compact_in(c, .Some(under.clone()))
+        if !(c.children.is_empty() && c.content == .Plain("")) { kept.push(move c) }
+    }
+    if out.is_plain() {
+        // What looks like the parent goes into it.
+        let next: Vec<Text> = []
+        while pop_last(mut kept) is .Some(c) { next.push(c) }
+        while pop_last(mut next) is .Some(c) {
+            if !(c.is_plain() && c.style.or(under) == under) {
+                next.push(c)
+                break
+            }
+            out.content = .Plain("${out.says()}${c.says()}")
+            let inner = move c.children
+            while pop_last(mut inner) is .Some(i) { next.push(i) }
+        }
+        while pop_last(mut next) is .Some(c) { kept.push(c) }
+    }
+    for c in move kept {
+        // And what looks like the one before it goes into that.
+        if out.children.len() > 0 {
+            let last = out.children.len() - 1
+            if c.is_plain() && out.children[last].is_plain() && out.children[last].children.is_empty() && out.children[last].style.or(under) == c.style.or(under) {
+                out.children[last].content = .Plain("${out.children[last].says()}${c.says()}")
+                out.children[last].children = move c.children
+                continue
+            }
+        }
+        out.children.push(move c)
+    }
+    move out
+}
