@@ -19,7 +19,12 @@ priv fn bad_value(at: u64, key: str, says: str, value: str) -> Bad {
 }
 
 priv fn bad_bound(at: u64, key: str, says: str, bound: str, found: str) -> Bad {
-    Bad { at, key: key.clone(), says: "$says $bound, found $found", with: [.Text(ink.text(bound)), .Text(ink.text(found))] }
+    Bad { at, key: key.clone(), says: "$says $bound: found $found", with: [.Text(ink.text(bound)), .Text(ink.text(found))] }
+}
+
+/// The message has both values in it already.
+priv fn bad_two(at: u64, key: str, says: str, a: str, b: str) -> Bad {
+    Bad { at, key: key.clone(), says: says.clone(), with: [.Text(ink.text(a)), .Text(ink.text(b))] }
 }
 
 /// The message, in the language of whoever reads it.

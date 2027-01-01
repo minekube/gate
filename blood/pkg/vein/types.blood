@@ -36,7 +36,7 @@ pub enum Type {
     BlockPredicate,
     ItemStack,
     ItemPredicate,
-    /// One of the 16 colors, or `reset`.
+    /// One of the 16 colors.
     TeamColor,
     HexColor,
     Component,
@@ -122,8 +122,7 @@ pub enum Value {
     Target(Selector),
     /// The coordinates of a place, a rotation or an angle.
     Place(Vec<Axis>),
-    /// `.None` is `reset`.
-    Color(Option<ink.Color>),
+    Color(ink.Color),
     Component(ink.Text),
     Style(ink.Style),
     Nbt(ink.nbt.Tag),
@@ -189,12 +188,12 @@ pub fn Type.read(t: Type, mut s: Scanner) -> Value fails { Bad } {
         .Float(b) => {
             let from = s.at
             let v = s.float()?.to_f64()
-            .Float(in_span(mut s, from, v, b, "float", "Float")?)
+            .Float(in_span(mut s, from, v, b, "float", "Float", "${v.to_f32()}")?)
         },
         .Double(b) => {
             let from = s.at
             let v = s.double()?
-            .Float(in_span(mut s, from, v, b, "double", "Double")?)
+            .Float(in_span(mut s, from, v, b, "double", "Double", "$v")?)
         },
         .Word => .Text(s.word()),
         .Phrase => .Text(s.phrase()?),
@@ -204,68 +203,84 @@ pub fn Type.read(t: Type, mut s: Scanner) -> Value fails { Bad } {
             .Text(move v)
         },
         .Entity { single, players } => .Target(read_target(mut s, single, players)?),
-        .GameProfile => if s.peek() == '@' { .Target(read_target(mut s, false, true)?) } else { .Text(s.token()) },
-        .ScoreHolder { many } => if s.peek() == '@' { .Target(read_target(mut s, !many, false)?) } else { .Text(s.token()) },
+        .GameProfile => if s.peek() == '@' {
+            let t = read_selector(mut s)?
+            if t.finds_others() { fail not_players(s.at) }
+            .Target(move t)
+        } else { .Text(s.token()) },
+        .ScoreHolder { many } => if s.peek() == '@' {
+            let t = read_selector(mut s)?
+            if !many && t.limit() != .Some(1) { fail too_many(s.at, false) }
+            .Target(move t)
+        } else { .Text(s.token()) },
         .BlockPos => .Place(read_place(mut s, 3, true, false)?),
         .ColumnPos => .Place(read_place(mut s, 2, true, false)?),
         .Vec3 { center } => .Place(read_place(mut s, 3, false, center)?),
         .Vec2 { center } => .Place(read_place(mut s, 2, false, center)?),
         .Rotation => .Place(read_rotation(mut s)?),
         .Angle => .Place(read_angle(mut s)?),
-        .BlockState | .ItemStack | .Particle => .Thing(read_thing(mut s, false, false)?),
-        .BlockPredicate => .Thing(read_thing(mut s, true, false)?),
-        .ItemPredicate => .Thing(read_thing(mut s, true, true)?),
+        .BlockState => .Thing(read_block(mut s, false)?),
+        .BlockPredicate => .Thing(read_block(mut s, true)?),
+        .ItemStack => .Thing(read_item(mut s)?),
+        .ItemPredicate => .Thing(read_item_test(mut s)?),
+        .Particle => .Thing(Thing { id: s.key()?, nbt: if s.peek() == '{' { .Some(s.compound()?) } else { .None } }),
         .TeamColor => read_color(mut s)?,
         .HexColor => read_hex(mut s)?,
         .Component => {
             let from = s.at
             let tag = s.nbt()?
-            let text = ink.from_tag(tag) catch { _ => fail bad_value(from, "argument.component.invalid", "Invalid chat component: @", tag.to_snbt()) }
-            .Component(move text)
+            if is_text(tag) { if (try ink.from_tag(tag)) is .Ok(text) { return .Component(move text) } }
+            fail bad_value(from, "argument.component.invalid", "Invalid chat component '@'", tag.to_snbt())
         },
         .Style => {
             let from = s.at
             let tag = s.nbt()?
-            let style = ink.style_from_tag(tag) catch { _ => fail bad_value(from, "argument.style.invalid", "Invalid style: @", tag.to_snbt()) }
-            .Style(move style)
+            if is_style(tag) { if (try ink.style_from_tag(tag)) is .Ok(style) { return .Style(move style) } }
+            fail bad_value(from, "argument.style.invalid", "Invalid style '@'", tag.to_snbt())
         },
-        .NbtCompound => {
-            let from = s.at
-            let tag = s.nbt()?
-            if !(tag is .Compound(_)) { fail bad(from, "argument.nbt.expected.compound", "Expected compound tag") }
-            .Nbt(move tag)
-        },
+        .NbtCompound => .Nbt(s.compound()?),
         .NbtTag => .Nbt(s.nbt()?),
         .NbtPath => .Text(read_path(mut s)?),
         .Objective | .Team => .Text(s.word()),
-        .ObjectiveCriteria | .Pattern { .. } | .Modded { .. } => .Text(s.token()),
-        .Operation => one_of(mut s, false, OPERATIONS, "arguments.operation.invalid", "Invalid operation")?,
+        .ObjectiveCriteria => .Text(read_criterion(mut s)?),
+        .Pattern { .. } | .Modded { .. } => .Text(s.token()),
+        .Operation => one_of(mut s, false, false, OPERATIONS, "arguments.operation.invalid", "Invalid operation")?,
         .Swizzle => .Text(read_swizzle(mut s)?),
-        .ScoreboardSlot => read_slot(mut s, true, "argument.scoreboardDisplaySlot.invalid", "Unknown display slot '@'", is_display_slot)?,
-        .ItemSlot => read_slot(mut s, false, "slot.unknown", "Unknown slot '@'", is_item_slot)?,
-        .ItemSlots => read_slot(mut s, false, "slot.unknown", "Unknown slot '@'", is_item_slots)?,
+        .ScoreboardSlot => {
+            let v = s.word()
+            if !display_slots().contains(v) { fail bad_value(s.at, "argument.scoreboardDisplaySlot.invalid", "Unknown display slot '@'", v) }
+            .Text(move v)
+        },
+        .ItemSlot => {
+            let v = s.token()
+            if !item_slots(false).contains(v) {
+                fail if item_slots(true).contains(v) { bad_value(s.at, "slot.only_single_allowed", "Only single slots allowed: got '@'", v) } else { bad_value(s.at, "slot.unknown", "Unknown slot '@'", v) }
+            }
+            .Text(move v)
+        },
+        .ItemSlots => {
+            let v = s.token()
+            if !item_slots(true).contains(v) { fail bad_value(s.at, "slot.unknown", "Unknown slot '@'", v) }
+            .Text(move v)
+        },
         .ResourceLocation | .Dimension | .Resource(_) | .ResourceKey(_) => .Text(s.key()?),
         .Function | .ResourceOrTag(_) | .ResourceOrTagKey(_) => .Text(read_tag_key(mut s)?),
         .ResourceSelector(_) => .Text(read_pattern(mut s)),
-        .LootTable(_) | .LootPredicate(_) | .LootModifier(_) | .FloatProvider(_) | .IntProvider(_) | .SlotSource(_) | .Dialog | .Feature | .SwingAnimation => {
-            // Either its name, or all of it written out.
-            let b = s.peek()
-            if b == '{' || b == '[' || is_digit(b) { .Nbt(s.nbt()?) } else { .Text(s.key()?) }
-        },
-        .EntityAnchor => one_of(mut s, true, ["feet", "eyes"], "argument.anchor.invalid", "Invalid entity anchor position @")?,
-        .GameMode => one_of(mut s, true, GAME_MODES, "argument.gamemode.invalid", "Unknown game mode: @")?,
-        .TemplateMirror => one_of(mut s, true, MIRRORS, "argument.enum.invalid", "Invalid value \"@\"")?,
-        .TemplateRotation => one_of(mut s, true, ROTATIONS, "argument.enum.invalid", "Invalid value \"@\"")?,
-        .Heightmap => one_of(mut s, true, HEIGHTMAPS, "argument.enum.invalid", "Invalid value \"@\"")?,
-        .IntRange => .Range(read_range(mut s, true)?),
-        .FloatRange => .Range(read_range(mut s, false)?),
+        .LootTable(_) | .LootPredicate(_) | .LootModifier(_) | .SlotSource(_) | .Dialog | .Feature => read_written(mut s, false)?,
+        .FloatProvider(_) | .IntProvider(_) => read_written(mut s, true)?,
+        .SwingAnimation => one_of(mut s, true, true, ["none", "whack", "stab"], "argument.swing_animation.invalid", "Unknown swing animation type '@'")?,
+        .EntityAnchor => one_of(mut s, true, false, ["feet", "eyes"], "argument.anchor.invalid", "Invalid entity anchor position '@'")?,
+        .GameMode => one_of(mut s, true, true, GAME_MODES, "argument.gamemode.invalid", "Unknown game mode '@'")?,
+        .TemplateMirror => one_of(mut s, true, true, MIRRORS, "argument.enum.invalid", "Invalid value '@'")?,
+        .TemplateRotation => one_of(mut s, true, true, ROTATIONS, "argument.enum.invalid", "Invalid value '@'")?,
+        .Heightmap => one_of(mut s, true, true, HEIGHTMAPS, "argument.enum.invalid", "Invalid value '@'")?,
+        .IntRange => .Range(read_range(mut s, "int")?),
+        .FloatRange => .Range(read_range(mut s, "double")?),
         .Time(b) => .Int(read_time(mut s, b)?),
         .Uuid => {
             let from = s.at
             let v = s.take({ b => b == '-' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') })
-            if (try ink.Uuid.parse(v)) is .Ok(id) { return .Uuid(id) }
-            s.at = from
-            fail bad(from, "argument.uuid.invalid", "Invalid UUID")
+            .Uuid(ink.Uuid.parse_loose(v) catch { _ => fail bad(from, "argument.uuid.invalid", "Invalid UUID") })
         },
     }
 }
@@ -282,14 +297,14 @@ priv fn in_bounds(mut s: Scanner, from: u64, v: i64, b: Bounds, what: str, name:
     v
 }
 
-priv fn in_span(mut s: Scanner, from: u64, v: f64, b: Span, what: str, name: str) -> f64 fails { Bad } {
+priv fn in_span(mut s: Scanner, from: u64, v: f64, b: Span, what: str, name: str, said: str) -> f64 fails { Bad } {
     if b.min is .Some(min) { if v < min {
         s.at = from
-        fail bad_bound(from, "argument.$what.low", "$name must not be less than", "$min", "$v")
+        fail bad_bound(from, "argument.$what.low", "$name must not be less than", "$min", said)
     } }
     if b.max is .Some(max) { if v > max {
         s.at = from
-        fail bad_bound(from, "argument.$what.big", "$name must not be more than", "$max", "$v")
+        fail bad_bound(from, "argument.$what.big", "$name must not be more than", "$max", said)
     } }
     v
 }
@@ -353,7 +368,8 @@ pub fn Type.examples(t: Type) -> Vec<str> {
         .Uuid => "dd12be42-52a9-4a91-a8a1-11c01849e498",
         .Pattern { .. } | .Modded { .. } => "",
         .ResourceLocation | .Resource(_) | .ResourceKey(_) | .LootTable(_) | .LootPredicate(_) | .LootModifier(_) | .FloatProvider(_) | .IntProvider(_)
-            | .SlotSource(_) | .Dialog | .Feature | .SwingAnimation => "foo|foo:bar|012",
+            | .SlotSource(_) | .Dialog | .Feature => "foo|foo:bar|012",
+        .SwingAnimation => "none|whack|stab",
     }
     let out: Vec<str> = []
     for e in list.split("|") { if !e.is_empty() { out.push(e.clone()) } }

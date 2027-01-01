@@ -1,31 +1,19 @@
 /// How Minecraft writes places, selectors, ranges and the like.
 namespace vein
 
-/// Reads a word or everything up to a space, which has to be one of `list`.
-priv fn one_of(mut s: Scanner, word: bool, list: [str], key: str, says: str) -> Value fails { Bad } {
+/// Reads a word or everything up to a space, which has to be one of `list`. The complaint points
+/// to its end or its start.
+priv fn one_of(mut s: Scanner, word: bool, end: bool, list: [str], key: str, says: str) -> Value fails { Bad } {
     let from = s.at
     let v = if word { s.word() } else { s.token() }
     if listed(list, v) { return .Text(move v) }
-    s.at = from
-    fail bad_value(from, key, says, v)
+    fail bad_value(if end { s.at } else { from }, key, says, v)
 }
 
 priv fn listed(list: [str], v: str) -> bool {
     for l in list { if l == v { return true } }
     false
 }
-
-priv fn read_slot(mut s: Scanner, word: bool, key: str, says: str, ok: str -> bool) -> Value fails { Bad } {
-    let from = s.at
-    let v = if word { s.word() } else { s.token() }
-    if ok(v) { return .Text(move v) }
-    s.at = from
-    fail bad_value(from, key, says, v)
-}
-
-priv fn is_display_slot(s: str) -> bool { display_slots().contains(s) }
-priv fn is_item_slot(s: str) -> bool { item_slots(false).contains(s) }
-priv fn is_item_slots(s: str) -> bool { item_slots(true).contains(s) }
 
 priv fn display_slots() -> Vec<str> {
     let out: Vec<str> = ["list", "sidebar", "below_name"]
@@ -36,7 +24,7 @@ priv fn display_slots() -> Vec<str> {
 /// All slots, and with `many` also the names of several at once.
 priv fn item_slots(many: bool) -> Vec<str> {
     let out: Vec<str> = ["contents"]
-    for (name, n) in [("container", 54u64), ("hotbar", 9), ("inventory", 27), ("enderchest", 27), ("villager", 8), ("horse", 15), ("mob.inventory", 8)] {
+    for (name, n) in [("container", 54u64), ("hotbar", 9), ("inventory", 27), ("enderchest", 27), ("horse", 15), ("mob.inventory", 8)] {
         for i in 0..n { out.push("$name.$i") }
         if many { out.push("$name.*") }
     }
@@ -47,22 +35,17 @@ priv fn item_slots(many: bool) -> Vec<str> {
 }
 
 priv fn read_color(mut s: Scanner) -> Value fails { Bad } {
-    let from = s.at
     let v = s.word()
-    if v == "reset" { return .Color(.None) }
-    for i in 0..16u64 { if ink.COLOR_NAMES[i] == v { return .Color(.Some(ink.COLORS[i])) } }
-    s.at = from
-    fail bad_value(from, "argument.color.invalid", "Unknown color '@'", v)
+    for i in 0..16u64 { if ink.COLOR_NAMES[i] == v { return .Color(ink.COLORS[i]) } }
+    fail bad_value(s.at, "argument.color.invalid", "Unknown color '@'", v)
 }
 
 /// `F0A` or `FF00AA`.
 priv fn read_hex(mut s: Scanner) -> Value fails { Bad } {
-    let from = s.at
     let v = s.word()
     let long = if v.len() == 3 { "${v[0..1]}${v[0..1]}${v[1..2]}${v[1..2]}${v[2..3]}${v[2..3]}" } else { v.clone() }
-    if ink.Color.parse("#$long") is .Some(c) { return .Color(.Some(c)) }
-    s.at = from
-    fail bad_value(from, "argument.hexcolor.invalid", "Invalid hex color code '@'", v)
+    if long.len() == 6 { if ink.Color.parse("#$long") is .Some(c) { return .Color(c) } }
+    fail bad_value(s.at, "argument.hexcolor.invalid", "Invalid hex color code '@'", v)
 }
 
 priv fn read_tag_key(mut s: Scanner) -> str fails { Bad } {
@@ -81,80 +64,254 @@ priv fn read_path(mut s: Scanner) -> str fails { Bad } {
     let from = s.at
     while s.more() && s.peek() != ' ' {
         let b = s.peek()
-        if b == '"' || b == '\'' { let _ = s.quoted()? } else if b == '[' || b == '{' {
-            let _ = s.enclosed("arguments.nbtpath.node.invalid", "Invalid NBT path element")?
-        } else {
+        if b == '[' {
             s.at += 1
+            if s.peek() == '{' { let _ = s.compound()? } else if s.peek() != ']' { let _ = s.int()? }
+            s.expect(']')?
+        } else {
+            let name = if b == '"' || b == '\'' { s.quoted()? } else { s.take(is_path) }
+            // Only the first part can do without one.
+            if name.is_empty() && (b != '{' || s.at != from) { fail bad(s.at, "arguments.nbtpath.node.invalid", "Invalid NBT path element") }
+            if s.peek() == '{' { let _ = s.compound()? }
         }
+        let next = s.peek()
+        if s.more() && next != ' ' && next != '[' && next != '{' { s.expect('.')? }
     }
-    let v = s.line[from..s.at].clone()
-    if v.is_empty() || v.starts_with(".") || v.ends_with(".") || v.contains("..") { fail bad(from, "arguments.nbtpath.node.invalid", "Invalid NBT path element") }
-    move v
+    s.line[from..s.at].clone()
 }
+
+priv fn is_path(b: u8) -> bool { b != ' ' && b != '"' && b != '\'' && b != '[' && b != ']' && b != '.' && b != '{' && b != '}' }
 
 priv fn read_swizzle(mut s: Scanner) -> str fails { Bad } {
-    let from = s.at
-    let v = s.token()
+    let found = ""
+    while s.more() && s.peek() != ' ' {
+        let axis = next_char(mut s)
+        if !"xyz".contains(axis) || found.contains(axis) { fail bad(s.at, "arguments.swizzle.invalid", "Invalid swizzle: expected combination of 'x', 'y' and 'z'") }
+        found.push(axis)
+    }
     let out = ""
-    for axis in ["x", "y", "z"] { if v.contains(axis) { out.push(axis) } }
-    // Each axis once, in any order.
-    if out.len() == v.len() { return out }
-    s.at = from
-    fail bad(from, "arguments.swizzle.invalid", "Invalid swizzle, expected combination of 'x', 'y' and 'z'")
+    for axis in ["x", "y", "z"] { if found.contains(axis) { out.push(axis) } }
+    move out
 }
 
-priv fn read_thing(mut s: Scanner, tags: bool, any: bool) -> Thing fails { Bad } {
-    let t = Thing { id: if any && s.peek() == '*' {
-        s.at += 1
-        "*"
-    } else if tags { read_tag_key(mut s)? } else { s.key()? } }
-    if s.peek() == '[' { t.inside = .Some(s.enclosed("argument.block.property.unclosed", "Expected closing ] for block state properties")?) }
-    if s.peek() == '{' { t.nbt = .Some(s.nbt()?) }
+/// A scoreboard criterion, such as `deathCount`, `teamkill.red` or `minecraft.mined:minecraft.stone`.
+priv fn read_criterion(mut s: Scanner) -> str fails { Bad } {
+    let from = s.at
+    let v = s.token()
+    if listed(CRITERIA, v) { return v }
+    for start in ["teamkill.", "killedByTeam."] {
+        if v.starts_with(start) && listed(ink.COLOR_NAMES, v[start.len()..v.len()]) { return v }
+    }
+    if (try v.find(":")) is .Ok(i) {
+        let of = v[i + 1..v.len()].clone()
+        if listed(STATS, v[if v.starts_with("minecraft.") { 10 } else { 0 }..i]) && std.text.skip_bytes(of, 0, is_key) == of.len() && !of.contains(":") { return v }
+    }
+    s.at = from
+    fail bad_value(from, "argument.criteria.invalid", "Unknown criterion '@'", v)
+}
+
+priv const CRITERIA: [str; 11] = ["dummy", "trigger", "deathCount", "playerKillCount", "totalKillCount", "health", "food", "air", "armor", "xp", "level"]
+priv const STATS: [str; 9] = ["mined", "crafted", "used", "broken", "picked_up", "dropped", "killed", "killed_by", "custom"]
+
+// Blocks and items
+
+priv fn read_block(mut s: Scanner, tags: bool) -> Thing fails { Bad } {
+    if !tags && s.peek() == '#' { fail bad(s.at, "argument.block.tag.disallowed", "Tags aren't allowed here; only actual blocks are") }
+    let t = Thing { id: read_tag_key(mut s)? }
+    if s.peek() == '[' { t.inside = .Some(read_states(mut s, t.id)?) }
+    if s.peek() == '{' { t.nbt = .Some(s.compound()?) }
     move t
 }
 
+/// What stands in the brackets of `oak_log[axis=x]`.
+priv fn read_states(mut s: Scanner, block: str) -> str fails { Bad } {
+    s.at += 1
+    let open = s.at
+    let names: Vec<str> = []
+    s.skip_spaces()
+    while s.more() && s.peek() != ']' {
+        s.skip_spaces()
+        let from = s.at
+        let name = s.phrase()?
+        if names.contains(name) { fail bad_two(from, "argument.block.property.duplicate", "Property '$name' can only be set once for block $block", name, block) }
+        s.skip_spaces()
+        if s.peek() != '=' { fail bad_two(s.at, "argument.block.property.novalue", "Expected value for property '$name' on block $block", name, block) }
+        names.push(move name)
+        s.at += 1
+        s.skip_spaces()
+        let _ = s.phrase()?
+        s.skip_spaces()
+        if s.peek() == ',' { s.at += 1 } else if s.peek() != ']' { break }
+    }
+    if s.peek() != ']' { fail bad(s.at, "argument.block.property.unclosed", "Expected closing ] for block state properties") }
+    s.at += 1
+    s.line[open..s.at - 1].clone()
+}
+
+priv fn read_item(mut s: Scanner) -> Thing fails { Bad } {
+    let t = Thing { id: s.key()? }
+    if s.peek() == '[' {
+        s.at += 1
+        let open = s.at
+        let names: Vec<str> = []
+        s.skip_spaces()
+        while s.more() && s.peek() != ']' {
+            s.skip_spaces()
+            // Takes away what the item has from the start.
+            let off = s.peek() == '!'
+            if off { s.at += 1 }
+            let from = s.at
+            let name = s.key()?
+            if names.contains(name) { fail bad_value(from, "arguments.item.component.repeated", "Item component '@' was repeated, but only one value can be specified", name) }
+            names.push(move name)
+            s.skip_spaces()
+            if !off {
+                s.expect('=')?
+                s.skip_spaces()
+                let _ = s.nbt()?
+                s.skip_spaces()
+            }
+            if s.peek() != ',' { break }
+            s.at += 1
+            s.skip_spaces()
+            if !s.more() { fail bad(s.at, "arguments.item.component.expected", "Expected item component") }
+        }
+        s.expect(']')?
+        t.inside = .Some(s.line[open..s.at - 1].clone())
+    }
+    // How items had data before 1.20.5.
+    if s.peek() == '{' { t.nbt = .Some(s.compound()?) }
+    move t
+}
+
+/// `*`, an item or a tag, and in brackets what has to be true of it, such as `#logs[count~{min:3}|!damage]`.
+priv fn read_item_test(mut s: Scanner) -> Thing fails { Bad } {
+    s.skip_spaces()
+    let t = Thing { id: "*" }
+    if s.peek() == '*' { s.at += 1 } else {
+        let tag = s.peek() == '#'
+        if tag { s.at += 1 }
+        t.id = "${if tag { "#" } else { "" }}${read_name(mut s)?}"
+    }
+    let end = s.at
+    s.skip_spaces()
+    if s.peek() == '[' {
+        s.at += 1
+        let open = s.at
+        s.skip_spaces()
+        let more = s.peek() != ']'
+        while more {
+            s.skip_spaces()
+            if s.peek() == '!' { s.at += 1 }
+            let _ = read_name(mut s)?
+            s.skip_spaces()
+            let value = s.peek() == '=' || s.peek() == '~'
+            if value {
+                s.at += 1
+                let _ = s.nbt()?
+                s.skip_spaces()
+            }
+            more = s.peek() == ',' || s.peek() == '|'
+            if more { s.at += 1 } else if s.peek() != ']' { fail bad_value(s.at, "argument.literal.incorrect", "Expected literal @", if value { "|" } else { "=" }) }
+        }
+        s.at += 1
+        t.inside = .Some(s.line[open..s.at - 1].clone())
+    } else { s.at = end }
+    if s.peek() == '{' { t.nbt = .Some(s.compound()?) }
+    move t
+}
+
+/// A key that is not empty, after any spaces.
+priv fn read_name(mut s: Scanner) -> str fails { Bad } {
+    s.skip_spaces()
+    let from = s.at
+    let v = s.key()?
+    if s.at == from { fail bad(from, "argument.id.invalid", "Invalid ID") }
+    v
+}
+
+/// The name of something in a registry, or all of it written out. With `numbers`, a number will do.
+priv fn read_written(mut s: Scanner, numbers: bool) -> Value fails { Bad } {
+    let from = s.at
+    if (try read_name(mut s)) is .Ok(name) { return .Text(move name) }
+    s.at = from
+    let tag = s.nbt()?
+    if !(tag is .Compound(_) | .List(_)) && !(numbers && tag.as_f64().is_some()) { fail bad_value(s.at, "argument.resource_or_id.failed_to_parse", "Failed to parse structure: @", "Not a map: ${tag.to_snbt()}") }
+    .Nbt(move tag)
+}
+
+/// Whether a tag has the kinds of values a text needs. Commands are stricter than `ink`, which
+/// also reads what old servers send.
+priv fn is_text(t: ink.nbt.Tag) -> bool {
+    match t {
+        .Str(_) => true,
+        .Compound(fields) => {
+            for f in fields { if listed(["text", "translate", "keybind"], f.name) && !(f.value is .Str(_)) { return false } }
+            is_style(t)
+        },
+        .List(all) => {
+            for one in all { if !is_text(one) { return false } }
+            !all.is_empty()
+        },
+        _ => false,
+    }
+}
+
+priv fn is_style(t: ink.nbt.Tag) -> bool {
+    let fields = match t {
+        .Compound(all) => all,
+        _ => { return false },
+    }
+    for f in fields {
+        if f.name == "color" && !(f.value is .Str(_)) { return false }
+        if listed(["bold", "italic", "underlined", "strikethrough", "obfuscated"], f.name) && f.value.as_bool().is_none() { return false }
+    }
+    true
+}
+
 priv fn read_time(mut s: Scanner, b: Bounds) -> i64 fails { Bad } {
-    let n = s.float()?.to_f64()
-    let at = s.at
+    let n = s.double()?
     let scale: f64 = match s.word() {
         "" | "t" => 1.0,
         "s" => 20.0,
         "d" => 24000.0,
-        _ => {
-            s.at = at
-            fail bad(at, "argument.time.invalid_unit", "Invalid unit")
-        },
+        _ => { fail bad(s.at, "argument.time.invalid_unit", "Invalid unit") },
     }
     let v = std.f64.floor(n * scale + 0.5).to_i64()
-    let min = b.min ?? 0
-    if v < min { fail bad_bound(s.at, "argument.time.tick_count_too_low", "The tick count must not be less than", "$min", "$v") }
-    if b.max is .Some(max) { if v > max { fail bad_bound(s.at, "argument.time.tick_count_too_high", "The tick count must not be more than", "$max", "$v") } }
+    if b.min is .Some(min) { if v < min { fail bad_bound(s.at, "argument.time.tick_count_too_low", "The tick count must not be less than", "$min", "$v") } }
+    let max = b.max ?? 2147483647
+    if v > max { fail bad_bound(s.at, "argument.time.tick_count_too_high", "The tick count must not be greater than", "$max", "$v") }
     v
 }
 
 /// `5`, `1..5`, `..5` or `1..`.
-priv fn read_range(mut s: Scanner, whole: bool) -> Span fails { Bad } {
+priv fn read_range(mut s: Scanner, kind: str) -> Span fails { Bad } {
     let from = s.at
-    let min = range_end(mut s, whole)?
-    if s.peek() != '.' {
-        if min.is_none() { fail bad(from, "argument.range.empty", "Expected value or range of values") }
-        return Span { min, max: min }
-    }
+    let span = read_ends(mut s, kind)?
+    if span.min is .Some(a) { if span.max is .Some(b) { if a > b {
+        s.at = from
+        fail bad(from, "argument.range.swapped", "Min cannot be bigger than max")
+    } } }
+    span
+}
+
+priv fn read_ends(mut s: Scanner, kind: str) -> Span fails { Bad } {
+    let from = s.at
+    let min = range_end(mut s, kind, from)?
+    let max = min
     // `range_end` stops at a point only if another follows.
-    s.at += 2
-    let max = range_end(mut s, whole)?
+    if s.peek() == '.' {
+        s.at += 2
+        max = range_end(mut s, kind, from)?
+    }
     if min.is_none() && max.is_none() {
         s.at = from
         fail bad(from, "argument.range.empty", "Expected value or range of values")
     }
-    if min is .Some(a) { if max is .Some(b) { if a > b {
-        s.at = from
-        fail bad(from, "argument.range.swapped", "Min cannot be bigger than max")
-    } } }
     Span { min, max }
 }
 
-priv fn range_end(mut s: Scanner, whole: bool) -> Option<f64> fails { Bad } {
+priv fn range_end(mut s: Scanner, kind: str, start: u64) -> Option<f64> fails { Bad } {
     let from = s.at
     while s.more() && is_digit(s.peek()) {
         if s.peek() == '.' && s.at + 1 < s.line.len() && s.line.byte(s.at + 1) == '.' { break }
@@ -162,12 +319,8 @@ priv fn range_end(mut s: Scanner, whole: bool) -> Option<f64> fails { Bad } {
     }
     if s.at == from { return .None }
     let v = s.line[from..s.at].clone()
-    if whole && v.contains(".") {
-        s.at = from
-        fail bad(from, "argument.range.ints", "Only whole numbers allowed, not decimals")
-    }
-    let n = if whole { (try std.num.parse_i32(v)).ok().map { move x => x.to_f64() } } else { fraction(v) }
-    if n is .None { fail bad_number(mut s, from, if whole { "int" } else { "double" }, v) }
+    let n = if kind == "int" { (try std.num.parse_i32(v)).ok().map { move x => x.to_f64() } } else { fraction(v) }
+    if n is .None { fail bad_number(mut s, start, kind, v) }
     n
 }
 
@@ -190,21 +343,19 @@ priv fn Axis.after(a: Axis, here: f64) -> f64 { if a.from == .Here { here + a.v 
 
 priv fn read_place(mut s: Scanner, n: u64, blocks: bool, center: bool) -> Vec<Axis> fails { Bad } {
     let from = s.at
-    let sight = s.peek() == '^' && n == 3
+    let sight = s.peek() == '^'
     let out: Vec<Axis> = []
     for i in 0..n {
-        if i > 0 {
-            if s.peek() != ' ' {
-                s.at = from
-                fail if n == 3 { bad(from, "argument.pos3d.incomplete", "Incomplete (expected 3 coordinates)") } else { bad(from, "argument.pos2d.incomplete", "Incomplete (expected 2 coordinates)") }
-            }
-            s.at += 1
+        if if i > 0 { s.peek() != ' ' } else { n == 2 && !s.more() } {
+            s.at = from
+            fail if n == 3 { bad(from, "argument.pos3d.incomplete", "Incomplete (expected 3 coordinates)") } else { bad(from, "argument.pos2d.incomplete", "Incomplete (expected 2 coordinates)") }
         }
+        if i > 0 { s.at += 1 }
         if sight {
+            if !s.more() { fail bad(s.at, "argument.pos.missing.double", "Expected a coordinate") }
             if s.peek() != '^' {
-                let at = s.at
                 s.at = from
-                fail if s.more() && at < s.line.len() { mixed(at) } else { bad(at, "argument.pos.missing.double", "Expected a coordinate") }
+                fail mixed(from)
             }
             s.at += 1
             out.push(Axis { v: if s.more() && s.peek() != ' ' { s.double()? } else { 0.0 }, from: .Sight })
@@ -215,7 +366,7 @@ priv fn read_place(mut s: Scanner, n: u64, blocks: bool, center: bool) -> Vec<Ax
     move out
 }
 
-priv fn mixed(at: u64) -> Bad { bad(at, "argument.pos.mixed", "Cannot mix world & local coordinates (everything must either use ^ or not)") }
+priv fn mixed(at: u64) -> Bad { bad(at, "argument.pos.mixed", "Cannot mix world and local coordinates (everything must either use ^ or not)") }
 
 priv fn read_axis(mut s: Scanner, block: bool, center: bool) -> Axis fails { Bad } {
     if s.peek() == '^' { fail mixed(s.at) }
@@ -226,9 +377,9 @@ priv fn read_axis(mut s: Scanner, block: bool, center: bool) -> Axis fails { Bad
         s.at += 1
         return Axis { v: if s.more() && s.peek() != ' ' { s.double()? } else { 0.0 }, from: .Here }
     }
-    if block { return Axis { v: s.int()?.to_f64() } }
     let from = s.at
-    let v = if s.peek() == ' ' { 0.0 } else { s.double()? }
+    // Nothing between two spaces is 0.
+    let v = if s.peek() == ' ' { 0.0 } else if block { s.int()?.to_f64() } else { s.double()? }
     // Whole numbers mean a block, not its corner.
     Axis { v: if center && !s.line[from..s.at].contains(".") { v + 0.5 } else { v } }
 }
@@ -247,13 +398,18 @@ priv fn read_rotation(mut s: Scanner) -> Vec<Axis> fails { Bad } {
 
 priv fn read_angle(mut s: Scanner) -> Vec<Axis> fails { Bad } {
     if !s.more() { fail bad(s.at, "argument.angle.incomplete", "Incomplete (expected 1 angle)") }
-    [read_axis(mut s, false, false)?].to_vec()
+    let from: From = if s.peek() == '~' { .Here } else { .World }
+    if from == .Here { s.at += 1 }
+    let v = if s.more() && s.peek() != ' ' { s.float()?.to_f64() } else { 0.0 }
+    if !std.f64.is_finite(v) { fail bad(s.at, "argument.angle.invalid", "Invalid angle") }
+    [Axis { v, from }].to_vec()
 }
 
 /// Where a place is for somebody who stands at `here` and looks by `yaw` and `pitch`, in degrees.
 pub fn resolve(place: [Axis], here: (f64, f64, f64), yaw: f64, pitch: f64) -> (f64, f64, f64) {
     if place.len() == 2 {
         let (x, z) = (place[0], place[1])
+        if x.from == .Sight { return resolve([x, Axis { v: 0.0, from: .Sight }, z], here, yaw, pitch) }
         return (x.after(here.0), here.1, z.after(here.2))
     }
     if place.len() != 3 { return here }
@@ -321,8 +477,11 @@ pub fn Selector.limit(s: Selector) -> Option<u64> {
 
 /// Whether it can find anything but players.
 pub fn Selector.finds_others(s: Selector) -> bool {
-    if !(s.who is .AllEntities | .NearestEntity) { return false }
-    for f in s.filters { if f.name == "type" && !f.not && (f.value == "player" || f.value == "minecraft:player") { return false } }
+    if s.who is .Name(_) | .NearestPlayer | .AllPlayers | .RandomPlayer { return false }
+    for f in s.filters {
+        if f.name == "level" || f.name == "gamemode" || (f.name == "advancements" && f.value != "{}") { return false }
+        if f.name == "type" && !f.not && (f.value == "player" || f.value == "minecraft:player") { return false }
+    }
     true
 }
 
@@ -335,23 +494,23 @@ priv const SORTS: [str; 4] = ["nearest", "furthest", "random", "arbitrary"]
 priv fn read_target(mut s: Scanner, single: bool, players: bool) -> Selector fails { Bad } {
     let from = s.at
     let t = read_selector(mut s)?
-    if single && t.limit() != .Some(1) {
-        s.at = from
-        fail if players { bad(from, "argument.player.toomany", "Only one player is allowed, but the provided selector allows more than one") } else { bad(from, "argument.entity.toomany", "Only one entity is allowed, but the provided selector allows more than one") }
-    }
-    if players && t.finds_others() {
-        s.at = from
-        fail bad(from, "argument.player.entities", "Only players may be affected by this command, but the provided selector includes entities")
-    }
+    if single && t.limit() != .Some(1) { fail too_many(from, players) }
+    if players && t.who != .Self_ && t.finds_others() { fail not_players(from) }
     move t
 }
+
+priv fn too_many(at: u64, players: bool) -> Bad {
+    if players { bad(at, "argument.player.toomany", "Only one player is allowed, but the provided selector allows more than one") } else { bad(at, "argument.entity.toomany", "Only one entity is allowed, but the provided selector allows more than one") }
+}
+
+priv fn not_players(at: u64) -> Bad { bad(at, "argument.player.entities", "Only players may be affected by this command, but the provided selector includes entities") }
 
 /// Reads a name, a UUID or a selector such as `@a[distance=..5,gamemode=!creative]`.
 pub fn read_selector(mut s: Scanner) -> Selector fails { Bad } {
     let from = s.at
     if s.peek() != '@' {
         let v = s.phrase()?
-        if (try ink.Uuid.parse(v)) is .Ok(id) { if v.len() == 36 { return Selector { who: .Uuid(id) } } }
+        if (try ink.Uuid.parse_loose(v)) is .Ok(id) { return Selector { who: .Uuid(id) } }
         if v.is_empty() || v.len() > 16 {
             s.at = from
             fail bad(from, "argument.entity.invalid", "Invalid name or UUID")
@@ -360,8 +519,6 @@ pub fn read_selector(mut s: Scanner) -> Selector fails { Bad } {
     }
     s.at += 1
     if !s.more() { fail bad(s.at, "argument.entity.selector.missing", "Missing selector type") }
-    let end = s.at + 1
-    while end < s.line.len() && !s.line.is_char_boundary(end) { end += 1 }
     let who: Who = match s.peek() {
         'p' => .NearestPlayer,
         'a' => .AllPlayers,
@@ -370,22 +527,22 @@ pub fn read_selector(mut s: Scanner) -> Selector fails { Bad } {
         'e' => .AllEntities,
         'n' => .NearestEntity,
         _ => {
-            let kind = s.line[from..end].clone()
-            s.at = from
-            fail bad_value(from, "argument.entity.selector.unknown", "Unknown selector type '@'", kind)
+            let kind = "@${next_char(mut s)}"
+            fail bad_value(from + 1, "argument.entity.selector.unknown", "Unknown selector type '@'", kind)
         },
     }
-    s.at = end
+    s.at += 1
     let out = Selector { who: move who }
     if s.peek() != '[' { return move out }
     s.at += 1
     s.skip_spaces()
     while s.more() && s.peek() != ']' {
-        out.filters.push(read_filter(mut s)?)
+        s.skip_spaces()
+        let next = read_filter(mut s, out)?
+        out.filters.push(move next)
         s.skip_spaces()
         if s.peek() == ',' {
             s.at += 1
-            s.skip_spaces()
             continue
         }
         if s.peek() != ']' { fail unended(s.at) }
@@ -397,69 +554,102 @@ pub fn read_selector(mut s: Scanner) -> Selector fails { Bad } {
 
 priv fn unended(at: u64) -> Bad { bad(at, "argument.entity.options.unterminated", "Expected end of options") }
 
-priv fn read_filter(mut s: Scanner) -> Filter fails { Bad } {
+/// Whether another option called `name` may follow.
+priv fn Selector.takes(t: Selector, name: str) -> bool {
+    if name == "tag" || name == "nbt" || name == "predicate" { return true }
+    if (name == "limit" || name == "sort") && t.who == .Self_ { return false }
+    for f in t.filters { if f.name == name && !f.leaves_more() { return false } }
+    true
+}
+
+/// Options that rule something out, and tags of types, can be there several times.
+priv fn Filter.leaves_more(f: Filter) -> bool {
+    (f.not && listed(["name", "team", "gamemode", "type"], f.name)) || (f.name == "type" && f.value.starts_with("#"))
+}
+
+priv fn read_filter(mut s: Scanner, t: Selector) -> Filter fails { Bad } {
     let from = s.at
     let name = s.phrase()?
     if !listed(FILTERS, name) {
         s.at = from
         fail bad_value(from, "argument.entity.options.unknown", "Unknown option '@'", name)
     }
+    if !t.takes(name) { fail bad_value(from, "argument.entity.options.inapplicable", "Option '@' isn't applicable here", name) }
     s.skip_spaces()
-    if s.peek() != '=' { fail bad_value(s.at, "argument.entity.options.valueless", "Expected value for option '@'", name) }
+    if s.peek() != '=' { fail bad_value(from, "argument.entity.options.valueless", "Expected value for option '@'", name) }
     s.at += 1
     s.skip_spaces()
-    let not = s.peek() == '!'
+    let start = s.at
+    let not = s.peek() == '!' && listed(["name", "team", "gamemode", "type", "tag", "nbt", "predicate"], name)
     if not {
         s.at += 1
         s.skip_spaces()
+    }
+    // After one that rules something out, only more of those make sense.
+    if !not && !(name == "type" && s.peek() == '#') && listed(["name", "team", "gamemode", "type"], name) {
+        for f in t.filters { if f.name == name { fail bad_value(start, "argument.entity.options.inapplicable", "Option '@' isn't applicable here", name) } }
     }
     let at = s.at
     let value = match name {
         "limit" => {
             let n = s.int()?
-            if n < 1 {
-                s.at = at
-                fail bad(at, "argument.entity.options.limit.toosmall", "Limit must be at least 1")
-            }
+            if n < 1 { fail bad(at, "argument.entity.options.limit.toosmall", "Limit must be at least 1") }
             "$n"
         },
         "x" | "y" | "z" | "dx" | "dy" | "dz" => s.take_number()?,
-        "distance" | "x_rotation" | "y_rotation" => {
-            let _ = read_range(mut s, false)?
+        "x_rotation" | "y_rotation" => {
+            // These go around, from 170 to -170.
+            let _ = read_ends(mut s, "float")?
             s.line[at..s.at].clone()
         },
-        "level" => {
-            let _ = read_range(mut s, true)?
+        "distance" | "level" => {
+            let span = read_range(mut s, if name == "level" { "int" } else { "double" })?
+            if (span.min ?? 0.0) < 0.0 || (span.max ?? 0.0) < 0.0 {
+                fail if name == "level" { bad(at, "argument.entity.options.level.negative", "Level shouldn't be negative") } else { bad(at, "argument.entity.options.distance.negative", "Distance cannot be negative") }
+            }
             s.line[at..s.at].clone()
         },
         "sort" => {
             let v = s.word()
-            if !listed(SORTS, v) {
-                s.at = at
-                fail bad_value(at, "argument.entity.options.sort.irreversible", "Invalid or unknown sort type '@'", v)
-            }
+            if !listed(SORTS, v) { fail bad_value(at, "argument.entity.options.sort.irreversible", "Invalid or unknown sort type '@'", v) }
             move v
         },
         "gamemode" => {
             let v = s.word()
-            if !listed(GAME_MODES, v) {
-                s.at = at
-                fail bad_value(at, "argument.entity.options.mode.invalid", "Invalid or unknown game mode '@'", v)
-            }
+            if !listed(GAME_MODES, v) { fail bad_value(start, "argument.entity.options.mode.invalid", "Invalid or unknown game mode '@'", v) }
             move v
         },
         "name" => s.phrase()?,
         "team" | "tag" => s.word(),
         "type" => read_tag_key(mut s)?,
         "predicate" => s.key()?,
+        "nbt" => {
+            let _ = s.compound()?
+            s.line[at..s.at].clone()
+        },
         _ => {
-            // Maps in braces.
-            if s.peek() != '{' { s.expect('{')? }
-            let _ = s.enclosed("argument.entity.options.unterminated", "Expected end of options")?
+            read_entries(mut s, name == "scores", true)?
             s.line[at..s.at].clone()
         },
     }
     Filter { name: move name, value: move value, not }
+}
+
+/// The braces of `scores={a=1..,b=3}` or `advancements={a=true,b={c=false}}`.
+priv fn read_entries(mut s: Scanner, scores: bool, outer: bool) fails { Bad } {
+    s.expect('{')?
+    s.skip_spaces()
+    while s.more() && s.peek() != '}' {
+        s.skip_spaces()
+        let _ = if scores || !outer { s.word() } else { s.key()? }
+        s.skip_spaces()
+        s.expect('=')?
+        s.skip_spaces()
+        if scores { let _ = read_range(mut s, "int")? } else if outer && s.peek() == '{' { read_entries(mut s, false, false)? } else { let _ = s.bool()? }
+        s.skip_spaces()
+        if s.peek() == ',' { s.at += 1 }
+    }
+    s.expect('}')?
 }
 
 priv fn Scanner.take_number(mut s: Scanner) -> str fails { Bad } {

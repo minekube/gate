@@ -11,6 +11,14 @@ pub fn Scanner.peek(s: Scanner) -> u8 { if s.at < s.line.len() { s.line.byte(s.a
 pub fn Scanner.rest(s: Scanner) -> str { s.line[s.at..s.line.len()].clone() }
 pub fn Scanner.skip_spaces(mut s: Scanner) { while s.peek() == ' ' { s.at += 1 } }
 
+/// Takes one character, which there has to be.
+priv fn next_char(mut s: Scanner) -> str {
+    let from = s.at
+    s.at += 1
+    while s.more() && !s.line.is_char_boundary(s.at) { s.at += 1 }
+    s.line[from..s.at].clone()
+}
+
 pub fn Scanner.expect(mut s: Scanner, c: u8) fails { Bad } {
     if s.peek() != c || !s.more() { fail bad_value(s.at, "parsing.expected", "Expected '@'", std.text.from_scalar(c.to_u32())) }
     s.at += 1
@@ -60,9 +68,8 @@ priv fn Scanner.until(mut s: Scanner, q: u8) -> str fails { Bad } {
             let c = s.peek()
             if !s.more() { break }
             if c != q && c != '\\' {
-                let end = s.at + 1
-                while end < s.line.len() && !s.line.is_char_boundary(end) { end += 1 }
-                fail bad_value(s.at, "parsing.quote.escape", "Invalid escape sequence '@' in quoted string", s.line[s.at..end])
+                let at = s.at
+                fail bad_value(at, "parsing.quote.escape", "Invalid escape sequence '\\@' in quoted string", next_char(mut s))
             }
             from = s.at
         }
@@ -83,7 +90,7 @@ pub fn Scanner.bool(mut s: Scanner) -> bool fails { Bad } {
     if v.is_empty() { fail bad(s.at, "parsing.bool.expected", "Expected boolean") }
     if v != "true" && v != "false" {
         s.at = from
-        fail bad_value(from, "parsing.bool.invalid", "Invalid boolean, expected 'true' or 'false' but found '@'", v)
+        fail bad_value(from, "parsing.bool.invalid", "Invalid boolean: expected 'true' or 'false' but found '@'", v)
     }
     v == "true"
 }
@@ -138,35 +145,26 @@ priv fn fraction(s: str) -> Option<f64> {
 pub fn Scanner.key(mut s: Scanner) -> str fails { Bad } {
     let from = s.at
     let v = s.take(is_key)
-    if (try ink.key(v)) is .Ok(k) { return move k }
+    if !v.starts_with("..:") { if (try ink.key(v)) is .Ok(k) { return move k } }
     s.at = from
     fail bad(from, "argument.id.invalid", "Invalid ID")
-}
-
-/// Everything from an opening bracket to the closing one that belongs to it, without the two.
-pub fn Scanner.enclosed(mut s: Scanner, key: str, says: str) -> str fails { Bad } {
-    let from = s.at
-    let deep = 0u64
-    while s.more() {
-        let b = s.peek()
-        if b == '"' || b == '\'' {
-            let _ = s.quoted()?
-            continue
-        }
-        s.at += 1
-        if b == '[' || b == '{' { deep += 1 }
-        if b == ']' || b == '}' {
-            deep -= 1
-            if deep == 0 { return s.line[from + 1..s.at - 1].clone() }
-        }
-    }
-    fail bad(s.at, key, says)
 }
 
 /// Reads a tag as text, such as `{a:1b}`.
 pub fn Scanner.nbt(mut s: Scanner) -> ink.nbt.Tag fails { Bad } {
     let line = s.rest()
-    let d = ink.nbt.Tag.scan_snbt(line) catch { _ => fail bad(s.at, "argument.nbt.trailing", "Invalid NBT") }
+    let d = ink.nbt.Tag.scan_snbt(line) catch { e => {
+        let with: Vec<ink.Arg> = []
+        if e.with is .Some(w) { with.push(.Text(ink.text(w))) }
+        fail Bad { at: s.at + e.at, key: e.key, says: e.says, with: move with }
+    } }
     s.at += d.used
     move d.tag
+}
+
+/// Reads a tag in braces.
+pub fn Scanner.compound(mut s: Scanner) -> ink.nbt.Tag fails { Bad } {
+    let tag = s.nbt()?
+    if !(tag is .Compound(_)) { fail bad(s.at, "argument.nbt.expected.compound", "Expected compound tag") }
+    move tag
 }

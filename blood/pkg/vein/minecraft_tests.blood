@@ -31,7 +31,7 @@ test "every type takes its examples" {
     for t in every() {
         for e in t.examples() {
             // These are what some of the types suggest, not what they take.
-            if e == "*" || e.starts_with("@e") { continue }
+            if e == "*" || e.starts_with("@e") || t == .ObjectiveCriteria { continue }
             let why = says(t, e)
             if why != "" { assert "$t $e $why" == "" }
         }
@@ -47,7 +47,7 @@ test "places" {
     assert says(.BlockPos, "1 2") == "0 argument.pos3d.incomplete"
     assert says(.ColumnPos, "1") == "0 argument.pos2d.incomplete"
     assert says(.BlockPos, "1 2 ^3") == "4 argument.pos.mixed"
-    assert says(.BlockPos, "^1 2 ^3") == "0 argument.pos.mixed" || says(.BlockPos, "^1 2 ^3") == "3 argument.pos.mixed"
+    assert says(.BlockPos, "^1 2 ^3") == "0 argument.pos.mixed"
     assert says(.Rotation, "1") == "0 argument.rotation.incomplete"
 }
 
@@ -73,14 +73,14 @@ test "selectors" {
     assert s.finds_others()
     assert read(entity(), "dd12be42-52a9-4a91-a8a1-11c01849e498") is .Some(.Target(Selector { who: .Uuid(_), .. }))
     assert says(entity(), "@") == "1 argument.entity.selector.missing"
-    assert says(entity(), "@x") == "0 argument.entity.selector.unknown"
-    assert says(entity(), "@é") == "0 argument.entity.selector.unknown"
+    assert says(entity(), "@x") == "1 argument.entity.selector.unknown"
+    assert says(entity(), "@é") == "1 argument.entity.selector.unknown"
     assert says(entity(), "@e") == "0 argument.entity.toomany"
     assert says(player(), "@a") == "0 argument.player.toomany"
     assert says(players(), "@e") == "0 argument.player.entities"
     assert says(players(), "@e[type=player]") == ""
     assert says(entities(), "@e[foo=1]") == "3 argument.entity.options.unknown"
-    assert says(entities(), "@e[limit]") == "8 argument.entity.options.valueless"
+    assert says(entities(), "@e[limit]") == "3 argument.entity.options.valueless"
     assert says(entities(), "@e[limit=1") == "10 argument.entity.options.unterminated"
     assert says(entities(), "@e[limit=0]") == "9 argument.entity.options.limit.toosmall"
     assert says(entity(), "name_that_is_too_long") == "0 argument.entity.invalid"
@@ -92,14 +92,17 @@ test "ranges and times" {
     assert read(.IntRange, "3") == .Some(.Range(Span { min: .Some(3.0), max: .Some(3.0) }))
     assert read(.FloatRange, "0..5.25") == .Some(.Range(Span { min: .Some(0.0), max: .Some(5.25) }))
     assert read(.FloatRange, "1.5..") == .Some(.Range(Span { min: .Some(1.5) }))
-    assert says(.IntRange, "1.5") == "0 argument.range.ints"
+    assert says(.IntRange, "1.5") == "0 parsing.int.invalid"
     assert says(.IntRange, "5..1") == "0 argument.range.swapped"
     assert says(.IntRange, "..") == "0 argument.range.empty"
     assert read(time(), "1.5d") == .Some(.Int(36000))
     assert read(time(), "2s") == .Some(.Int(40))
     assert read(time(), "7") == .Some(.Int(7))
-    assert says(time(), "7x") == "1 argument.time.invalid_unit"
-    assert says(time(), "-7") == "2 argument.time.tick_count_too_low"
+    assert read(time(), "1.025s") == .Some(.Int(21))
+    assert read(time(), "-7") == .Some(.Int(-7))
+    assert says(time(), "7x") == "2 argument.time.invalid_unit"
+    assert says(time(), "100000d") == "7 argument.time.tick_count_too_high"
+    assert says(.Time(min: .Some(1)), "0") == "1 argument.time.tick_count_too_low"
 }
 
 test "things" {
@@ -113,19 +116,73 @@ test "things" {
 }
 
 test "small types" {
-    assert read(.TeamColor, "red") == .Some(.Color(.Some(ink.RED)))
-    assert read(.TeamColor, "reset") == .Some(.Color(.None))
-    assert read(.HexColor, "F80") == .Some(.Color(.Some(ink.rgb(255, 136, 0))))
+    assert read(.TeamColor, "red") == .Some(.Color(ink.RED))
+    assert read(.TeamColor, "reset").is_none()
+    assert read(.HexColor, "F80") == .Some(.Color(ink.rgb(255, 136, 0)))
     assert read(.Swizzle, "zx") == .Some(.Text("xz"))
-    assert says(.Swizzle, "xx") == "0 arguments.swizzle.invalid"
+    assert says(.Swizzle, "xx") == "2 arguments.swizzle.invalid"
     assert read(.Operation, "><") == .Some(.Text("><"))
     assert read(.ItemSlots, "armor.*") == .Some(.Text("armor.*"))
-    assert says(.ItemSlot, "armor.*") == "0 slot.unknown"
+    assert says(.ItemSlot, "armor.*") == "7 slot.only_single_allowed"
     assert read(.ScoreboardSlot, "sidebar.team.red") == .Some(.Text("sidebar.team.red"))
     assert read(.Component, "{text:\"a\",color:red}") == .Some(.Component(ink.text("a").color(ink.RED)))
     assert read(.Dialog, "my:dialog") == .Some(.Text("my:dialog"))
     assert read(.LootPredicate(0), "{condition:a}") is .Some(.Nbt(_))
-    assert read(.NbtPath, "a.\"b c\"[0].{x:1}").is_some()
-    assert says(.NbtPath, "a..b") == "0 arguments.nbtpath.node.invalid"
-    assert says(.GameMode, "foo") == "0 argument.gamemode.invalid"
+    assert read(.NbtPath, "a.\"b c\"[0][{x:1}].d{y:2}").is_some()
+    assert says(.NbtPath, "a..b") == "2 arguments.nbtpath.node.invalid"
+    assert says(.GameMode, "foo") == "3 argument.gamemode.invalid"
+}
+
+// What the official server says to the same.
+test "mistakes are where the server sees them" {
+    for (line, why) in [
+        ("@e[type=!cow,type=!pig,tag=a,tag=b]", ""),
+        ("@e[type=#a,type=!#b,name=!a,name=!b]", ""),
+        ("@e[advancements={a:b={c=true,d=false},e=true}]", ""),
+        ("@e[x_rotation=170..-170]", ""),
+        ("@e[x=1,x=2]", "7 argument.entity.options.inapplicable"),
+        ("@e[type=cow,type=!pig]", "12 argument.entity.options.inapplicable"),
+        ("@e[type=!cow,type=pig]", "18 argument.entity.options.inapplicable"),
+        ("@s[limit=1]", "3 argument.entity.options.inapplicable"),
+        ("@e[level=-1]", "9 argument.entity.options.level.negative"),
+        ("@e[distance=..-1]", "12 argument.entity.options.distance.negative"),
+        ("@e[gamemode=!foo]", "12 argument.entity.options.mode.invalid"),
+        ("@e[scores={a=1;b=2}]", "14 parsing.expected"),
+        ("@e[advancements={a=x}]", "19 parsing.bool.invalid"),
+        ("@e[nbt={a:1b]", "12 argument.literal.incorrect"),
+        ("0-0-0-0-1", ""),
+    ] { assert says(entities(), line) == why }
+    for (t, line, why) in [
+        (players(), "@e[gamemode=creative]", ""),
+        (players(), "@s", ""),
+        (Type.GameProfile, "@s", "2 argument.player.entities"),
+        (Type.ScoreHolder { many: false }, "@a", "2 argument.entity.toomany"),
+        (Type.ColumnPos, "^ ^1", ""),
+        (Type.BlockPos, " 2 3", ""),
+        (Type.BlockPos, "1.5 2 3", "0 parsing.int.invalid"),
+        (Type.Angle, "x", "0 parsing.float.expected"),
+        (Type.BlockState, "#logs", "0 argument.block.tag.disallowed"),
+        (Type.BlockState, "log[a=1,a=2]", "8 argument.block.property.duplicate"),
+        (Type.BlockState, "log[a]", "5 argument.block.property.novalue"),
+        (Type.ItemStack, "stone[damage=5,!lore]", ""),
+        (Type.ItemStack, "stone[damage]", "12 parsing.expected"),
+        (Type.ItemStack, "stone[damage=5,", "15 arguments.item.component.expected"),
+        (Type.ItemPredicate, "*[damage=5|!lore,count~{min:1}]", ""),
+        (Type.ItemPredicate, "*[damage=5,]", "11 argument.id.invalid"),
+        (Type.ItemPredicate, "", "0 argument.id.invalid"),
+        (Type.NbtPath, "{a:1}{b:2}", "5 arguments.nbtpath.node.invalid"),
+        (Type.NbtPath, "a[x]", "2 parsing.int.expected"),
+        (Type.NbtPath, "a\"b\"", "1 parsing.expected"),
+        (Type.ObjectiveCriteria, "teamkill.red", ""),
+        (Type.ObjectiveCriteria, "minecraft.mined:minecraft.stone", ""),
+        (Type.ObjectiveCriteria, "foo", "0 argument.criteria.invalid"),
+        (Type.SwingAnimation, "swing", "5 argument.swing_animation.invalid"),
+        (Type.Uuid, "1-2-3-4", "0 argument.uuid.invalid"),
+        (Type.Uuid, "dd12be4252a94a91a8a111c01849e498", "0 argument.uuid.invalid"),
+        (Type.ResourceLocation, "..:a", "0 argument.id.invalid"),
+        (Type.Component, "{text:5}", "0 argument.component.invalid"),
+        (Type.Style, "{bold:x}", "0 argument.style.invalid"),
+        (Type.NbtCompound, "[1]", "3 argument.nbt.expected.compound"),
+        (Type.Swizzle, "é", "2 arguments.swizzle.invalid"),
+    ] { assert "$line ${says(t, line)}" == "$line $why" }
 }

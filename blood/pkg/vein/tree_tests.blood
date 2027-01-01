@@ -46,7 +46,7 @@ priv fn why(t: Tree<Act>, line: str) -> str { match try t.parse(line, all) { .Ok
 
 test "errors point at the mistake" {
     let t = commands()?
-    assert why(t, "party size 9") == "Integer must not be more than 8, found 9 at position 11: ...arty size <--[HERE]"
+    assert why(t, "party size 9") == "Integer must not be more than 8: found 9 at position 11: ...arty size <--[HERE]"
     assert why(t, "party size x") == "Expected integer at position 11: ...arty size <--[HERE]"
     assert why(t, "nope") == "Unknown or incomplete command, see below for error at position 0: <--[HERE]"
     assert why(t, "party") == "Unknown or incomplete command, see below for error at position 5: party<--[HERE]"
