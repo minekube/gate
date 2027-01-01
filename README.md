@@ -21,6 +21,13 @@ Minecraft proxy** server with scalability, flexibility,
 cross-platform compatibility & excellent server version support -
 _written in Go and ready for the cloud!_
 
+<p align="center">
+  <a href="https://github.com/minekube/gate/releases/latest"><img src=".github/assets/get-linux.svg" alt="Download Gate for Linux" width="142"></a>
+  <a href="https://github.com/minekube/gate/releases/latest"><img src=".github/assets/get-macos.svg" alt="Download Gate for macOS" width="142"></a>
+  <a href="https://github.com/minekube/gate/releases/latest"><img src=".github/assets/get-windows.svg" alt="Download Gate for Windows" width="142"></a>
+  <a href="https://github.com/minekube/gate/pkgs/container/gate"><img src=".github/assets/get-container.svg" alt="The container of Gate" width="142"></a>
+</p>
+
 ## [Website & Documentation](https://gate.minekube.com)
 
 **There is a lot to discover on Gate's website.**
