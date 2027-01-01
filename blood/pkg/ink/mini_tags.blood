@@ -1,0 +1,297 @@
+namespace ink
+
+priv fn allows(a: Allowed, s: Standard) -> bool {
+    match a {
+        .All => true,
+        .NoEvents => !(s is .Click | .Hover | .Insertion),
+        .Looks => s is .Color | .Shadow | .Bold | .Italic | .Underlined | .Strikethrough | .Obfuscated | .Font | .Gradient | .Rainbow | .Pride | .Transition | .Newline,
+        .Only(list) => list.contains(s),
+    }
+}
+
+priv fn decoration_of(name: str) -> Option<Decoration> {
+    match name {
+        "bold" | "b" => .Some(.Bold),
+        "italic" | "i" | "em" => .Some(.Italic),
+        "underlined" | "u" => .Some(.Underlined),
+        "strikethrough" | "st" => .Some(.Strikethrough),
+        "obfuscated" | "obf" => .Some(.Obfuscated),
+        _ => .None,
+    }
+}
+
+/// The standard tag that goes by a name.
+priv fn standard_of(name: str) -> Option<Standard> {
+    let plain = std.text.strip_prefix(name, "!") catch { _ => name.clone() }
+    if decoration_of(plain) is .Some(d) {
+        return .Some(match d {
+            .Bold => .Bold,
+            .Italic => .Italic,
+            .Underlined => .Underlined,
+            .Strikethrough => .Strikethrough,
+            .Obfuscated => .Obfuscated,
+        })
+    }
+    match name {
+        "hover" => .Some(.Hover),
+        "click" => .Some(.Click),
+        "color" | "colour" | "c" => .Some(.Color),
+        "shadow" | "!shadow" => .Some(.Shadow),
+        "key" => .Some(.Keybind),
+        "lang" | "translate" | "tr" | "lang_or" | "translate_or" | "tr_or" => .Some(.Translate),
+        "insert" => .Some(.Insertion),
+        "font" => .Some(.Font),
+        "gradient" => .Some(.Gradient),
+        "rainbow" => .Some(.Rainbow),
+        "pride" => .Some(.Pride),
+        "transition" => .Some(.Transition),
+        "reset" => .Some(.Reset),
+        "newline" | "br" => .Some(.Newline),
+        "sel" | "selector" => .Some(.Selector),
+        "score" => .Some(.Score),
+        "nbt" | "data" => .Some(.Nbt),
+        "sprite" => .Some(.Sprite),
+        "head" => .Some(.Head),
+        _ => if color_of(name).is_some() { .Some(.Color) } else { .None },
+    }
+}
+
+priv fn color_of(name: str) -> Option<Color> {
+    match name { "grey" => .Some(GRAY), "dark_grey" => .Some(DARK_GRAY), _ => Color.parse(name) }
+}
+
+priv fn is_on(s: str) -> bool { s == "true" || s == "on" }
+priv fn is_off(s: str) -> bool { s == "false" || s == "off" }
+
+/// The argument at `i`, if there is one.
+priv fn arg(args: [str], i: u64) -> Option<str> { if i < args.len() { .Some(args[i].clone()) } else { .None } }
+
+/// `.None` if the tag is unknown or its arguments make no sense, and it stays text.
+priv fn build_tag(name: str, args: [str], how: Mini, strict: bool, resolve: (str, [str]) -> Option<Tag>) -> Option<Built> {
+    if find_tag(name, args, how, resolve) is .Some(t) { return build_own(t, args, how, strict, resolve) }
+    let kind = standard_of(name)?
+    if !allows(how.allowed, kind) { return .None }
+    build_standard(kind, name, args, how, strict, resolve)
+}
+
+/// Reads an argument that holds MiniMessage itself.
+priv fn read_arg(args: [str], i: u64, how: Mini, strict: bool, resolve: (str, [str]) -> Option<Tag>) -> Option<Text> {
+    if i >= args.len() { return .None }
+    (try read_mini(args[i], how, strict, resolve)).ok()
+}
+
+priv fn build_own(t: Tag, args: [str], how: Mini, strict: bool, resolve: (str, [str]) -> Option<Tag>) -> Option<Built> {
+    let shown: str = match t {
+        .Plain(s) => return .Some(.Insert(text(s))),
+        .Text(x) => return .Some(.Insert(x.clone())),
+        .Around(x) => return .Some(.Around(x.clone())),
+        .Style(s) => return .Some(.Style(s.clone())),
+        .Join(parts) => return .Some(.Around(join(parts, .{
+            separator: read_arg(args, 0, how, strict, resolve),
+            last: read_arg(args, 1, how, strict, resolve),
+            last_of_many: read_arg(args, 2, how, strict, resolve),
+        }))),
+        .Parsed(s) => s.clone(),
+        .Number(v) => {
+            let first = arg(args, 0) ?? ""
+            if arg(args, 1) is .Some(pattern) { write_number(v, pattern, first)? } else if first.contains(".") { write_number(v, first, "en")? } else { write_number(v, NUMBER, first)? }
+        },
+        .Choice(v) => choose(v, arg(args, 0)?)?,
+        .Switch(on) => if args.len() < 2 { return .None } else if on { args[0].clone() } else { args[1].clone() },
+        .Time(at) => write_time(at, arg(args, 0)?)?,
+    }
+    (try read_mini(shown, how, strict, resolve)).ok().map { move x => Built.Around(x) }
+}
+
+priv fn styled(move s: Style) -> Option<Built> { .Some(.Style(move s)) }
+
+priv fn build_standard(kind: Standard, name: str, args: [str], how: Mini, strict: bool, resolve: (str, [str]) -> Option<Tag>) -> Option<Built> {
+    let first = arg(args, 0)
+    match kind {
+        .Color => {
+            let wanted = if name == "color" || name == "colour" || name == "c" { std.text.ascii_lower_str(first?) } else { name.clone() }
+            styled(Style { color: .Some(color_of(wanted)?) })
+        },
+        .Shadow => {
+            if name == "!shadow" {
+                if !args.is_empty() { return .None }
+                 return styled(Style { shadow: .Some(NO_SHADOW) }) }
+            let wanted = std.text.ascii_lower_str(first?)
+            if wanted.starts_with("#") && wanted.len() == 9 { return styled(Style { shadow: .Some(Shadow.parse(wanted)?) }) }
+            let alpha = if arg(args, 1) is .Some(a) { number_of(a)? } else { 0.25 }
+            styled(Style { shadow: .Some(color_of(wanted)?.shadow((alpha.to_f32() * 255.0).to_i32().to_u8())) })
+        },
+        .Bold | .Italic | .Underlined | .Strikethrough | .Obfuscated => {
+            let off = name.starts_with("!")
+            if off && !args.is_empty() { return .None }
+            let d = decoration_of(if off { name[1..name.len()] } else { name })?
+            let s = Style {}
+            s.decorate(d, .Some(!off && !is_off(first ?? "")))
+            styled(move s)
+        },
+        .Font => {
+            let wanted = if arg(args, 1) is .Some(path) { "${first?}:$path" } else { first? }
+            styled(Style { font: .Some(valid_key(wanted)?) })
+        },
+        .Insertion => styled(Style { insertion: .Some(first?) }),
+        .Click => styled(Style { click: .Some(build_click(args)?) }),
+        .Hover => styled(Style { hover: .Some(build_hover(args, how, strict, resolve)?) }),
+        .Gradient | .Transition => {
+            let (colors, phase) = read_gradient(args, if kind == .Transition { 2 } else { 0 })?
+            if kind == .Transition { return styled(Style { color: .Some(transition(colors, phase.to_f32())) }) }
+            let source = "gradient"
+            if colors.len() != 2 || colors[0] != WHITE || colors[1] != BLACK { for c in colors { source.push(":${c.name()}") } }
+            if phase != 0.0 { source.push(":${float_str(phase)}") }
+            .Some(.Paint(gradient(move colors, phase, source)))
+        },
+        .Pride => {
+            let wanted = std.text.ascii_lower_str(first ?? "")
+            let flag = pride_flag(wanted)
+            let phase = if flag.is_some() || wanted.is_empty() { 0.0 } else { number_of(wanted)? }
+            if phase < -1.0 || phase > 1.0 { return .None }
+            .Some(.Paint(gradient(flag ?? pride_flag("pride")?, phase, if wanted.is_empty() { "pride" } else { "pride:$wanted" })))
+        },
+        .Rainbow => {
+            let wanted = first ?? ""
+            let back = wanted.starts_with("!")
+            let digits: str = if back { wanted[1..wanted.len()].clone() } else { wanted }
+            let phase = if digits.is_empty() { 0 } else { whole_of(digits)? }
+            .Some(.Paint(Paint { kind: .Rainbow { back, phase: phase.to_f64() / 10.0 }, source: if back { if phase == 0 { "rainbow:!" } else { "rainbow:!$phase" } } else if phase == 0 { "rainbow" } else { "rainbow:$phase" } }))
+        },
+        .Keybind => .Some(.Around(keybind(first?))),
+        .Translate => {
+            let or = name.ends_with("_or")
+            let with: Vec<Arg> = []
+            for i in (if or { 2u64 } else { 1 })..args.len() { with.push(.Text(read_arg(args, i, how, strict, resolve)?)) }
+            .Some(.Around(of(.Translate { key: first?, fallback: if or { .Some(arg(args, 1)?) } else { .None }, with: move with })))
+        },
+        .Selector => {
+            let separator: Option<Box<Text>> = if args.len() > 1 { .Some(Box.new(read_arg(args, 1, how, strict, resolve)?)) } else { .None }
+            .Some(.Around(of(.Selector { pattern: first?, separator: move separator })))
+        },
+        .Score => .Some(.Around(of(.Score { name: first?, objective: arg(args, 1)?, value: arg(args, 2) }))),
+        .Nbt => {
+            let from = match std.text.ascii_lower_str(first?) {
+                "block" => Source.Block(block_pos(arg(args, 1)?)?),
+                "entity" => Source.Entity(arg(args, 1)?),
+                "storage" => Source.Storage(valid_key(arg(args, 1)?)?),
+                _ => return .None,
+            }
+            let l = Lookup { path: arg(args, 2)?, from: move from }
+            if arg(args, 3) is .Some(a) {
+                l.interpret = std.text.eq_ignore_ascii_case(a, "interpret")
+                if !l.interpret {
+                    l.separator = .Some(Box.new(read_arg(args, 3, how, strict, resolve)?))
+                    l.interpret = std.text.eq_ignore_ascii_case(arg(args, 4) ?? "", "interpret")
+                }
+            }
+            .Some(.Around(of(.Nbt(move l))))
+        },
+        .Sprite => {
+            let second = arg(args, 1)
+            let atlas = if second.is_some() { valid_key(first?)? } else { BLOCKS }
+            .Some(.Insert(sprite_of(atlas, valid_key(second ?? first?)?)))
+        },
+        .Head => .Some(.Insert(head(build_head(args)?))),
+        .Newline => .Some(.Insert(newline())),
+        .Reset => .Some(.Reset),
+    }
+}
+
+priv fn valid_key(s: str) -> Option<str> { (try key(s)).ok() }
+priv fn number_of(s: str) -> Option<f64> { (try std.num.parse_f64(s)).ok() }
+priv fn whole_of(s: str) -> Option<i32> { (try std.num.parse_i32(std.text.strip_prefix(s, "+") catch { _ => s.clone() })).ok() }
+
+/// A position such as `1 ~2 ~` or `^ ^ ^5`, written evenly.
+priv fn block_pos(s: str) -> Option<str> {
+    let out: Vec<str> = []
+    let local = 0u64
+    for p in s.trim().split(" ") {
+        if p.starts_with("^") {
+            local += 1
+            let v = number_of(if p.len() == 1 { "0" } else { p[1..p.len()] })?
+            out.push("^${float_str(v)}")
+        } else {
+            let relative = p.starts_with("~")
+            let digits: str = if relative { p[1..p.len()].clone() } else { p.clone() }
+            if digits.is_empty() && !relative { return .None }
+            let v = if digits.is_empty() { 0 } else { whole_of(digits)? }
+            out.push(if relative { "~$v" } else { "$v" })
+        }
+    }
+    if out.len() != 3 || (local != 0 && local != 3) { .None } else { .Some(std.text.join(out, " ")) }
+}
+
+/// A fraction as Java writes it, with at least one digit after the point.
+priv fn float_str(v: f64) -> str {
+    let s = "$v"
+    if s.contains(".") || s.contains("e") || s.contains("n") { s } else { "$s.0" }
+}
+
+priv fn build_click(args: [str]) -> Option<Click> {
+    let value = arg(args, 1)?
+    match std.text.ascii_lower_str(arg(args, 0)?) {
+        "open_url" => if is_url(value) { .Some(.OpenUrl(move value)) } else { .None },
+        "open_file" => .Some(.OpenFile(move value)),
+        "run_command" => .Some(.Run(move value)),
+        "suggest_command" => .Some(.Suggest(move value)),
+        "copy_to_clipboard" => .Some(.Copy(move value)),
+        "change_page" => {
+            let page = whole_of(value)?
+            if page < 1 { .None } else { .Some(.Page(page)) }
+        },
+        "custom" => {
+            let payload: Option<ink.nbt.Tag> = if arg(args, 2) is .Some(p) { .Some((try ink.nbt.Tag.from_snbt(p)).ok()?) } else { .None }
+            .Some(.Custom { id: valid_key(value)?, payload: move payload })
+        },
+        _ => .None,
+    }
+}
+
+/// Whether clients read a link. Newer ones leave the server over one they cannot.
+priv fn is_url(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b <= ' ' || b == 0x7f || (b < 0x80 && "\"<>\\^`{|}".contains(s[i..i + 1])) { return false }
+        if b == '%' && !(i + 2 < s.len() && hex_digit(s.byte(i + 1)).is_some() && hex_digit(s.byte(i + 2)).is_some()) { return false }
+    }
+    true
+}
+
+priv fn build_hover(args: [str], how: Mini, strict: bool, resolve: (str, [str]) -> Option<Tag>) -> Option<Hover> {
+    let value = arg(args, 1)?
+    match arg(args, 0)? {
+        "show_text" => .Some(.Text(Box.new(read_arg(args, 1, how, strict, resolve)?))),
+        "show_entity" => {
+            let id = (try Uuid.parse(arg(args, 2)?)).ok()?
+            let named: Option<Box<Text>> = if args.len() > 3 { .Some(Box.new(read_arg(args, 3, how, strict, resolve)?)) } else { .None }
+            .Some(.Entity(Entity { kind: valid_key(value)?, id, name: move named }))
+        },
+        "show_item" => {
+            let i = Item { id: valid_key(value)?, count: if arg(args, 2) is .Some(n) { whole_of(n)? } else { 1 } }
+            if arg(args, 3) is .Some(t) {
+                if t.starts_with("{") { return .Some(.Item(Item { tag: .Some(t), ..i })) }
+                let n = 3u64
+                while n < args.len() {
+                    i.components.push(ItemPart { name: valid_key(args[n])?, value: .Some((try ink.nbt.Tag.from_snbt(arg(args, n + 1)?)).ok()?) })
+                    n += 2
+                }
+            }
+            .Some(.Item(move i))
+        },
+        _ => .None,
+    }
+}
+
+priv fn build_head(args: [str]) -> Option<Head> {
+    if args.is_empty() { return .Some(Head {}) }
+    if args.len() > 2 { return .None }
+    if args.len() == 1 && (is_on(args[0]) || is_off(args[0])) { return .Some(Head { hat: is_on(args[0]) }) }
+    let hat = args.len() == 1 || !is_off(args[1])
+    if (try Uuid.parse(args[0])) is .Ok(id) { if args[0].len() == 36 { return .Some(Head { id: .Some(id), hat }) } }
+    if args[0].contains("/") { if valid_key(args[0]) is .Some(t) { return .Some(Head { texture: .Some(t), hat }) } }
+    let name = args[0].trim()
+    if name.len() > 16 { return .None }
+    for i in 0..name.len() { if name.byte(i) < '!' || name.byte(i) > '~' { return .None } }
+    .Some(Head { name: .Some(move name), hat })
+}
