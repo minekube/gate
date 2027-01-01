@@ -61,3 +61,46 @@ test "JSON and back" {
     assert Tag.from_json(json)?.to_json() == json
     assert Tag.from_json("{\"a\":null}")? == .Compound([])
 }
+
+// What the official server makes of the same.
+test "SNBT the way commands read it" {
+    for (from, to, used) in [
+        ("1 b", "1b", 3u64),
+        ("1e5", "100000.0d", 3),
+        ("1e", "1", 1),
+        ("1.5_", "1.0d", 2),
+        ("0b11111111b", "-1b", 11),
+        ("0x80ub", "-128b", 6),
+        ("True x", "1b", 4),
+        ("_1", "\"_1\"", 2),
+        ("{1:2,-a:3}", "{1:2,-a:3}", 10),
+        ("{a:1,a:2}", "{a:2}", 9),
+        ("[ L ; 1b , 2 ]", "[L;1L,2L]", 14),
+        ("\"\\ud83d\\ude00\"", "\"😀\"", 14),
+        ("uuid(\"0-0-0-0-1\")", "[I;0,0,0,1]", 17),
+    ] {
+        let d = Tag.scan_snbt(from)?
+        assert d.tag.to_snbt() == to && d.used == used
+    }
+    for (line, why) in [
+        ("", "0 Expected a valid unquoted string"),
+        ("300b", "4 Failed to parse number 'Value out of range. Value:\"300\" Radix:10'"),
+        ("-1ub", "4 Expected a non-negative number"),
+        ("-a", "2 Expected literal ("),
+        ("0x", "2 Expected a hexadecimal number"),
+        ("01", "2 Expected literal ."),
+        ("foo(1,2)", "8 No such operation 'foo/2'"),
+        ("[I;1L]", "6 Invalid array element type"),
+        ("[", "1 Expected literal B"),
+        ("{a 1}", "3 Expected literal :"),
+        ("{\"\":a}", "5 Expected literal ("),
+        ("\"a", "2 Invalid string contents"),
+        ("\"\\q\"", "2 Expected literal b"),
+        ("\"\\u00g0\"", "3 Expected a character literal of length 4"),
+    ] {
+        let got = match try Tag.scan_snbt(line) { .Ok(_) => "", .Err(e) => "${e.at} ${e.says}" }
+        assert "$line $got" == "$line $why"
+    }
+    // Texts are read more loosely.
+    assert Tag.from_snbt("{a:300b,b:-x,c:01}")?.to_snbt() == "{a:\"300b\",b:\"-x\",c:\"01\"}"
+}

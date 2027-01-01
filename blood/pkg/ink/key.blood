@@ -38,6 +38,20 @@ pub fn Uuid.parse(s: str) -> Uuid fails { BadUuid } {
     }
 }
 
+/// Five groups of hex digits that may leave out leading zeros, such as `0-0-0-0-1`, as commands take them.
+pub fn Uuid.parse_loose(s: str) -> Uuid fails { BadUuid } {
+    let v: Vec<u64> = []
+    for group in s.split("-") {
+        if group.is_empty() || group.len() > 16 || v.len() == 5 { fail BadUuid {} }
+        v.push(std.num.parse_u64_radix(group, 16) catch { _ => fail BadUuid {} })
+    }
+    if v.len() != 5 || s.len() > 36 { fail BadUuid {} }
+    Uuid {
+        hi: ((v[0] & 0xffffffff) << 32) | ((v[1] & 0xffff) << 16) | (v[2] & 0xffff),
+        lo: ((v[3] & 0xffff) << 48) | (v[4] & 0xffffffffffff),
+    }
+}
+
 pub fn Uuid.dashed(u: Uuid) -> str {
     let b = std.bytes.Bytes.new()
     b.push_u64_be(u.hi)
