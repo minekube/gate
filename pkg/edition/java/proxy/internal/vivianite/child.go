@@ -210,6 +210,7 @@ func (c *child) run(ready func(map[string]string)) error {
 		}
 	}}
 	cmd := exec.CommandContext(ctx, c.path, "--config", file)
+	cmd.Env = telemetryEnv(os.Environ())
 	cmd.Stdout, cmd.Stderr = output, output // The same one, so it is never written to at the same time
 	cmd.Cancel = func() error { return program.AskToStop(cmd.Process) }
 	cmd.WaitDelay = c.timing.shutdown
