@@ -1,0 +1,224 @@
+namespace vein
+
+/// A node and the part of the line it read.
+@derive(Copy, Eq, Show)
+pub struct Step { pub node: u64, pub from: u64, pub to: u64 }
+
+@derive(Eq, Show)
+pub struct Argument { pub name: str, pub value: Value, pub from: u64, pub to: u64 }
+
+/// The arguments of a command.
+@derive(Eq, Show)
+pub struct Args { pub list: Vec<Argument> = [] }
+
+/// What was read up to the end or to a redirect.
+@derive(Eq, Show)
+pub struct Stage {
+    /// The node whose children come first.
+    pub root: u64,
+    pub from: u64,
+    pub to: u64,
+    pub steps: Vec<Step> = [],
+    pub args: Args = .{},
+    /// The last node, if something runs there.
+    pub runs: Option<u64> = .None,
+}
+
+/// How far a line could be read.
+@derive(Eq, Show)
+pub struct Reading {
+    pub line: str,
+    /// Where it stopped.
+    pub at: u64,
+    /// The first, and one more for each redirect.
+    pub stages: Vec<Stage>,
+    /// Why no node took the rest, by the number of the node.
+    pub bads: Vec<(u64, Bad)>,
+}
+
+/// A command that is ready to run.
+pub struct Found<C> {
+    pub runs: C,
+    /// Its node.
+    pub node: u64,
+    pub args: Args,
+    /// The redirects on the way to it.
+    pub before: Vec<Passed<C>>,
+}
+
+/// A redirect that a command went through.
+pub struct Passed<C> { pub via: Option<C>, pub forks: bool, pub args: Args }
+
+/// Reads as much of a line as fits. `may` tells who reads it by permission.
+pub fn Tree.read<C>(t: Tree<C>, line: str, may: str -> bool) -> Reading {
+    let s = Scanner.new(line)
+    let p = t.follow(0, mut s, Stage { root: 0, from: 0, to: 0 }, 0, may)
+    Reading { line: line.clone(), at: p.at, stages: p.stages, bads: p.bads }
+}
+
+/// Everybody may do everything.
+pub fn all(permission: str) -> bool { true }
+
+priv struct Part { at: u64, stages: Vec<Stage>, bads: Vec<(u64, Bad)> = [] }
+
+/// More redirects than this nobody writes.
+priv const MAX_STAGES: u64 = 512
+
+priv fn Tree.follow<C>(t: Tree<C>, node: u64, mut s: Scanner, move so_far: Stage, deep: u64, may: str -> bool) -> Part {
+    let from = s.at
+    let best: Option<Part> = .None
+    let bads: Vec<(u64, Bad)> = []
+    for c in t.relevant(node, s) {
+        if !usable(t, c, may) { continue }
+        s.at = from
+        let value: Option<Value> = match t.nodes[c].kind {
+            .Argument(of) => {
+                let v = of.read(mut s) catch { e => {
+                    bads.push((c, e))
+                    continue
+                } }
+                .Some(v)
+            },
+            _ => {
+                s.at += t.nodes[c].name.len()
+                .None
+            },
+        }
+        if s.more() && s.peek() != ' ' {
+            bads.push((c, bad(s.at, "command.expected.separator", "Expected whitespace to end one argument, but found trailing data")))
+            continue
+        }
+        let stage = so_far.clone()
+        stage.steps.push(Step { node: c, from, to: s.at })
+        stage.to = std.num.max(stage.to, s.at)
+        if value is .Some(v) { stage.args.put(Argument { name: t.nodes[c].name.clone(), value: v, from, to: s.at }) }
+        stage.runs = if t.nodes[c].runs.is_some() { .Some(c) } else { .None }
+        let redirect = t.nodes[c].redirect
+        let part = if redirect is .Some(r) {
+            if !s.more() || deep == MAX_STAGES {
+                Part { at: s.at, stages: [stage] }
+            } else {
+                s.at += 1
+                let p = t.follow(r, mut s, Stage { root: r, from: s.at, to: s.at }, deep + 1, may)
+                let stages: Vec<Stage> = [stage]
+                for next in move p.stages { stages.push(next) }
+                // Nothing else is tried once a redirect fits.
+                return Part { at: p.at, stages, bads: p.bads }
+            }
+        } else if s.at + 1 < s.line.len() {
+            s.at += 1
+            t.follow(c, mut s, stage, deep, may)
+        } else {
+            Part { at: s.at, stages: [stage] }
+        }
+        let better = if best is .Some(b) { part.beats(b, s.line.len()) } else { true }
+        if better { best = .Some(part) }
+    }
+    if best is .Some(b) { return move b }
+    Part { at: from, stages: [so_far], bads }
+}
+
+/// Whether it read the whole line, or failed less, where the other did not.
+priv fn Part.beats(p: Part, other: Part, end: u64) -> bool {
+    if (p.at == end) != (other.at == end) { return p.at == end }
+    p.bads.is_empty() && !other.bads.is_empty()
+}
+
+priv fn Args.put(mut a: Args, move arg: Argument) {
+    for i in 0..a.list.len() {
+        if a.list[i].name == arg.name {
+            a.list[i] = arg
+            return
+        }
+    }
+    a.list.push(arg)
+}
+
+/// The nodes that could take what comes next: the word that stands there, or else the arguments.
+priv fn Tree.relevant<C>(t: Tree<C>, node: u64, s: Scanner) -> Vec<u64> {
+    let end = s.at
+    while end < s.line.len() && s.line.byte(end) != ' ' { end += 1 }
+    let arguments: Vec<u64> = []
+    for c in t.nodes[node].children {
+        match t.nodes[c].kind {
+            .Literal => if t.nodes[c].name == s.line[s.at..end] { return [c].to_vec() },
+            _ => arguments.push(c),
+        }
+    }
+    move arguments
+}
+
+/// Whether those that `may` tells of may use a node.
+priv fn usable<C>(t: Tree<C>, node: u64, may: str -> bool) -> bool {
+    if t.nodes[node].needs is .Some(p) { may(p) } else { true }
+}
+
+/// Finds the command that a line runs.
+pub fn Tree.parse<C: std.Clone>(t: Tree<C>, line: str, may: str -> bool) -> Found<C> fails { Bad } {
+    let r = t.read(line, may)
+    if r.at < line.len() {
+        if r.bads.len() == 1 { fail r.bads[0].1.clone() }
+        if r.stages[0].from == r.stages[0].to { fail unknown_command(r.at) }
+        fail bad(r.at, "command.unknown.argument", "Incorrect argument for command")
+    }
+    let before: Vec<Passed<C>> = []
+    let last = r.stages.len() - 1
+    for i in 0..last {
+        let step = r.stages[i].steps[r.stages[i].steps.len() - 1]
+        before.push(Passed { via: t.nodes[step.node].via.clone(), forks: t.nodes[step.node].forks, args: r.stages[i].args.clone() })
+    }
+    let node = r.stages[last].runs ?? fail unknown_command(r.at)
+    let runs = t.nodes[node].runs.clone() ?? fail unknown_command(r.at)
+    Found { runs, node, args: r.stages[last].args.clone(), before }
+}
+
+priv fn unknown_command(at: u64) -> Bad { bad(at, "command.unknown.command", "Unknown or incomplete command, see below for error") }
+
+/// Runs a command for `who`, or for whomever its redirects turn that into. `via` tells who that is, and
+/// `run` how much came of it. Once a redirect forks, one that fails does not stop the others.
+pub fn Found.run<C, S: std.Clone, E>(f: Found<C>, who: S, via: (C, Args, S) -> Result<Vec<S>, E>, run: (C, Args, S) -> Result<i64, E>) -> Result<i64, E> {
+    let forked = false
+    let all: Vec<S> = [who.clone()]
+    for p in f.before {
+        forked = forked || p.forks
+        if p.via is .Some(v) {
+            let next: Vec<S> = []
+            for one in all {
+                match via(v, p.args, one) {
+                    .Ok(more) => { for m in more { next.push(m.clone()) } },
+                    .Err(e) => if !forked { return .Err(e) },
+                }
+            }
+            all = next
+        }
+    }
+    let sum = 0
+    for one in all {
+        match run(f.runs, f.args, one) {
+            .Ok(n) => sum += if forked { 1 } else { n },
+            .Err(e) => if !forked { return .Err(e) },
+        }
+    }
+    .Ok(sum)
+}
+
+// What the arguments say
+
+pub fn Args.get(a: Args, name: str) -> Option<Value> {
+    for x in a.list { if x.name == name { return .Some(x.value.clone()) } }
+    .None
+}
+
+pub fn Args.has(a: Args, name: str) -> bool { a.get(name).is_some() }
+pub fn Args.bool(a: Args, name: str) -> Option<bool> { if a.get(name) is .Some(.Bool(v)) { .Some(v) } else { .None } }
+pub fn Args.int(a: Args, name: str) -> Option<i64> { if a.get(name) is .Some(.Int(v)) { .Some(v) } else { .None } }
+pub fn Args.float(a: Args, name: str) -> Option<f64> { if a.get(name) is .Some(.Float(v)) { .Some(v) } else { .None } }
+/// A word, a text, a key, or anything else that is one of a list.
+pub fn Args.text(a: Args, name: str) -> Option<str> { if a.get(name) is .Some(.Text(v)) { .Some(move v) } else { .None } }
+pub fn Args.target(a: Args, name: str) -> Option<Selector> { if a.get(name) is .Some(.Target(v)) { .Some(move v) } else { .None } }
+pub fn Args.place(a: Args, name: str) -> Option<Vec<Axis>> { if a.get(name) is .Some(.Place(v)) { .Some(move v) } else { .None } }
+pub fn Args.component(a: Args, name: str) -> Option<ink.Text> { if a.get(name) is .Some(.Component(v)) { .Some(move v) } else { .None } }
+pub fn Args.nbt(a: Args, name: str) -> Option<ink.nbt.Tag> { if a.get(name) is .Some(.Nbt(v)) { .Some(move v) } else { .None } }
+pub fn Args.thing(a: Args, name: str) -> Option<Thing> { if a.get(name) is .Some(.Thing(v)) { .Some(move v) } else { .None } }
+pub fn Args.range(a: Args, name: str) -> Option<Span> { if a.get(name) is .Some(.Range(v)) { .Some(v) } else { .None } }
+pub fn Args.uuid(a: Args, name: str) -> Option<ink.Uuid> { if a.get(name) is .Some(.Uuid(v)) { .Some(move v) } else { .None } }
