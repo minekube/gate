@@ -24,7 +24,7 @@ func TestVivianiteDownloadSmoke(t *testing.T) {
 	}
 	via := config.Via{Enabled: true}
 	if mirror := os.Getenv("GATE_TEST_VIVIANITE_MIRROR"); mirror != "" {
-		via.Engine, via.Mirror = config.ViaEngineVivianite, mirror
+		via.Engine, via.Mirror = config.ViaEngineAuto, mirror
 	}
 	runner := newViaManagedRunner(&config.Config{Servers: map[string]string{"lobby": "127.0.0.1:25566"}, Via: via})
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)

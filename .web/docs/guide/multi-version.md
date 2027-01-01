@@ -45,7 +45,7 @@ Bedrock player -> Geyserite  -> Gate -> Vivianite -> server
   goes on to the server is translated.
 - All [forwarding modes](/guide/config/) work through it: `legacy`, `bungeeguard` and `velocity`.
 - For players of the same version as the server, Vivianite passes everything on as it is.
-- Vivianite only listens on this machine.
+- Vivianite only listens on this machine, unless you set another `bind`.
 - If it ends, Gate starts it again. Players on its servers have to join again.
 
 One process translates for all servers in your config. Each server that is registered
@@ -72,7 +72,7 @@ config:
 | `maxDynamicBackends` | How many servers that are registered through the API may be translated at once. `0` means no limit | `0` |
 
 ::: tip
-Keep a line with `engine` if you set `version`, `binaryPath`, `mirror` or `offline`. Without one,
+Keep a line with `engine` if you pin a `version`, or set `binaryPath`, `mirror` or `offline`. Without one,
 they are taken for those of ViaLite, as in configs from before Vivianite.
 :::
 
@@ -81,7 +81,7 @@ Changes need a restart of Gate.
 ### Which engine runs
 
 `auto` is Vivianite. A config without `engine` that says which ViaLite to run, with
-`version`, `binaryPath`, `libraryPath`, `mirror`, `offline` or `mode: embedded`, keeps
+a pinned `version`, `binaryPath`, `libraryPath`, `mirror`, `offline` or `mode: embedded`, keeps
 ViaLite. `mode: subprocess` doesn't count, as it was in every config that Gate generated.
 
 Gate says at each start what it runs:

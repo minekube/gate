@@ -324,7 +324,7 @@ type (
 		// same layout as the releases on GitHub.
 		Mirror string `yaml:"mirror,omitempty" json:"mirror,omitempty"`
 		// Offline never downloads anything: the engine must be at BinaryPath (or
-		// LibraryPath), on $PATH, or downloaded before.
+		// LibraryPath), on $PATH if Engine names it, or downloaded before.
 		Offline bool `yaml:"offline,omitempty" json:"offline,omitempty"`
 		// MaxDynamicBackends bounds how many dynamic (API-registered) backends may
 		// be translated at once, as each has a process of the engine. 0 means

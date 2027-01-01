@@ -77,6 +77,8 @@ type Server struct {
 	ctx     context.Context // ends with the server
 	static  *child          // nil without static backends
 	dynamic map[string]*child
+
+	removals sync.WaitGroup // of dynamic backends whose process still ends
 }
 
 // New returns a server that Start starts.
@@ -106,6 +108,7 @@ func (s *Server) Start(ctx context.Context) error {
 	for _, child := range children {
 		child.stop()
 	}
+	s.removals.Wait()
 	return err
 }
 
@@ -186,7 +189,11 @@ func (s *Server) AddBackend(ctx context.Context, backend Backend) (string, error
 	}
 	err := child.start(ctx)
 	if err == nil {
-		return child.address(backend.Name)
+		var address string
+		if address, err = child.address(backend.Name); err == nil {
+			return address, nil
+		}
+		child.stop() // It ended right after it was there
 	}
 	s.mu.Lock()
 	if s.dynamic[key] == child {
@@ -202,11 +209,15 @@ func (s *Server) RemoveBackend(_ context.Context, name string) error {
 	key := strings.ToLower(name)
 	s.mu.Lock()
 	child := s.dynamic[key]
-	delete(s.dynamic, key)
+	if child != nil {
+		delete(s.dynamic, key)
+		s.removals.Add(1)
+	}
 	s.mu.Unlock()
 	if child == nil {
 		return fmt.Errorf("%w: %s", ErrNoSuchBackend, name)
 	}
+	defer s.removals.Done()
 	child.stop()
 	return nil
 }

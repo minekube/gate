@@ -20,7 +20,7 @@ fraction of the memory: 1.4 MiB instead of 182 MiB while nobody plays, and about
 | Your config | What to do |
 | --- | --- |
 | `via: {enabled: true}`, or also `mode: subprocess` | Update Gate. It takes Vivianite by itself |
-| `version`, `binaryPath`, `libraryPath`, `mirror`, `offline` or `mode: embedded` | Remove it. Gate keeps ViaLite as long as it is there and no `engine` is set |
+| A pinned `version`, `binaryPath`, `libraryPath`, `mirror`, `offline` or `mode: embedded` | Remove it. Gate keeps ViaLite as long as it is there and no `engine` is set |
 | `dynamicBackendMemoryMB` | Keep it, or remove it. It limits Vivianite on Linux |
 | A server older than 1.8 | Set `engine: vialite`. Vivianite can't translate to it |
 
@@ -43,8 +43,8 @@ config:
     engine: vialite
 ```
 
-It runs on Linux with glibc and on Windows, and not in the build of Gate for Alpine Linux. These
-options are only for ViaLite:
+It runs on Linux with glibc and on Windows, and not in the build of Gate for Alpine Linux. The first
+two options are only for ViaLite, and the third works differently for it:
 
 | Option | What it does | Default |
 | --- | --- | --- |

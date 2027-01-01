@@ -282,7 +282,9 @@ func TestAStartThatFailsSaysWhy(t *testing.T) {
 
 // Somebody else who listens on the address must never count as Vivianite.
 func TestAPortOfSomebodyElse(t *testing.T) {
-	other, err := net.Listen("tcp", "127.0.0.1:0")
+	ports, err := loopback.Default()
+	require.NoError(t, err)
+	other, err := ports.Listen()
 	require.NoError(t, err)
 	defer other.Close()
 	s, _, _ := newTest(t, Options{Backends: lobbies[:1], Bind: other.Addr().String()})

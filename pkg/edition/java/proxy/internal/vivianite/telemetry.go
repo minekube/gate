@@ -26,18 +26,20 @@ func telemetryEnv(env []string) []string {
 	if !traces {
 		env = append(env, "OTEL_TRACES_EXPORTER=none")
 	}
-	name := get("OTEL_SERVICE_NAME")
-	if name == "" {
-		name = "gate"
-	}
+	name := "gate"
 	var attributes []string
 	for _, attribute := range strings.Split(get("OTEL_RESOURCE_ATTRIBUTES"), ",") {
-		key, _, _ := strings.Cut(attribute, "=")
+		key, value, _ := strings.Cut(attribute, "=")
 		switch strings.TrimSpace(key) {
-		case "", "service.name", "service.instance.id", "service.version":
+		case "service.name":
+			name = strings.TrimSpace(value)
+		case "", "service.instance.id", "service.version":
 		default:
 			attributes = append(attributes, attribute)
 		}
+	}
+	if it := get("OTEL_SERVICE_NAME"); it != "" {
+		name = it
 	}
 	return append(env, "OTEL_SERVICE_NAME="+name+"-vivianite", "OTEL_RESOURCE_ATTRIBUTES="+strings.Join(attributes, ","))
 }
