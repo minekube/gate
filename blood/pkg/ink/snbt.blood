@@ -1,0 +1,273 @@
+namespace ink.nbt
+
+priv fn is_word(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '-' || b == '.' || b == '+'
+}
+
+/// The text form commands and data packs use, such as `{id:"stone",Count:1b}`.
+pub fn Tag.to_snbt(t: Tag) -> str {
+    let out = ""
+    put_snbt(mut out, t)
+    out
+}
+
+priv fn push_quoted(mut out: str, s: str) {
+    out.push("\"")
+    out.push(s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n"))
+    out.push("\"")
+}
+
+priv fn put_all<T>(mut out: str, open: str, vs: [T], each: (mut str, T) -> ()) {
+    out.push(open)
+    for i in 0..vs.len() {
+        if i > 0 { out.push(",") }
+        each(mut out, vs[i])
+    }
+    out.push("]")
+}
+
+priv fn put_snbt(mut out: str, t: Tag) {
+    match t {
+        .Bool(b) => out.push(if b { "1b" } else { "0b" }),
+        .Byte(v) => out.push("${v}b"),
+        .Short(v) => out.push("${v}s"),
+        .Int(v) => out.push("$v"),
+        .Long(v) => out.push("${v}L"),
+        .Float(v) => out.push("${v}f"),
+        .Double(v) => out.push("${v}d"),
+        .Str(s) => push_quoted(mut out, s),
+        .Bytes(vs) => put_all(mut out, "[B;", vs, { mut o, v => o.push("${v}B") }),
+        .Ints(vs) => put_all(mut out, "[I;", vs, { mut o, v => o.push("$v") }),
+        .Longs(vs) => put_all(mut out, "[L;", vs, { mut o, v => o.push("${v}L") }),
+        .List(vs) => put_all(mut out, "[", vs, { mut o, v => put_snbt(mut o, v) }),
+        .Compound(fields) => {
+            out.push("{")
+            for i in 0..fields.len() {
+                if i > 0 { out.push(",") }
+                let name = fields[i].name
+                if !name.is_empty() && std.text.skip_bytes(name, 0, is_word) == name.len() { out.push(name) } else { push_quoted(mut out, name) }
+                out.push(":")
+                put_snbt(mut out, fields[i].value)
+            }
+            out.push("}")
+        },
+    }
+}
+
+/// Reads a tag written as text, such as `{a:1b}`.
+pub fn Tag.from_snbt(s: str) -> Tag fails { Error } {
+    let p = Chars { text: s.clone(), at: 0 }
+    let tag = p.tag(0)?
+    p.space()
+    if p.at != s.len() { fail .BadText }
+    move tag
+}
+
+/// Reads one tag from the start of `s` and says how many bytes it took.
+pub fn Tag.scan_snbt(s: str) -> Decoded fails { Error } {
+    let p = Chars { text: s.clone(), at: 0 }
+    let tag = p.tag(0)?
+    Decoded { tag: move tag, used: p.at }
+}
+
+priv struct Chars { text: str, at: u64 }
+
+priv fn Chars.peek(p: Chars, by: u64) -> u8 { if p.at + by < p.text.len() { p.text.byte(p.at + by) } else { 0 } }
+
+priv fn Chars.space(mut p: Chars) {
+    while p.peek(0) == ' ' || p.peek(0) == '\n' || p.peek(0) == '\t' || p.peek(0) == '\r' { p.at += 1 }
+}
+
+priv fn Chars.take(mut p: Chars, b: u8) -> bool {
+    p.space()
+    if p.peek(0) != b || p.at >= p.text.len() { return false }
+    p.at += 1
+    true
+}
+
+/// Whether the list goes on after an element.
+priv fn Chars.more(mut p: Chars, end: u8) -> bool fails { Error } {
+    if p.take(end) { return false }
+    if !p.take(',') { fail .BadText }
+    !p.take(end)
+}
+
+priv fn Chars.word(mut p: Chars) -> str {
+    let from = p.at
+    while p.at < p.text.len() && is_word(p.text.byte(p.at)) { p.at += 1 }
+    p.text[from..p.at].clone()
+}
+
+priv fn Chars.quoted(mut p: Chars) -> str fails { Error } {
+    let quote = p.peek(0)
+    p.at += 1
+    let out = ""
+    while true {
+        if p.at >= p.text.len() { fail .BadText }
+        let b = p.text.byte(p.at)
+        if b == quote {
+            p.at += 1
+            return move out
+        }
+        if b != '\\' {
+            let end = p.at + 1
+            while end < p.text.len() && p.text.byte(end) != quote && p.text.byte(end) != '\\' { end += 1 }
+            out.push(p.text[p.at..end])
+            p.at = end
+            continue
+        }
+        let e = p.peek(1)
+        p.at += 2
+        match e {
+            'n' => out.push("\n"),
+            't' => out.push("\t"),
+            'r' => out.push("\r"),
+            'b' => std.text.push_scalar(mut out, 8),
+            'f' => std.text.push_scalar(mut out, 12),
+            's' => out.push(" "),
+            'x' => std.text.push_scalar(mut out, p.hex(2)?),
+            'u' => std.text.push_scalar(mut out, p.hex(4)?),
+            'U' => std.text.push_scalar(mut out, p.hex(8)?),
+            '\\' | '"' | '\'' => std.text.push_byte(mut out, e),
+            _ => fail .BadText,
+        }
+    }
+    move out
+}
+
+priv fn Chars.hex(mut p: Chars, n: u64) -> u32 fails { Error } {
+    if p.at + n > p.text.len() || !p.text.is_char_boundary(p.at + n) { fail .BadText }
+    let v = std.num.parse_u64_radix(p.text[p.at..p.at + n], 16) catch { _ => fail .BadText }
+    p.at += n
+    if v > 0x10ffff || (v >= 0xd800 && v < 0xe000) { fail .BadText }
+    v.to_u32()
+}
+
+priv fn Chars.tag(mut p: Chars, depth: u64) -> Tag fails { Error } {
+    if depth > MAX_DEPTH { fail .TooDeep }
+    p.space()
+    match p.peek(0) {
+        '{' => {
+            p.at += 1
+            let out: Vec<Field> = []
+            let more = !p.take('}')
+            while more {
+                p.space()
+                let name = if p.peek(0) == '"' || p.peek(0) == '\'' { p.quoted()? } else { p.word() }
+                if !p.take(':') { fail .BadText }
+                out.push(Field { name: move name, value: p.tag(depth + 1)? })
+                more = p.more('}')?
+            }
+            .Compound(move out)
+        },
+        '[' => {
+            let of = p.peek(1)
+            if p.peek(2) == ';' && (of == 'B' || of == 'I' || of == 'L') {
+                p.at += 3
+                return p.numbers(of)?
+            }
+            p.at += 1
+            let out: Vec<Tag> = []
+            let more = !p.take(']')
+            while more {
+                out.push(p.tag(depth + 1)?)
+                more = p.more(']')?
+            }
+            .List(move out)
+        },
+        '"' | '\'' => .Str(p.quoted()?),
+        _ => {
+            let word = p.word()
+            if word.is_empty() { fail .BadText }
+            if (word == "bool" || word == "uuid") && p.peek(0) == '(' { return p.call(word, depth)? }
+            scalar(word)
+        },
+    }
+}
+
+/// The two functions SNBT knows since 1.21.5.
+priv fn Chars.call(mut p: Chars, name: str, depth: u64) -> Tag fails { Error } {
+    p.at += 1
+    let arg = p.tag(depth + 1)?
+    if !p.take(')') { fail .BadText }
+    if name == "bool" { return .Bool(arg.as_bool() ?? { fail .BadText }) }
+    let id = ink.Uuid.parse(arg.as_str() ?? "") catch { _ => fail .BadText }
+    .Ints(id.ints())
+}
+
+priv fn Chars.numbers(mut p: Chars, of: u8) -> Tag fails { Error } {
+    let all: Vec<i64> = []
+    let more = !p.take(']')
+    while more {
+        p.space()
+        let v = scalar(p.word()).as_i64() ?? { fail .BadText }
+        all.push(v)
+        more = p.more(']')?
+    }
+    match of {
+        'B' => .Bytes(all.map { v => v.to_i8() }),
+        'I' => .Ints(all.map { v => v.to_i32() }),
+        _ => .Longs(move all),
+    }
+}
+
+/// A bare word: a number with an optional radix, sign letter and type letter, a flag, or text.
+priv fn scalar(word: str) -> Tag {
+    let low = std.text.ascii_lower_str(word)
+    if low == "true" { return .Bool(true) }
+    if low == "false" { return .Bool(false) }
+    number(low) ?? .Str(word.clone())
+}
+
+priv fn number(low: str) -> Option<Tag> {
+    let minus = low.starts_with("-")
+    let digits: str = low[if minus || low.starts_with("+") { 1 } else { 0 }..low.len()].clone()
+    let radix: u8 = if digits.starts_with("0x") { 16 } else if digits.starts_with("0b") && digits.len() > 2 { 2 } else { 10 }
+    if radix != 10 { digits = digits[2..digits.len()].clone() }
+    let signed = radix != 16
+    let marked = false
+    if digits.len() > 2 {
+        let c = digits.byte(digits.len() - 2)
+        if c == 's' || c == 'u' {
+            marked = true
+            signed = c == 's'
+            digits = "${digits[0..digits.len() - 2]}${digits[digits.len() - 1..digits.len()]}"
+        }
+    }
+    let kind: u8 = 0
+    if digits.len() > 1 && (marked || radix != 16) {
+        let c = digits.byte(digits.len() - 1)
+        if c == 'b' || c == 's' || c == 'i' || c == 'l' || c == 'f' || c == 'd' {
+            kind = c
+            digits = digits[0..digits.len() - 1].clone()
+        }
+    }
+    if digits.is_empty() || digits.starts_with("_") || digits.starts_with("-") || digits.starts_with("+") { return .None }
+    digits = digits.replace("_", "")
+    if kind == 'f' || kind == 'd' || (kind == 0 && radix == 10 && (digits.contains(".") || digits.contains("e"))) {
+        let first = digits.byte(0)
+        if radix != 10 || !((first >= '0' && first <= '9') || first == '.') { return .None }
+        let v = std.num.parse_f64(digits) catch { _ => return .None }
+        if !std.f64.is_finite(v) { return .None }
+        let v = if minus { -v } else { v }
+        return .Some(if kind == 'f' { Tag.Float(v.to_f32()) } else { Tag.Double(v) })
+    }
+    let v = std.num.parse_u64_radix(digits, radix) catch { _ => return .None }
+    let bits: u64 = if kind == 'b' { 8 } else if kind == 's' { 16 } else if kind == 'l' { 64 } else { 32 }
+    let top = if signed { 1u64 << (bits - 1) } else if bits == 64 { 0 } else { 1u64 << bits }
+    if signed {
+        if v > top || (v == top && !minus) { return .None }
+    } else if minus || (bits < 64 && v >= top) {
+        return .None
+    }
+    let n = if minus { neg(v) } else { v.to_i64() }
+    .Some(match kind {
+        'b' => Tag.Byte(n.to_i8()),
+        's' => Tag.Short(n.to_i16()),
+        'l' => Tag.Long(n),
+        _ => Tag.Int(n.to_i32()),
+    })
+}
+
+@overflow(wrap)
+priv fn neg(v: u64) -> i64 { (0u64 - v).to_i64() }

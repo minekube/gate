@@ -1,0 +1,63 @@
+namespace ink.nbt
+
+test "SNBT in every form" {
+    for (from, to) in [
+        ("{a:1,b:2b,c:3s,d:4L,e:1.5f,f:2.5d,g:\"x\"}", "{a:1,b:2b,c:3s,d:4L,e:1.5f,f:2.5d,g:\"x\"}"),
+        ("{ 'a b' : [ 1 , 2 ] , }", "{\"a b\":[1,2]}"),
+        ("[B;1b,2b]", "[B;1B,2B]"),
+        ("[I;1,-2]", "[I;1,-2]"),
+        ("[L;1L]", "[L;1L]"),
+        ("true", "1b"),
+        ("0xff", "255"),
+        ("0b101", "5"),
+        ("0xffub", "-1b"),
+        ("200ub", "-56b"),
+        ("1_000", "1000"),
+        ("-5", "-5"),
+        ("-2147483648", "-2147483648"),
+        ("2147483648", "\"2147483648\""),
+        ("1.5", "1.5d"),
+        ("hello", "\"hello\""),
+        ("'it\\'s'", "\"it's\""),
+        ("\"\\u0041\\n\"", "\"A\\n\""),
+        ("bool(5)", "1b"),
+        ("uuid(00000001-0000-0002-0000-000300000004)", "[I;1,2,3,4]"),
+    ] { assert Tag.from_snbt(from)?.to_snbt() == to }
+    for bad in ["", "{", "{a}", "[1", "[1,,2]", "\"a", "{a:1}x", "\"\\q\""] { assert (try Tag.from_snbt(bad)).is_err() }
+}
+
+test "bytes hold every kind of tag" {
+    let t = Tag.from_snbt("{a:1b,b:2s,c:3,d:4L,e:1.5f,f:2.5d,g:\"ä\",h:[B;1b],i:[I;1],j:[L;1L],k:[{x:1},{}],l:[],m:[\"a\",\"b\"]}")?
+    let out = std.bytes.Bytes.new()
+    t.encode(mut out)
+    let back = Tag.decode(out.view_of())?
+    assert back.tag == t && back.used == out.len()
+    for cut in 0..out.len() { assert (try Tag.decode(out.view_of()[0..cut])).is_err() }
+    let named = std.bytes.Bytes.new()
+    t.encode_named(mut named, "")
+    assert Tag.decode_named(named.view_of())?.tag == t
+}
+
+test "mixed lists come back as they were" {
+    let t = Tag.from_snbt("[1,\"a\",{b:2},{\"\":5}]")?
+    let out = std.bytes.Bytes.new()
+    t.encode(mut out)
+    assert out.view_of()[1] == 10
+    assert Tag.decode(out.view_of())?.tag == t
+}
+
+test "a list cannot claim more than there is" {
+    assert (try Tag.decode([9, 1, 0x7f, 0xff, 0xff, 0xff])).is_err()
+    assert (try Tag.decode([9, 10, 0x7f, 0xff, 0xff, 0xff, 0])).is_err()
+    assert (try Tag.decode([12, 0x7f, 0xff, 0xff, 0xff])).is_err()
+    let deep = std.bytes.Bytes.new()
+    deep.push_byte(9)
+    for _ in 0..600 { deep.push_bytes([9, 0, 0, 0, 1]) }
+    assert (try Tag.decode(deep.view_of())).is_err()
+}
+
+test "JSON and back" {
+    let json = "{\"a\":1,\"b\":[true,\"x\",2.5],\"c\":{\"d\":9999999999}}"
+    assert Tag.from_json(json)?.to_json() == json
+    assert Tag.from_json("{\"a\":null}")? == .Compound([])
+}
