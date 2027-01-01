@@ -90,8 +90,10 @@ priv fn find_command(config: Config, name: str) -> Option<Known> needs { Events 
 }
 
 priv fn may_use(config: Config, player: Player, c: Command) -> bool needs { Events } {
-    c.permission.is_empty() || (Events.permission(player, c.permission) ?? config.permissions.allow(player.profile, c.permission))
+    c.permission.is_empty() || has(config, player, c.permission)
 }
+
+priv fn has(config: Config, player: Player, node: str) -> bool needs { Events } { Events.permission(player, node) ?? config.permissions.allow(player.profile, node) }
 
 /// Splits a line without its slash into the command's name and the rest.
 priv fn cut(line: str) -> (str, str) {
@@ -101,15 +103,28 @@ priv fn cut(line: str) -> (str, str) {
     (line.clone(), "")
 }
 
+/// The author's commands with typed arguments.
+priv fn typed(player: Player) -> vein.Tree<str> needs { Events, std.Log } {
+    let t = vein.Tree.new<str>()
+    for b in move Events.branches() {
+        if (try t.add(b)) is .Err(e) { std.Log.warn("a command redirects to \"${e.path}\", which does not exist") }
+    }
+    move t
+}
+
 /// Runs `line` when it is a command of the proxy, and forwards it otherwise.
-fn run_command(config: Config, player: Player, line: str) -> Chat needs { Events, Hub } {
+fn run_command(config: Config, player: Player, line: str) -> Chat needs { Events, Hub, std.Log } {
     let (name, rest) = cut(line.trim())
+    let tree = typed(player)
+    if tree.child(0, name) is .Some(n) {
+        if tree.nodes[n].needs is .Some(p) { if !has(config, player, p) { return refused(config, p) } }
+        let found = tree.parse(line.trim(), { p => has(config, player, p) }) catch { b => return Chat.Reply { message: b.show(line.trim()) } }
+        return Events.execute(player, found)
+    }
     let args = rest.trim().clone()
     let .Some(k) = find_command(config, name) else { return Chat.Forward }
     let c = k.command
-    if !may_use(config, player, c) {
-        return Chat.Reply { message: config.refused_message.replace("{node}", ink.text(c.permission)) }
-    }
+    if !may_use(config, player, c) { return refused(config, c.permission) }
     if !k.builtin { return Events.run(player, c.name, args) }
     match c.name {
         "server" => {
@@ -121,6 +136,8 @@ fn run_command(config: Config, player: Player, line: str) -> Chat needs { Events
         _ => send_players(config, player, args),
     }
 }
+
+priv fn refused(config: Config, node: str) -> Chat { Chat.Reply { message: config.refused_message.replace("{node}", ink.text(node)).compact() } }
 
 priv fn no_server(name: str) -> Chat { Chat.Reply { message: red("Server \"$name\" doesn't exist.") } }
 
@@ -232,19 +249,38 @@ priv fn completions(config: Config, player: Player, line: str) -> Option<Vec<str
     .Some(move words)
 }
 
+/// How a line without its slash may go on. `.None` when the server has to say.
+priv fn hints(config: Config, player: Player, line: str) -> Option<vein.Hints> needs { Events, Hub, std.Log } {
+    let tree = typed(player)
+    if line.contains(" ") && tree.child(0, cut(line).0).is_some() {
+        return .Some(tree.complete(line, { p => has(config, player, p) }, { a => suggested(player, tree, a) }))
+    }
+    let words = completions(config, player, line)?
+    let from = line.len()
+    while from > 0 && line.byte(from - 1) != ' ' { from -= 1 }
+    .Some(vein.Hints { from, to: line.len(), list: [vein.hint(w) for w in words] })
+}
+
+priv fn suggested(player: Player, tree: vein.Tree<str>, a: vein.Ask) -> Vec<vein.Hint> needs { Events, Hub } {
+    let out = Events.suggest(player, a)
+    if tree.nodes[a.node].kind is .Argument(.Entity { .. } | .GameProfile) { for o in Hub.everyone() { out.push(vein.hint(o.name)) } }
+    move out
+}
+
 /// Whether the proxy answered a tab request itself.
-fn Session.complete_line(mut s: Session, fixed: Fixed, body: [u8]) -> bool needs { Events, Hub, gate.crypto.Sys } fails { gate.proto.wire.Error } {
+fn Session.complete_line(mut s: Session, fixed: Fixed, body: [u8]) -> bool needs { Events, Hub, gate.crypto.Sys, std.Log } fails { gate.proto.wire.Error } {
     let p = s.client.protocol
-    let r = gate.proto.wire.Reader.new(body)
-    let q = gate.proto.commands.Request.decode(mut r, p)?
+    let q = vein.Request.decode(body, p) catch { _ => fail .BadLength }
     s.asked = ""
     if q.block { return false }
     if !q.text.starts_with("/") {
         s.asked = q.text.clone()
         return false
     }
-    if completions(fixed.config, s.player, q.text[1..q.text.len()].clone()) is .Some(words) {
-        s.client.send(.TabCompleteResponse, q.answer(p, words))
+    if hints(fixed.config, s.player, q.line()) is .Some(h) {
+        let b = std.bytes.Bytes.new()
+        q.answer(mut b, p, h)
+        s.client.send(.TabCompleteResponse, b)
         return true
     }
     if p < gate.proto.ids.V1_13 { s.asked = q.text.clone() }
@@ -252,19 +288,26 @@ fn Session.complete_line(mut s: Session, fixed: Fixed, body: [u8]) -> bool needs
 }
 
 /// Before 1.13 clients know no commands, so the proxy's join the ones the server offers.
-fn Session.offer_commands(mut s: Session, fixed: Fixed, body: [u8]) needs { Events, gate.crypto.Sys } fails { gate.proto.wire.Error } {
+fn Session.offer_commands(mut s: Session, fixed: Fixed, body: [u8]) needs { Events, gate.crypto.Sys, std.Log } fails { gate.proto.wire.Error } {
     let words = gate.proto.commands.words(body)?
-    let q = gate.proto.commands.Request { text: std.mem.replace<str>(mut s.asked, "") }
-    Events.suggestions(s.player, q.text, mut words)
+    let text = std.mem.replace<str>(mut s.asked, "")
+    Events.suggestions(s.player, text, mut words)
     // Only the first word can be a command.
-    let first = q.text.starts_with("/") && !q.text.contains(" ")
+    let first = text.starts_with("/") && !text.contains(" ")
+    if first {
+        let tree = typed(s.player)
+        for n in tree.nodes[0].children {
+            let word = "/${tree.nodes[n].name}"
+            if word.starts_with(text) && !words.contains(word) && vein.usable(tree, n, { p => has(fixed.config, s.player, p) }) { words.push(move word) }
+        }
+    }
     for k in known(fixed.config) {
         if !first { break }
         let word = "/${k.command.name}"
-        if word.starts_with(q.text.lower()) && !words.contains(word) && may_use(fixed.config, s.player, k.command) { words.push(move word) }
+        if word.starts_with(text.lower()) && !words.contains(word) && may_use(fixed.config, s.player, k.command) { words.push(move word) }
     }
     if first { std.slice.sort<str>(mut words) }
-    s.client.send(.TabCompleteResponse, q.answer(s.client.protocol, words))
+    s.client.send(.TabCompleteResponse, gate.proto.commands.offer(words))
 }
 
 /// Passes on the server's command tree with the proxy's commands in it.
@@ -280,25 +323,38 @@ fn Session.announce(mut s: Session, fixed: Fixed, packet: [u8], body: [u8]) need
 }
 
 priv fn Session.announce_plain(mut s: Session, fixed: Fixed, packet: [u8], body: [u8]) needs { Events, gate.crypto.Sys, std.Log } {
-    let commands: Vec<gate.proto.commands.Command> = []
+    let commands = vein.Tree.new<str>()
     if fixed.config.announce_commands {
+        commands = typed(s.player)
         for k in known(fixed.config) {
-            if may_use(fixed.config, s.player, k.command) { commands.push(gate.proto.commands.Command { name: k.command.name.clone(), args: k.command.args.clone() }) }
+            if commands.child(0, k.command.name).is_none() && may_use(fixed.config, s.player, k.command) { let _ = (try commands.add(k.command.branch())).ok() }
         }
     }
     let hidden: Vec<str> = gate.proto.commands.names(body) catch { _ => [] }
     let shown = hidden.clone()
     Events.server_commands(s.player, mut shown)
     hidden.retain { h => !shown.contains(h) }
-    if commands.is_empty() && hidden.is_empty() {
+    if commands.nodes.len() == 1 && hidden.is_empty() {
         s.client.write(packet)
         return
     }
-    match (try gate.proto.commands.add(body, s.client.protocol, commands, hidden)) {
+    match (try gate.proto.commands.add(body, s.client.protocol, commands, { p => has(fixed.config, s.player, p) }, hidden)) {
         .Ok(tree) => s.client.send(.AvailableCommands, tree),
         .Err(e) => {
             std.Log.info("passed on a command tree of ${s.player.server} without the proxy's commands: $e")
             s.client.write(packet)
         },
     }
+}
+
+/// The command as clients learn it: every argument a phrase, and the last one the rest of the line.
+priv fn Command.branch(c: Command) -> vein.Branch<str> {
+    let n = c.args.len()
+    let b = vein.literal<str>(c.name).runs("")
+    for i in 0..n {
+        let j = n - 1 - i
+        let arg = vein.argument<str>(c.args[j], if i == 0 { .Greedy } else { .Phrase }).suggests(.Ask).runs("")
+        b = if i == 0 { move arg } else { (move arg).then(b) }
+    }
+    if n == 0 { move b } else { vein.literal<str>(c.name).runs("").then(b) }
 }

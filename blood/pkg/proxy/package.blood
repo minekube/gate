@@ -6,6 +6,7 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "ink" }
+        Dep { name: "vein" }
         Dep { name: "gate.proto" }
         Dep { name: "gate.crypto", caps: [], allow_ffi: true }
     ]

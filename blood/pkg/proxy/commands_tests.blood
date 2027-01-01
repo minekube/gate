@@ -30,7 +30,7 @@ test "a player's own list replaces the default and denials win" {
 }
 
 test "built-in commands answer, and refuse without permission" {
-    provide { std.sys.Net.Live, gate.proxy.Players.Live, gate.proxy.Events.Default } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, gate.proxy.Events.Default, std.Log.Null } {
         let c = proxy()
         let me = named("Me", "lobby")
         let _ = Hub.enter(me.profile.id, "Me", at(2))
@@ -64,7 +64,7 @@ test "built-in commands answer, and refuse without permission" {
 }
 
 test "built-in commands complete each argument" {
-    provide { std.sys.Net.Live, gate.proxy.Players.Live, gate.proxy.Events.Default } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, gate.proxy.Events.Default, std.Log.Null } {
         let c = proxy()
         let me = named("Me", "lobby")
         let _ = Hub.enter(me.profile.id, "Me", at(1))
@@ -79,7 +79,7 @@ test "built-in commands complete each argument" {
 }
 
 test "an author's commands come first and ask for their permission" {
-    provide { std.sys.Net.Live, gate.proxy.Players.Live, Mine } {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, Mine, std.Log.Null } {
         let c = proxy()
         let me = named("Me", "")
         assert reply(run_command(c, me, "glist  a b ")).contains("Me glist a b")
@@ -89,5 +89,44 @@ test "an author's commands come first and ask for their permission" {
         assert completions(c, me, "hub f") is .None
         assert run_command(c, me, "server lobby") is .Connect(_)
         assert known(c).len() == 4
+    }
+}
+
+layer Party: Events {
+    fn branches() -> Vec<vein.Branch<str>> {
+        [
+            vein.literal<str>("party")
+                .then(vein.literal<str>("invite").then(vein.argument<str>("who", vein.player()).runs("invite")))
+                .then(vein.literal<str>("size").needs("party.size").then(vein.argument<str>("n", vein.int_in(2, 8)).runs("size")))
+                .then(vein.literal<str>("join").then(vein.argument<str>("code", .Word).suggests(.Ask).runs("join"))),
+            vein.literal<str>("admin").needs("party.admin").runs("admin"),
+        ]
+    }
+    fn execute(player: Player, c: vein.Found<str>) -> Chat { Chat.Reply { message: ink.text("${player.profile.name} ${c.runs} ${c.args.int("n") ?? 0} ${c.args.text("code") ?? ""}") } }
+    fn suggest(_player: Player, a: vein.Ask) -> Vec<vein.Hint> { if a.name == "code" { [vein.Hint { text: "red", tip: .Some(ink.text("Steve's")) }, vein.hint("blue")] } else { [] } }
+    fn permission(player: Player, node: str) -> Option<bool> { .Some(player.profile.name == "Boss" || node == "party.join") }
+}
+
+priv fn names(h: Option<vein.Hints>) -> Vec<str> { if h is .Some(x) { [w.text.clone() for w in x.list] } else { [] } }
+
+test "commands with typed arguments" {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, Party, std.Log.Null } {
+        let c = proxy()
+        let me = named("Me", "")
+        let boss = named("Boss", "")
+        let _ = Hub.enter(me.profile.id, "Me", at(1))
+        assert reply(run_command(c, me, "party invite Steve")).contains("Me invite")
+        assert reply(run_command(c, boss, "party size 4")).contains("Boss size 4")
+        assert reply(run_command(c, boss, "party size 9")).contains("argument.integer.big")
+        // What a player may not use does not exist for them, but a whole command says what it takes.
+        assert reply(run_command(c, me, "party size 4")).contains("command.unknown.argument")
+        assert reply(run_command(c, me, "admin")).contains("party.admin")
+        assert run_command(c, me, "partys") is .Forward
+        assert names(hints(c, me, "party ")) == ["invite", "join"]
+        assert names(hints(c, boss, "party s")) == ["size"]
+        assert names(hints(c, me, "party join ")) == ["blue", "red"]
+        assert names(hints(c, me, "party invite M")) == ["Me"]
+        assert hints(c, me, "par") is .None && hints(c, me, "other x") is .None
+        assert hints(c, me, "server lob") == .Some(vein.Hints { from: 7, to: 10, list: [vein.hint("lobby")] })
     }
 }

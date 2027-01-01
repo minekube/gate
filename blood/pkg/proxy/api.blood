@@ -237,6 +237,14 @@ pub shareable service Events default gate.proxy.Events.Default {
     fn commands() -> Vec<Command> { [] }
     /// Runs one of `commands` for a player who may use it. `args` is the rest of the line.
     fn run(_player: Player, _command: str, _args: str) -> Chat { Chat.Forward }
+    /// Your own commands with typed arguments, which go before all others. What `runs` says comes back in
+    /// `execute`, and `needs` names a permission.
+    fn branches() -> Vec<vein.Branch<str>> { [] }
+    /// Runs one of `branches`.
+    fn execute(_player: Player, _command: vein.Found<str>) -> Chat { Chat.Forward }
+    /// Completes an argument of `branches` that has `.suggests(.Ask)`, or that is a player. What does not fit
+    /// is left out.
+    fn suggest(_player: Player, _ask: vein.Ask) -> Vec<vein.Hint> { [] }
     /// Words that may end `args`. Those that do not fit what is typed so far are left out.
     fn complete(_player: Player, _command: str, _args: str) -> Vec<str> { [] }
     /// Before 1.13: edits the words the server offers for `typed`.

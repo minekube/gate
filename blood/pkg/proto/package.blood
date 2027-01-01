@@ -6,5 +6,6 @@ Package {
     caps: []
     deps: [
         Dep { name: "ink" }
+        Dep { name: "vein" }
     ]
 }

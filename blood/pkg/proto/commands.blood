@@ -1,20 +1,14 @@
-/// The command tree a server shows its players since 1.13, and tab completion.
+/// The command tree a server shows its players since 1.13. `vein` reads and writes whole trees, and this
+/// changes one without reading the types of its arguments.
 namespace gate.proto.commands
 
 priv const ROOT: u8 = 0
 priv const LITERAL: u8 = 1
-priv const ARGUMENT: u8 = 2
 priv const TYPE: u8 = 3
-priv const EXECUTABLE: u8 = 4
 priv const REDIRECT: u8 = 8
-priv const SUGGESTIONS: u8 = 16
-priv const MAX_REQUEST: u64 = 2048
 /// How CrossStitch marks an argument type that only mods know: as type -256, by name before 1.19.
 priv const WRAPPED: [u8; 5] = [0x80, 0xfe, 0xff, 0xff, 0x0f]
 priv const WRAPPED_NAME: str = "\u{18}crossstitch:mod_argument"
-
-/// A command to add to a tree. The last argument takes the rest of the line, the others one word.
-pub struct Command { pub name: str, pub args: Vec<str> = [] }
 
 /// The names of the commands in the tree `body`, as far as `add` can tell.
 pub fn names(body: [u8]) -> Vec<str> fails { gate.proto.wire.Error } {
@@ -39,12 +33,12 @@ priv fn literal(mut r: gate.proto.wire.Reader) -> Option<str> fails { gate.proto
     .Some(r.str(gate.proto.wire.MAX_STRING)?)
 }
 
-/// The tree in `body` with `commands` added. They replace the server's commands of the same name.
-/// Those in `hidden` are left out.
+/// The tree in `body` with the commands of `tree` added that `may` allows. They replace the server's
+/// commands of the same name. Those in `hidden` are left out.
 ///
 /// The rest of the tree is copied as it is, so argument types nobody here knows stay intact. That
 /// works because servers write the root first and its children right after it.
-pub fn add(body: [u8], protocol: i32, commands: Vec<Command>, hidden: Vec<str>) -> std.bytes.Bytes fails { gate.proto.wire.Error } {
+pub fn add<C>(body: [u8], protocol: i32, tree: vein.Tree<C>, may: str -> bool, hidden: Vec<str>) -> std.bytes.Bytes fails { gate.proto.wire.Error } {
     // The last byte is the number of the root node.
     if body.is_empty() || body[body.len() - 1] != 0 { fail .BadLength }
     let r = gate.proto.wire.Reader.new(body)
@@ -52,18 +46,16 @@ pub fn add(body: [u8], protocol: i32, commands: Vec<Command>, hidden: Vec<str>) 
     if count < 1 || r.u8()? & (TYPE | REDIRECT) != ROOT { fail .BadLength }
     let children = numbers(mut r)?
     let rest = r.position()
+    let nodes = std.bytes.Bytes.new()
+    let own = tree.encode_nodes(mut nodes, protocol, count.to_u64(), may)
     for i in 1..count {
         let .Some(name) = literal(mut r)? else { break }
-        if hidden.contains(name) || commands.any({ c => c.name == name }) { children.retain { child => child != i } }
+        let replaced = if tree.child(0, name) is .Some(n) { vein.usable(tree, n, may) } else { false }
+        if replaced || hidden.contains(name) { children.retain { child => child != i } }
     }
-    let nodes = std.bytes.Bytes.new()
-    let next = count
-    for c in commands {
-        children.push(next)
-        put_command(mut nodes, mut next, protocol, c)
-    }
+    for n in own.children { children.push(n.to_i32()) }
     let out = std.bytes.Bytes.new()
-    gate.proto.wire.put_varint(mut out, next)
+    gate.proto.wire.put_len(mut out, own.next)
     out.push_byte(ROOT)
     gate.proto.wire.put_len(mut out, children.len())
     for child in children { gate.proto.wire.put_varint(mut out, child) }
@@ -104,84 +96,6 @@ priv fn numbers(mut r: gate.proto.wire.Reader) -> Vec<i32> fails { gate.proto.wi
     out
 }
 
-/// Writes the nodes of `c`, each the only child of the one before. `next` counts them.
-priv fn put_command(mut out: std.bytes.Bytes, mut next: i32, protocol: i32, c: Command) {
-    for i in 0..c.args.len() + 1 {
-        next += 1
-        out.push_byte(EXECUTABLE | (if i == 0 { LITERAL } else { ARGUMENT | SUGGESTIONS }))
-        let last = i == c.args.len()
-        if last {
-            out.push_byte(0)
-        } else {
-            out.push_byte(1)
-            gate.proto.wire.put_varint(mut out, next)
-        }
-        gate.proto.wire.put_str(mut out, if i == 0 { c.name } else { c.args[i - 1] })
-        if i > 0 { put_text_type(mut out, protocol, last) }
-    }
-}
-
-/// The type of an argument that is a phrase or, when `greedy`, everything that follows, and that
-/// the client asks the server to complete.
-priv fn put_text_type(mut out: std.bytes.Bytes, protocol: i32, greedy: bool) {
-    if protocol >= gate.proto.ids.V26_4 {
-        out.push_byte(if greedy { 20 } else { 42 })
-        out.push_byte(0)
-        return
-    }
-    if protocol >= gate.proto.ids.V1_19 { out.push_byte(5) } else { gate.proto.wire.put_str(mut out, "brigadier:string") }
-    out.push_byte(if greedy { 2 } else { 1 })
-    gate.proto.wire.put_str(mut out, "minecraft:ask_server")
-}
-
-/// What a player typed so far and wants completed.
-pub struct Request {
-    pub text: str,
-    /// Since 1.13: tells one request from another.
-    pub id: i32 = 0,
-    /// 1.9 to 1.12: typed into a command block, so `text` may lack its slash.
-    pub block: bool = false,
-}
-
-pub fn Request.decode(mut r: gate.proto.wire.Reader, protocol: i32) -> Request fails { gate.proto.wire.Error } {
-    if protocol >= gate.proto.ids.V1_13 {
-        let id = r.varint()?
-        return Request { id, text: r.str(MAX_REQUEST)? }
-    }
-    let text = r.str(MAX_REQUEST)?
-    Request { text, block: protocol >= gate.proto.ids.V1_9 && r.bool()? }
-}
-
-/// Offers `words` in place of the last word of the request.
-pub fn Request.answer(q: Request, protocol: i32, words: Vec<str>) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
-    let new = protocol >= gate.proto.ids.V1_13
-    if new {
-        let start = q.text.len()
-        while start > 0 && q.text.byte(start - 1) != ' ' { start -= 1 }
-        gate.proto.wire.put_varint(mut out, q.id)
-        gate.proto.wire.put_len(mut out, java_len(q.text[0..start]))
-        gate.proto.wire.put_len(mut out, java_len(q.text[start..q.text.len()]))
-    }
-    gate.proto.wire.put_len(mut out, words.len())
-    for w in words {
-        gate.proto.wire.put_str(mut out, w)
-        // No tooltip.
-        if new { out.push_byte(0) }
-    }
-    out
-}
-
-/// The length of `s` as Java counts it, in UTF-16.
-priv fn java_len(s: str) -> u64 {
-    let n = 0u64
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b & 0xc0 != 0x80 { n += if b >= 0xf0 { 2 } else { 1 } }
-    }
-    n
-}
-
 /// Before 1.13: the words a server offered.
 pub fn words(body: [u8]) -> Vec<str> fails { gate.proto.wire.Error } {
     let r = gate.proto.wire.Reader.new(body)
@@ -189,5 +103,13 @@ pub fn words(body: [u8]) -> Vec<str> fails { gate.proto.wire.Error } {
     if n < 0 || n.to_u64() > r.left() { fail .BadLength }
     let out: Vec<str> = []
     for _ in 0..n { out.push(r.str(gate.proto.wire.MAX_STRING)?) }
+    out
+}
+
+/// Before 1.13: offers `words` in place of the last one typed.
+pub fn offer(words: Vec<str>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    gate.proto.wire.put_len(mut out, words.len())
+    for w in words { gate.proto.wire.put_str(mut out, w) }
     out
 }
