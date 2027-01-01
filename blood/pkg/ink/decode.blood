@@ -1,0 +1,248 @@
+namespace ink
+
+/// What `decode` read and how many bytes that took.
+pub struct Decoded { pub text: Text, pub used: u64 }
+
+/// Reads a component as `encode` writes it.
+pub fn decode(data: [u8], protocol: i32) -> Decoded fails { Error } {
+    if protocol >= 765 {
+        let d = ink.nbt.Tag.decode(data) catch {
+            ink.nbt.Error.TooDeep => fail .TooDeep,
+            _ => fail .BadNbt,
+        }
+        return Decoded { text: from_tag(d.tag)?, used: d.used }
+    }
+    let n = 0u64
+    for i in 0..5u64 {
+        if i >= data.len() { fail .BadJson }
+        n |= (data[i].to_u64() & 0x7f) << (7 * i)
+        if data[i] & 0x80 == 0 {
+            let end = i + 1 + n
+            if end > data.len() { fail .BadJson }
+            let json = std.text.from_utf8_slice(data[i + 1..end]) catch { std.Malformed { .. } => fail .BadJson }
+            return Decoded { text: from_json(json)?, used: end }
+        }
+    }
+    fail .BadJson
+}
+
+/// Reads a component of any version from NBT.
+pub fn from_tag(t: ink.nbt.Tag) -> Text fails { Error } {
+    match t {
+        .Str(s) => text(s),
+        .Bool(b) => text(if b { "true" } else { "false" }),
+        .Byte(_) | .Short(_) | .Int(_) | .Long(_) => text("${t.as_i64() ?? 0}"),
+        .Float(v) => text("$v"),
+        .Double(v) => text("$v"),
+        .List(items) => {
+            if items.is_empty() { fail .BadText }
+            let out = from_tag(items[0])?
+            for i in 1..items.len() { out.children.push(from_tag(items[i])?) }
+            move out
+        },
+        .Compound(_) => {
+            let children: Vec<Text> = []
+            if t.get("extra") is .Some(extra) {
+                if extra is .List(items) { for i in items { children.push(from_tag(i)?) } } else { fail .BadText }
+            }
+            Text { content: read_content(t)?, style: style_from_tag(t)?, children: move children }
+        },
+        .Bytes(_) | .Ints(_) | .Longs(_) => fail .BadText,
+    }
+}
+
+priv fn str_of(t: ink.nbt.Tag, name: str) -> Option<str> {
+    let .Some(v) = t.get(name) else { return .None }
+    match v {
+        .Str(s) => .Some(s.clone()),
+        .Compound(_) | .List(_) | .Bytes(_) | .Ints(_) | .Longs(_) => .None,
+        _ => (try from_tag(v)).ok().map { move x => x.plain() },
+    }
+}
+
+priv fn bool_of(t: ink.nbt.Tag, name: str) -> Option<bool> {
+    let .Some(v) = t.get(name) else { return .None }
+    if v is .Str(s) { return if s == "true" { .Some(true) } else if s == "false" { .Some(false) } else { .None } }
+    v.as_bool()
+}
+
+priv fn boxed(t: ink.nbt.Tag, name: str) -> Option<Box<Text>> fails { Error } {
+    if t.get(name) is .Some(v) { .Some(Box.new(from_tag(v)?)) } else { .None }
+}
+
+priv fn uuid_of(t: ink.nbt.Tag) -> Option<Uuid> {
+    let parts: Vec<i64> = match t {
+        .Str(s) => return (try Uuid.parse(s)).ok(),
+        .Ints(vs) => vs.map { v => v.to_i64() },
+        .List(vs) => vs.map { v => v.as_i64() ?? 0 },
+        _ => return .None,
+    }
+    if parts.len() != 4 { return .None }
+    let words = parts.map { v => v.to_u64() & 0xffffffff }
+    .Some(Uuid { hi: (words[0] << 32) | words[1], lo: (words[2] << 32) | words[3] })
+}
+
+priv fn read_content(t: ink.nbt.Tag) -> Content fails { Error } {
+    if str_of(t, "text") is .Some(s) { return .Plain(s) }
+    if str_of(t, "translate") is .Some(k) {
+        let with: Vec<Arg> = []
+        if t.get("with") is .Some(w) {
+            let .List(items) = w else { fail .BadText }
+            for a in items {
+                with.push(match a {
+                    .Bool(b) => .Bool(b),
+                    .Float(_) | .Double(_) => .Float(a.as_f64() ?? 0.0),
+                    .Byte(_) | .Short(_) | .Int(_) | .Long(_) => .Int(a.as_i64() ?? 0),
+                    _ => .Text(from_tag(a)?),
+                })
+            }
+        }
+        return .Translate { key: k, fallback: str_of(t, "fallback"), with: move with }
+    }
+    if t.get("score") is .Some(s) {
+        let name = str_of(s, "name") ?? { fail .BadText }
+        let objective = str_of(s, "objective") ?? { fail .BadText }
+        return .Score { name: move name, objective: move objective, value: str_of(s, "value") }
+    }
+    if str_of(t, "selector") is .Some(p) { return .Selector { pattern: p, separator: boxed(t, "separator")? } }
+    if str_of(t, "keybind") is .Some(k) { return .Keybind(k) }
+    if str_of(t, "nbt") is .Some(path) {
+        let from = if str_of(t, "block") is .Some(b) { Source.Block(b) } else if str_of(t, "entity") is .Some(e) { Source.Entity(e) } else if str_of(t, "storage") is .Some(s) { Source.Storage(full_key(s)) } else { fail .BadText }
+        return .Nbt(Lookup { path, from: move from, interpret: bool_of(t, "interpret") ?? false, plain: bool_of(t, "plain") ?? false, separator: boxed(t, "separator")? })
+    }
+    if str_of(t, "sprite") is .Some(s) {
+        let atlas = full_key(str_of(t, "atlas") ?? BLOCKS)
+        return .Sprite { atlas: move atlas, sprite: full_key(s), fallback: boxed(t, "fallback")? }
+    }
+    if t.get("player") is .Some(p) {
+        let head = read_head(p)
+        head.hat = bool_of(t, "hat") ?? true
+        return .Head { head: move head, fallback: boxed(t, "fallback")? }
+    }
+    fail .BadText
+}
+
+priv fn read_head(t: ink.nbt.Tag) -> Head {
+    if t is .Str(s) { return Head { name: .Some(s.clone()) } }
+    let properties: Vec<Property> = []
+    if t.get("properties") is .Some(all) {
+        if all is .List(items) {
+            for i in items {
+                if str_of(i, "name") is .Some(name) { properties.push(Property { name, value: str_of(i, "value") ?? "", signature: str_of(i, "signature") }) }
+            }
+        } else if all is .Compound(fields) {
+            for f in fields {
+                if f.value is .List(values) { for v in values { if v is .Str(s) { properties.push(Property { name: f.name.clone(), value: s.clone() }) } } }
+            }
+        }
+    }
+    Head {
+        name: str_of(t, "name"),
+        id: if t.get("id") is .Some(id) { uuid_of(id) } else { .None },
+        properties: move properties,
+        texture: str_of(t, "texture").map { move s => full_key(s) },
+    }
+}
+
+/// Reads the style's fields, among any others, in the spelling of any version.
+pub fn style_from_tag(t: ink.nbt.Tag) -> Style fails { Error } {
+    let s = Style {}
+    if str_of(t, "color") is .Some(name) { s.color = Color.parse(name) }
+    if t.get("shadow_color") is .Some(v) { s.shadow = read_shadow(v) }
+    for d in DECORATIONS { s.decorate(d, bool_of(t, d.name())) }
+    if str_of(t, "font") is .Some(f) { s.font = .Some(full_key(f)) }
+    s.insertion = str_of(t, "insertion")
+    if t.get("click_event") is .Some(c) { s.click = read_click(c) } else if t.get("clickEvent") is .Some(c) { s.click = read_click(c) }
+    if t.get("hover_event") is .Some(h) { s.hover = read_hover(h)? } else if t.get("hoverEvent") is .Some(h) { s.hover = read_hover(h)? }
+    move s
+}
+
+priv fn read_shadow(t: ink.nbt.Tag) -> Option<Shadow> {
+    if t is .List(parts) {
+        if parts.len() != 4 { return .None }
+        let all = parts.map { p => std.f64.clamp((p.as_f64() ?? 0.0) * 255.0, 0.0, 255.0).to_u32() }
+        return .Some(Shadow { argb: (all[3] << 24) | (all[0] << 16) | (all[1] << 8) | all[2] })
+    }
+    t.as_i64().map { move v => Shadow { argb: v.to_u32() } }
+}
+
+priv fn read_click(t: ink.nbt.Tag) -> Option<Click> {
+    let action = str_of(t, "action") ?? { return .None }
+    let name = match action {
+        "open_url" => "url",
+        "open_file" => "path",
+        "run_command" | "suggest_command" => "command",
+        "change_page" => "page",
+        _ => "value",
+    }
+    let value = str_of(t, if t.get(name).is_some() { name } else { "value" })
+    match action {
+        "open_url" => (move value).map { move s => Click.OpenUrl(s) },
+        "open_file" => (move value).map { move s => Click.OpenFile(s) },
+        "run_command" => (move value).map { move s => Click.Run(s) },
+        "suggest_command" => (move value).map { move s => Click.Suggest(s) },
+        "copy_to_clipboard" => (move value).map { move s => Click.Copy(s) },
+        "change_page" => {
+            let n = std.num.parse_i32(value ?? "") catch { _ => return .None }
+            .Some(.Page(n))
+        },
+        "show_dialog" => if t.get("dialog") is .Some(d) { .Some(.Dialog(d.to_owned())) } else { .None },
+        "custom" => str_of(t, "id").map { move id => Click.Custom { id: full_key(id), payload: t.get("payload").cloned() } },
+        _ => .None,
+    }
+}
+
+priv fn read_hover(t: ink.nbt.Tag) -> Option<Hover> fails { Error } {
+    let action = str_of(t, "action") ?? { return .None }
+    let inner = t.get("contents").cloned() ?? t.get("value").cloned() ?? t.clone()
+    // Until 1.15 items and entities were NBT in the shape of a text.
+    let old = t.get("contents").is_none() && t.get("value").is_some()
+    match action {
+        "show_text" => if t.get("contents").is_some() || old { .Some(.Text(Box.new(from_tag(inner)?))) } else { .None },
+        "show_item" => if old { read_old_item(from_tag(inner)?.plain()) } else { read_item(inner) },
+        "show_entity" => if old { read_old_entity(from_tag(inner)?.plain()) } else { read_entity(inner)? },
+        "show_achievement" => .Some(.Achievement(from_tag(inner)?.plain())),
+        _ => .None,
+    }
+}
+
+priv fn read_item(t: ink.nbt.Tag) -> Option<Hover> {
+    if t is .Str(id) { return .Some(.Item(item(id))) }
+    let parts: Vec<ItemPart> = []
+    if t.get("components") is .Some(c) {
+        if c is .Compound(fields) {
+            for f in fields {
+                if f.name.starts_with("!") {
+                    parts.push(ItemPart { name: full_key(f.name[1..f.name.len()].clone()), value: .None })
+                } else {
+                    parts.push(ItemPart { name: full_key(f.name), value: .Some(f.value.clone()) })
+                }
+            }
+        }
+    }
+    let id = str_of(t, "id") ?? { return .None }
+    let count = if t.get("count") is .Some(n) { n.as_i64() ?? 1 } else { 1 }
+    .Some(.Item(Item { id: full_key(id), count: count.to_i32(), tag: str_of(t, "tag"), components: move parts }))
+}
+
+priv fn read_entity(t: ink.nbt.Tag) -> Option<Hover> fails { Error } {
+    // `id` was the entity's own id next to `type`, and is the type next to `uuid`.
+    let kind = str_of(t, "type") ?? str_of(t, "id") ?? { return .None }
+    let at = if t.get("uuid").is_some() || t.get("type").is_none() { "uuid" } else { "id" }
+    let id: Option<Uuid> = if t.get(at) is .Some(u) { uuid_of(u) } else { .None }
+    .Some(.Entity(Entity { kind: full_key(kind), id: id ?? { return .None }, name: boxed(t, "name")? }))
+}
+
+priv fn read_old_item(s: str) -> Option<Hover> {
+    let t = ink.nbt.Tag.from_snbt(s) catch { _ => return .None }
+    let id = str_of(t, "id") ?? { return .None }
+    let count = if t.get("Count") is .Some(n) { n.as_i64() ?? 1 } else { 1 }
+    .Some(.Item(Item { id: full_key(id), count: count.to_i32(), tag: if t.get("tag") is .Some(x) { .Some(x.to_snbt()) } else { .None } }))
+}
+
+priv fn read_old_entity(s: str) -> Option<Hover> {
+    let t = ink.nbt.Tag.from_snbt(s) catch { _ => return .None }
+    let id = Uuid.parse(str_of(t, "id") ?? "") catch { _ => return .None }
+    let named = str_of(t, "name").map { move n => Box.new(from_json(n) catch { _ => text(n) }) }
+    .Some(.Entity(Entity { kind: full_key(str_of(t, "type") ?? "pig"), id, name: move named }))
+}

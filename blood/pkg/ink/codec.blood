@@ -1,0 +1,400 @@
+namespace ink
+
+@derive(Copy, Eq, Show)
+pub enum Error { BadJson, BadNbt, BadText, TooDeep }
+
+/// How components are written. `Format.of` gives what the clients of a version read.
+@derive(Copy, Eq, Show)
+pub struct Format {
+    /// Writes colors without a name. Otherwise the nearest named one is used. From 1.16 on.
+    pub rgb: bool = true,
+    /// `clickEvent`, until 1.21.4.
+    pub click_old: bool = false,
+    /// `click_event`, from 1.21.5 on.
+    pub click_new: bool = true,
+    /// Whether the client copies text by a click. From 1.15 on.
+    pub click_copy: bool = true,
+    /// Whether the client opens dialogs and sends custom clicks. From 1.21.6 on.
+    pub click_custom: bool = true,
+    /// `hoverEvent` with a `value`, until 1.15.
+    pub hover_value: bool = false,
+    /// `hoverEvent` with `contents`, from 1.16 to 1.21.4.
+    pub hover_contents: bool = false,
+    /// `hover_event`, from 1.21.5 on.
+    pub hover_new: bool = true,
+    /// Writes a text without style as a bare string.
+    pub compact: bool = true,
+    /// Writes ids as four ints.
+    pub uuid_ints: bool = true,
+    /// Calls an entity's type `type` and its id `id`, until 1.21.4.
+    pub entity_old: bool = false,
+    /// Always writes an item's count.
+    pub item_count: bool = true,
+    /// Writes an item's `tag`, until 1.20.4.
+    pub item_tag: bool = false,
+    /// Writes an item's `components`, from 1.20.5 on.
+    pub item_parts: bool = true,
+    pub shadow: bool = true,
+    /// Writes the page of a book as a string, until 1.21.5.
+    pub page_str: bool = false,
+    /// Puts `https://` before links without it, which clients refuse from 1.21.5 on.
+    pub https: bool = true,
+    /// Whether the client draws sprites and heads in text. From 1.21.9 on.
+    pub objects: bool = true,
+    /// Writes all components of a list the same way, which spares NBT the wrapping of mixed lists.
+    pub even: bool = false,
+}
+
+/// The newest format.
+pub fn Format.new() -> Format { Format {} }
+
+/// The format of a protocol version, such as 47 for 1.8.
+pub fn Format.of(protocol: i32) -> Format {
+    Format {
+        rgb: protocol >= 735,
+        click_old: protocol < 770,
+        click_new: protocol >= 770,
+        click_copy: protocol >= 573,
+        click_custom: protocol >= 771,
+        hover_value: protocol < 735,
+        hover_contents: protocol >= 735 && protocol < 770,
+        hover_new: protocol >= 770,
+        compact: protocol >= 765,
+        uuid_ints: protocol >= 765,
+        entity_old: protocol < 770,
+        item_count: protocol >= 766,
+        item_tag: protocol < 766,
+        item_parts: protocol >= 766,
+        shadow: protocol >= 769,
+        page_str: protocol < 771,
+        https: protocol >= 770,
+        objects: protocol >= 773,
+    }
+}
+
+/// Writes events every way there is, for text that is kept and read by any version.
+pub fn Format.every() -> Format {
+    Format { click_old: true, hover_value: true, hover_contents: true, uuid_ints: false, compact: false, item_tag: true }
+}
+
+/// The component as JSON for the newest version.
+pub fn Text.to_json(t: Text) -> str { t.to_json_as(Format.new()) }
+pub fn Text.to_json_as(t: Text, f: Format) -> str { t.to_tag(f).to_json() }
+
+/// Reads a component of any version from JSON.
+pub fn from_json(s: str) -> Text fails { Error } {
+    let tag = ink.nbt.Tag.from_json(s) catch {
+        ink.nbt.Error.TooDeep => fail .TooDeep,
+        _ => fail .BadJson,
+    }
+    from_tag(tag)?
+}
+
+/// Appends the component as a packet of `protocol` carries it: JSON before 1.20.3, and NBT from
+/// then on. Packets before the game starts always use JSON.
+pub fn Text.encode(t: Text, mut out: std.bytes.Bytes, protocol: i32) {
+    let f = Format.of(protocol)
+    if protocol >= 765 {
+        t.to_tag(Format { even: true, ..f }).encode(mut out)
+        return
+    }
+    let json = t.to_json_as(f)
+    let n = json.len()
+    while n >= 0x80 {
+        out.push_byte((n & 0x7f).to_u8() | 0x80)
+        n = n >> 7
+    }
+    out.push_byte(n.to_u8())
+    out.push_str(json)
+}
+
+// Writing
+
+priv fn put(mut out: Vec<ink.nbt.Field>, name: str, move value: ink.nbt.Tag) { out.push(ink.nbt.field(name, move value)) }
+priv fn put_str(mut out: Vec<ink.nbt.Field>, name: str, s: str) { put(mut out, name, .Str(s.clone())) }
+
+/// The component as NBT, from which its JSON is made, too.
+pub fn Text.to_tag(t: Text, f: Format) -> ink.nbt.Tag {
+    if f.compact && t.children.is_empty() && t.style.is_empty() {
+        if t.content is .Plain(s) { return .Str(s.clone()) }
+    }
+    let out: Vec<ink.nbt.Field> = []
+    let first: Vec<ink.nbt.Tag> = []
+    put_content(mut out, mut first, t.content, f)
+    t.style.put_into(mut out, f)
+    for c in t.children { first.push(c.to_tag(f)) }
+    if !first.is_empty() { put(mut out, "extra", .List(level(move first, f))) }
+    .Compound(move out)
+}
+
+/// Spells bare strings out if the list also holds something else.
+priv fn level(move list: Vec<ink.nbt.Tag>, f: Format) -> Vec<ink.nbt.Tag> {
+    if !f.even { return move list }
+    let strings = 0u64
+    for t in list { if t is .Str(_) { strings += 1 } }
+    if strings == 0 || strings == list.len() { return move list }
+    let out: Vec<ink.nbt.Tag> = []
+    for t in move list {
+        out.push(if t is .Str(s) { .Compound([ink.nbt.field("text", .Str(s.clone()))]) } else { move t })
+    }
+    move out
+}
+
+/// `first` takes what comes before the children.
+priv fn put_content(mut out: Vec<ink.nbt.Field>, mut first: Vec<ink.nbt.Tag>, c: Content, f: Format) {
+    match c {
+        .Plain(s) => put_str(mut out, "text", s),
+        .Translate { key, fallback, with } => {
+            put_str(mut out, "translate", key)
+            if fallback is .Some(s) { put_str(mut out, "fallback", s) }
+            if !with.is_empty() {
+                let args: Vec<ink.nbt.Tag> = []
+                for a in with {
+                    args.push(match a {
+                        .Text(t) => t.to_tag(f),
+                        .Int(v) => if v >= -2147483648 && v <= 2147483647 { ink.nbt.Tag.Int(v.to_i32()) } else { ink.nbt.Tag.Long(v) },
+                        .Float(v) => ink.nbt.Tag.Double(v),
+                        .Bool(v) => ink.nbt.Tag.Bool(v),
+                    })
+                }
+                put(mut out, "with", .List(level(move args, f)))
+            }
+        },
+        .Keybind(key) => put_str(mut out, "keybind", key),
+        .Score { name, objective, value } => {
+            let inner: Vec<ink.nbt.Field> = []
+            put_str(mut inner, "name", name)
+            put_str(mut inner, "objective", objective)
+            if value is .Some(v) { put_str(mut inner, "value", v) }
+            put(mut out, "score", .Compound(move inner))
+        },
+        .Selector { pattern, separator } => {
+            put_str(mut out, "selector", pattern)
+            if separator is .Some(s) { put(mut out, "separator", s.view().to_tag(f)) }
+        },
+        .Nbt(l) => {
+            put_str(mut out, "nbt", l.path)
+            if l.interpret { put(mut out, "interpret", .Bool(true)) }
+            if l.plain { put(mut out, "plain", .Bool(true)) }
+            if l.separator is .Some(s) { put(mut out, "separator", s.view().to_tag(f)) }
+            match l.from {
+                .Block(pos) => put_str(mut out, "block", pos),
+                .Entity(who) => put_str(mut out, "entity", who),
+                .Storage(name) => put_str(mut out, "storage", full_key(name)),
+            }
+        },
+        .Sprite { atlas, sprite, fallback } => {
+            if !put_object(mut out, mut first, c, fallback, f) { return }
+            if atlas != BLOCKS { put_str(mut out, "atlas", atlas) }
+            put_str(mut out, "sprite", sprite)
+        },
+        .Head { head, fallback } => {
+            if !put_object(mut out, mut first, c, fallback, f) { return }
+            put(mut out, "player", head.to_tag())
+            put(mut out, "hat", .Bool(head.hat))
+        },
+        .Effect { .. } => put_str(mut out, "text", ""),
+    }
+}
+
+/// Writes the fallback of a sprite or head, in its place if the client does not know those.
+priv fn put_object(mut out: Vec<ink.nbt.Field>, mut first: Vec<ink.nbt.Tag>, c: Content, fallback: Option<Box<Text>>, f: Format) -> bool {
+    if fallback is .Some(b) {
+        if f.objects { put(mut out, "fallback", b.view().to_tag(f)) } else { first.push(b.view().to_tag(f)) }
+    }
+    if !f.objects { put_str(mut out, "text", if fallback.is_some() { "" } else { c.plain() }) }
+    f.objects
+}
+
+priv fn Head.to_tag(h: Head) -> ink.nbt.Tag {
+    if h.id.is_none() && h.properties.is_empty() && h.texture.is_none() {
+        if h.name is .Some(n) { return .Str(n.clone()) }
+    }
+    let out: Vec<ink.nbt.Field> = []
+    if h.name is .Some(n) { put_str(mut out, "name", n) }
+    if h.id is .Some(id) { put(mut out, "id", .Ints(id.ints())) }
+    if !h.properties.is_empty() {
+        let all: Vec<ink.nbt.Tag> = []
+        for p in h.properties {
+            let one: Vec<ink.nbt.Field> = []
+            put_str(mut one, "name", p.name)
+            put_str(mut one, "value", p.value)
+            if p.signature is .Some(s) { put_str(mut one, "signature", s) }
+            all.push(.Compound(move one))
+        }
+        put(mut out, "properties", .List(move all))
+    }
+    if h.texture is .Some(t) { put_str(mut out, "texture", t) }
+    .Compound(move out)
+}
+
+/// Appends the style's fields to those of a component.
+priv fn Style.put_into(s: Style, mut out: Vec<ink.nbt.Field>, f: Format) {
+    if s.color is .Some(c) {
+        put_str(mut out, "color", if c.index() is .Some(i) { COLOR_NAMES[i] } else if f.rgb { c.hex() } else { c.nearest().name() })
+    }
+    if f.shadow { if s.shadow is .Some(v) { put(mut out, "shadow_color", .Int(v.argb.to_i32())) } }
+    for d in DECORATIONS { if s.decoration(d) is .Some(on) { put(mut out, d.name(), .Bool(on)) } }
+    if s.font is .Some(font) { put_str(mut out, "font", font) }
+    if s.insertion is .Some(text) { put_str(mut out, "insertion", text) }
+    if s.click is .Some(c) {
+        if f.click_new { if c.to_tag(f, false) is .Some(t) { put(mut out, "click_event", move t) } }
+        if f.click_old { if c.to_tag(f, true) is .Some(t) { put(mut out, "clickEvent", move t) } }
+    }
+    if s.hover is .Some(h) {
+        if f.hover_new { if h.to_tag(f) is .Some(t) { put(mut out, "hover_event", move t) } }
+        if f.hover_value || f.hover_contents { if h.to_old_tag(f) is .Some(t) { put(mut out, "hoverEvent", move t) } }
+    }
+}
+
+/// The style alone, as tags for `minecraft:style` and the like hold it.
+pub fn Style.to_tag(s: Style, f: Format) -> ink.nbt.Tag {
+    let out: Vec<ink.nbt.Field> = []
+    s.put_into(mut out, f)
+    .Compound(move out)
+}
+
+priv fn with_scheme(url: str, f: Format) -> str {
+    if !f.https || url.starts_with("http://") || url.starts_with("https://") { url.clone() } else { "https://$url" }
+}
+
+/// `.None` for what the version does not know, as it would refuse the whole text.
+priv fn Click.to_tag(c: Click, f: Format, old: bool) -> Option<ink.nbt.Tag> {
+    let out: Vec<ink.nbt.Field> = []
+    match c {
+        .OpenUrl(url) => {
+            put_str(mut out, "action", "open_url")
+            put_str(mut out, if old { "value" } else { "url" }, with_scheme(url, f))
+        },
+        .OpenFile(path) => {
+            // Newer clients leave a server that sends this, as it is for their own messages.
+            if !old { return .None }
+            put_str(mut out, "action", "open_file")
+            put_str(mut out, "value", path)
+        },
+        .Run(command) => {
+            put_str(mut out, "action", "run_command")
+            put_str(mut out, if old { "value" } else { "command" }, command)
+        },
+        .Suggest(command) => {
+            put_str(mut out, "action", "suggest_command")
+            put_str(mut out, if old { "value" } else { "command" }, command)
+        },
+        .Page(n) => {
+            put_str(mut out, "action", "change_page")
+            put(mut out, if old { "value" } else { "page" }, if f.page_str { .Str("$n") } else { .Int(n) })
+        },
+        .Copy(text) => {
+            if !f.click_copy { return .None }
+            put_str(mut out, "action", "copy_to_clipboard")
+            put_str(mut out, "value", text)
+        },
+        .Dialog(dialog) => {
+            if !f.click_custom { return .None }
+            put_str(mut out, "action", "show_dialog")
+            put(mut out, "dialog", dialog.clone())
+        },
+        .Custom { id, payload } => {
+            if !f.click_custom { return .None }
+            put_str(mut out, "action", "custom")
+            put_str(mut out, "id", full_key(id))
+            if payload is .Some(p) { put(mut out, "payload", p.clone()) }
+        },
+    }
+    .Some(.Compound(move out))
+}
+
+/// The form of 1.21.5, in which everything stands right in the event.
+priv fn Hover.to_tag(h: Hover, f: Format) -> Option<ink.nbt.Tag> {
+    let out: Vec<ink.nbt.Field> = []
+    match h {
+        .Text(t) => {
+            put_str(mut out, "action", "show_text")
+            put(mut out, "value", t.view().to_tag(f))
+        },
+        .Item(i) => {
+            put_str(mut out, "action", "show_item")
+            i.put_into(mut out, f)
+        },
+        .Entity(e) => {
+            put_str(mut out, "action", "show_entity")
+            e.put_into(mut out, Format { entity_old: false, ..f })
+        },
+        .Achievement(_) => return .None,
+    }
+    .Some(.Compound(move out))
+}
+
+priv fn Hover.to_old_tag(h: Hover, f: Format) -> Option<ink.nbt.Tag> {
+    let out: Vec<ink.nbt.Field> = []
+    match h {
+        .Text(t) => {
+            put_str(mut out, "action", "show_text")
+            if f.hover_contents { put(mut out, "contents", t.view().to_tag(f)) }
+            if f.hover_value { put(mut out, "value", t.view().to_tag(f)) }
+        },
+        .Item(i) => {
+            put_str(mut out, "action", "show_item")
+            if f.hover_contents {
+                let inner: Vec<ink.nbt.Field> = []
+                i.put_into(mut inner, f)
+                put(mut out, "contents", .Compound(move inner))
+            }
+            if f.hover_value { put(mut out, "value", as_text(i.to_snbt(), f)) }
+        },
+        .Entity(e) => {
+            put_str(mut out, "action", "show_entity")
+            if f.hover_contents {
+                let inner: Vec<ink.nbt.Field> = []
+                e.put_into(mut inner, f)
+                put(mut out, "contents", .Compound(move inner))
+            }
+            if f.hover_value { put(mut out, "value", as_text(e.to_snbt(f), f)) }
+        },
+        .Achievement(name) => {
+            if !f.hover_value { return .None }
+            put_str(mut out, "action", "show_achievement")
+            put_str(mut out, "value", name)
+        },
+    }
+    .Some(.Compound(move out))
+}
+
+priv fn as_text(s: str, f: Format) -> ink.nbt.Tag { text(s).to_tag(f) }
+
+priv fn Item.put_into(i: Item, mut out: Vec<ink.nbt.Field>, f: Format) {
+    put_str(mut out, "id", i.id)
+    if f.item_count || i.count != 1 { put(mut out, "count", .Int(i.count)) }
+    if f.item_parts && !i.components.is_empty() {
+        let parts: Vec<ink.nbt.Field> = []
+        for p in i.components {
+            if p.value is .Some(v) { put(mut parts, p.name, v.clone()) } else { put(mut parts, "!${p.name}", .Compound([])) }
+        }
+        put(mut out, "components", .Compound(move parts))
+    } else if f.item_tag {
+        if i.tag is .Some(t) { put_str(mut out, "tag", t) }
+    }
+}
+
+priv fn Entity.put_into(e: Entity, mut out: Vec<ink.nbt.Field>, f: Format) {
+    put_str(mut out, if f.entity_old { "type" } else { "id" }, e.kind)
+    put(mut out, if f.entity_old { "id" } else { "uuid" }, if f.uuid_ints { .Ints(e.id.ints()) } else { .Str(e.id.dashed()) })
+    if e.name is .Some(n) { put(mut out, "name", n.view().to_tag(f)) }
+}
+
+/// The item as its whole NBT, as clients before 1.16 read it.
+priv fn Item.to_snbt(i: Item) -> str {
+    let out: Vec<ink.nbt.Field> = []
+    put_str(mut out, "id", i.id)
+    put(mut out, "Count", .Byte(i.count.to_i8()))
+    if i.tag is .Some(t) { if (try ink.nbt.Tag.from_snbt(t)) is .Ok(tag) { put(mut out, "tag", move tag) } }
+    ink.nbt.Tag.Compound(move out).to_snbt()
+}
+
+priv fn Entity.to_snbt(e: Entity, f: Format) -> str {
+    let out: Vec<ink.nbt.Field> = []
+    put_str(mut out, "type", e.kind)
+    put_str(mut out, "id", e.id.dashed())
+    if e.name is .Some(n) { put_str(mut out, "name", n.view().to_json_as(f)) }
+    ink.nbt.Tag.Compound(move out).to_snbt()
+}
