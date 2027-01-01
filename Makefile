@@ -39,8 +39,8 @@ vet:
 lint:
 	go run github.com/golangci/golangci-lint/cmd/golangci-lint@latest run
 
-# Serve the docs website locally and auto on changes
-dev-docs:
+# Serve the Worker of gate.minekube.com locally. The docs are in github.com/minekube/connect, in .web.
+dev-web:
 	(cd .web && pnpm install && pnpm dev)
 
 # Install gops & dependencies

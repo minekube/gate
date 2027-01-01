@@ -218,7 +218,7 @@ func liveReloadConfig() *config.Config {
 }
 
 // TestGateApplyLiveConfigRejectsBedrockChangesAsRestartRequired pins the
-// documented truth in .web/docs/guide/config/reload.md: the config file watcher
+// documented truth in https://connect.minekube.com/gate/config/reload: the config file watcher
 // applies only Lite routes and messages in an already-enabled Lite config, so a bedrock
 // change - notably the backendFloodgate trust switch a support case hinged on -
 // is rejected as restart-required and the running proxy keeps the old value.

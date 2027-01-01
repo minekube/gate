@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// .web (the VitePress site + Cloudflare Worker that serves gate.minekube.com)
+// .web (the Cloudflare Worker that serves gate.minekube.com)
 // carries its own contract suite and build. This policy test deliberately
 // validates the complete security-relevant workflow structure: accepting one
 // reviewed fixture is insufficient if an inert command, extra trigger, broader
@@ -213,7 +213,7 @@ func validateWebSteps(node *yaml.Node) error {
 		{"Install dependencies", webInstallCommand},
 		{"Lint", webLintCommand},
 		{"Contract tests", webTestCommand},
-		{"Build docs site", webBuildCommand},
+		{"Build the Worker", webBuildCommand},
 	} {
 		stepIndex := i + 3
 		context := fmt.Sprintf("workflow.jobs.web.steps[%d]", stepIndex)

@@ -31,7 +31,7 @@ test('production and canary Workers preserve the Pages runtime contract', async 
       },
     ],
     assets: {
-      directory: 'docs/.vitepress/dist',
+      directory: 'docs/public',
       binding: 'ASSETS',
       not_found_handling: '404-page',
       run_worker_first: true,
@@ -79,7 +79,6 @@ test('the Worker toolchain is reproducible and permits only required install scr
     '5.20260919.1'
   );
   assert.deepEqual(packageJson.pnpm?.onlyBuiltDependencies, [
-    'core-js',
     'esbuild',
     'workerd',
   ]);
@@ -94,18 +93,15 @@ test('deployment instructions provision the GitHub App private key as a Worker s
   assert.match(readme, /openssl pkcs8 -topk8 -nocrypt/);
 });
 
-test('the landing page uses the published Unix installer path', async () => {
-  const landingPage = await readFile(
-    new URL('../docs/.vitepress/theme/components/LandingAfter.vue', import.meta.url),
-    'utf8'
-  );
+test('the README uses the published Unix installer path', async () => {
+  const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
   const installer = await readFile(
     new URL('../docs/public/install', import.meta.url),
     'utf8'
   );
 
-  assert.match(landingPage, /https:\/\/gate\.minekube\.com\/install \| sh/);
-  assert.doesNotMatch(landingPage, /gate\.minekube\.com\/install\.sh/);
+  assert.match(readme, /https:\/\/gate\.minekube\.com\/install \\\| bash/);
+  assert.doesNotMatch(readme, /gate\.minekube\.com\/install\.sh/);
   assert.match(installer, /^#!\/usr\/bin\/env bash/);
 });
 
