@@ -108,7 +108,7 @@ fn run_command(config: Config, player: Player, line: str) -> Chat needs { Events
     let .Some(k) = find_command(config, name) else { return Chat.Forward }
     let c = k.command
     if !may_use(config, player, c) {
-        return Chat.Reply { message: gate.proto.text.Text { json: config.refused_message.json.replace("{node}", c.permission) } }
+        return Chat.Reply { message: config.refused_message.replace("{node}", ink.text(c.permission)) }
     }
     if !k.builtin { return Events.run(player, c.name, args) }
     match c.name {
@@ -137,47 +137,25 @@ priv fn count_on(online: Vec<Online>, server: str) -> u64 {
 }
 
 /// `/server`: the servers as links.
-priv fn server_list(config: Config, player: Player) -> gate.proto.text.Text needs { Hub } {
+priv fn server_list(config: Config, player: Player) -> ink.Text needs { Hub } {
     let online = Hub.everyone()
     let names = server_names(config)
-    let w = std.json.Writer.new()
-    w.object { mut o =>
-        o.field_str("text", "\nYou are currently connected to \"${player.server}\".\nAvailable servers (${names.len()}):\n\n")
-        o.field_str("color", "yellow")
-        o.field_array("extra") { mut a =>
-            for i in 0..names.len() {
-                if i == MAX_LISTED {
-                    a.object { mut t =>
-                        t.field_str("text", "\n\nand ${names.len() - i} more servers...")
-                        t.field_str("color", "gray")
-                    }
-                    break
-                }
-                if i > 0 { a.object { mut t =>
-                    t.field_str("text", ", ")
-                    t.field_str("color", "gray")
-                } }
-                a.object { mut t => put_server(mut t, names[i], names[i] == player.server, count_on(online, names[i]), player.protocol) }
-            }
+    let out = ink.text("\nYou are currently connected to \"${player.server}\".\nAvailable servers (${names.len()}):\n\n").color(ink.YELLOW)
+    for i in 0..names.len() {
+        if i == MAX_LISTED {
+            out = (move out).append(ink.text("\n\nand ${names.len() - i} more servers...").color(ink.GRAY))
+            break
         }
+        if i > 0 { out = (move out).append(ink.text(", ").color(ink.GRAY)) }
+        out = (move out).append(server_link(names[i], names[i] == player.server, count_on(online, names[i])))
     }
-    gate.proto.text.Text { json: (move w).finish() }
+    move out
 }
 
-priv fn put_server(mut t: std.json.Writer, name: str, here: bool, players: u64, protocol: i32) {
-    t.field_str("text", name)
-    t.field_str("color", if here { "red" } else { "gray" })
-    // 1.21.5 renamed the events and what they hold.
-    let new = protocol >= gate.proto.ids.V1_21_5
-    t.field_object(if new { "click_event" } else { "clickEvent" }) { mut e =>
-        e.field_str("action", if here { "suggest_command" } else { "run_command" })
-        e.field_str(if new { "command" } else { "value" }, "/server $name")
-    }
-    t.field_object(if new { "hover_event" } else { "hoverEvent" }) { mut e =>
-        e.field_str("action", "show_text")
-        let what = if here { "Currently connected to this server" } else { "Click to connect to this server" }
-        e.field_str("value", "$what\n$players ${if players == 1 { "player" } else { "players" }} online")
-    }
+priv fn server_link(name: str, here: bool, players: u64) -> ink.Text {
+    let what = if here { "Currently connected to this server" } else { "Click to connect to this server" }
+    ink.text(name).color(if here { ink.RED } else { ink.GRAY }).click(if here { .Suggest("/server $name") } else { .Run("/server $name") })
+        .hover_text(ink.text("$what\n$players ${if players == 1 { "player" } else { "players" }} online"))
 }
 
 /// `/glist`: how many players are online, or who is on a server.
@@ -186,7 +164,7 @@ priv fn glist(config: Config, server: str) -> Chat needs { Hub } {
     let n = online.len()
     let total = if n == 1 { "§eThere is §a1§e player online." } else { "§eThere are §a$n§e players online." }
     if server.is_empty() {
-        return Chat.Reply { message: gate.proto.text.Text.parse("$total\nTo view all players on servers, use §f/glist all§e.") }
+        return Chat.Reply { message: ink.parse("$total\nTo view all players on servers, use §f/glist all§e.") }
     }
     if server.eq_ignore_ascii_case("all") {
         let out = ""
@@ -194,10 +172,10 @@ priv fn glist(config: Config, server: str) -> Chat needs { Hub } {
             if count_on(online, name) > 0 { out.push("${players_on(online, name)}\n") }
         }
         out.push(total)
-        return Chat.Reply { message: gate.proto.text.Text.parse(out) }
+        return Chat.Reply { message: ink.parse(out) }
     }
     let .Some(s) = config.server(server) else { return no_server(server) }
-    Chat.Reply { message: gate.proto.text.Text.parse(players_on(online, s.name)) }
+    Chat.Reply { message: ink.parse(players_on(online, s.name)) }
 }
 
 priv fn players_on(online: Vec<Online>, server: str) -> str {

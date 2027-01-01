@@ -6,17 +6,17 @@ priv const TWO_HEX: str = "00000000000000000000000000000002"
 priv fn hex_of(p: gate.proto.play.Packet) -> str { std.enc.hex_str(p.body.view_of()) }
 
 test "entries take the form their version wants" {
-    let e = Entry { id: TWO, name: "abc", display: .Some(gate.proto.text.Text { json: "\"x\"" }), latency_ms: 5, gamemode: 1, order: 3, hat: false }
-    assert hex_of(e.add(5)?) == "0178010005"
-    assert hex_of(e.add(340)?) == "0001${TWO_HEX}036162630001050103227822"
-    assert hex_of(e.add(760)?).ends_with("0322782200")
-    assert e.add(761)?.kind == .PlayerInfoUpsert && hex_of(e.add(761)?) == "3d01${TWO_HEX}03616263000101050103227822"
-    assert hex_of(e.add(768)?).starts_with("7d") && hex_of(e.add(768)?).ends_with("03")
-    assert hex_of(e.add(769)?).starts_with("fd") && hex_of(e.add(769)?).ends_with("0300")
+    let e = Entry { id: TWO, name: "abc", display: .Some(ink.text("x")), latency_ms: 5, gamemode: 1, order: 3, hat: false }
+    assert hex_of(e.add(5)) == "0178010005"
+    assert hex_of(e.add(340)) == "0001${TWO_HEX}03616263000105010c7b2274657874223a2278227d"
+    assert hex_of(e.add(760)).ends_with("0c7b2274657874223a2278227d00")
+    assert e.add(761).kind == .PlayerInfoUpsert && hex_of(e.add(761)) == "3d01${TWO_HEX}0361626300010105010c7b2274657874223a2278227d"
+    assert hex_of(e.add(768)).starts_with("7d") && hex_of(e.add(768)).ends_with("03")
+    assert hex_of(e.add(769)).starts_with("fd") && hex_of(e.add(769)).ends_with("0300")
     // The list takes them out again as it does with a server's.
     let t = Tracker {}
-    t.note(.PlayerListItem, e.add(760)?.body.view_of(), 760)?
-    t.note(.PlayerInfoUpsert, e.add(762)?.body.view_of(), 762)?
+    t.note(.PlayerListItem, e.add(760).body.view_of(), 760)?
+    t.note(.PlayerInfoUpsert, e.add(762).body.view_of(), 762)?
     assert t.len() == 1
     t.note(.PlayerInfoRemove, remove_entry(TWO, "", 762).body.view_of(), 762)?
     assert t.len() == 0
@@ -24,11 +24,11 @@ test "entries take the form their version wants" {
 
 test "an edit sends only what it names" {
     let e = Edit { latency_ms: .Some(9), display: .Some(.None) }
-    let old = e.packets(TWO, 340)?
+    let old = e.packets(TWO, 340)
     assert old.len() == 2 && hex_of(old[0]) == "0201${TWO_HEX}09" && hex_of(old[1]) == "0301${TWO_HEX}00"
-    let new = e.packets(TWO, 770)?
+    let new = e.packets(TWO, 770)
     assert new.len() == 1 && hex_of(new[0]) == "3001${TWO_HEX}0900"
-    assert Edit { order: .Some(1) }.packets(TWO, 767)?.is_empty() && Edit { hat: .Some(true) }.packets(TWO, 769)?.len() == 1
+    assert Edit { order: .Some(1) }.packets(TWO, 767).is_empty() && Edit { hat: .Some(true) }.packets(TWO, 769).len() == 1
     let entry = Entry { id: TWO, name: "a long name with ä" }
     entry.change(Edit { listed: .Some(false), latency_ms: .Some(1) })
     assert !entry.listed && entry.latency_ms == 1 && entry.hat && entry.name17() == "a long name with"

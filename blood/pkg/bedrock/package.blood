@@ -4,6 +4,7 @@ Package {
     version: "0.1.0"
     src: "."
     deps: [
+        Dep { name: "ink" }
         Dep { name: "gate.proto" }
         Dep { name: "gate.crypto", caps: [], allow_ffi: true }
         Dep { name: "gate.proxy", caps: [.Clock, .Net, .Random, .Scheduler], allow_ffi: true }

@@ -23,7 +23,7 @@ test "icons are read from PNG and JPEG files and made small enough" {
 test "reserved names are read and checked" {
     let .Ok(s) = (try parse("config: {offlineModeUsernameBlacklist: [Notch, jeb_], offlineModeUsernameBlacklistOnlinePlayers: true, offlineModeUsernameBlacklistReason: '§4no', status: {logPingRequests: true}}")) else { assert false; return }
     let c = s.proxy
-    assert c.reserved_names.len() == 2 && c.reserve_online_names && c.log_pings && c.reserved_reason.legacy() == "§4no" && s.warnings.len() == 1
+    assert c.reserved_names.len() == 2 && c.reserve_online_names && c.log_pings && c.reserved_reason.to_codes() == "§4no" && s.warnings.len() == 1
     assert (try parse("config: {offlineModeUsernameBlacklist: [Notch], offlineModeUsernameBlacklistScope: connect}")).is_ok()
     for bad in ["offlineModeUsernameBlacklist: [a]", "offlineModeUsernameBlacklist: [Notch, notch]", "offlineModeUsernameBlacklistScope: some"] {
         assert (try parse("config: {$bad}")).is_err()

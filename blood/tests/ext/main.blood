@@ -52,7 +52,7 @@ priv fn watch() needs { gate.proxy.Players, std.Log, std.tasks.Tasks } {
 }
 
 priv fn server(name: str, port: u64) -> gate.proxy.Server { gate.proxy.Server { name: name.clone(), address: "127.0.0.1:$port" } }
-priv fn text(s: str) -> gate.proto.text.Text { gate.proto.text.Text.plain(s) }
+priv fn text(s: str) -> ink.Text { ink.text(s) }
 priv fn names(servers: Vec<gate.proxy.Server>) -> str { std.text.join([s.name.clone() for s in servers], " ") }
 
 layer NoSessions: gate.proxy.Auth {
@@ -99,8 +99,8 @@ layer Hooks: gate.proxy.Events needs { gate.proxy.Players, std.Log } {
         answer.append_copy(std.bytes.of_str(server))
         .Some(move answer)
     }
-    fn kicked(_player: gate.proxy.Player, _server: str, reason: gate.proto.text.Text, move usual: gate.proxy.Kicked) -> gate.proxy.Kicked {
-        if reason.json.contains("full") { return .Redirect { server: "lobby", message: .Some(text("back you go")) } }
+    fn kicked(_player: gate.proxy.Player, _server: str, reason: ink.Text, move usual: gate.proxy.Kicked) -> gate.proxy.Kicked {
+        if reason.contains("full") { return .Redirect { server: "lobby", message: .Some(text("back you go")) } }
         usual
     }
 

@@ -67,8 +67,8 @@ priv fn List.item(mut l: List, mut r: gate.proto.wire.Reader, protocol: i32) fai
     }
 }
 
-priv fn optional_text(mut r: gate.proto.wire.Reader, protocol: i32) -> Option<gate.proto.text.Text> fails { gate.proto.wire.Error } {
-    if r.bool()? { .Some(gate.proto.text.Text.decode(mut r, protocol)?) } else { .None }
+priv fn optional_text(mut r: gate.proto.wire.Reader, protocol: i32) -> Option<ink.Text> fails { gate.proto.wire.Error } {
+    if r.bool()? { .Some(gate.proto.text.read(mut r, protocol)?) } else { .None }
 }
 
 /// From 1.19.3 on. A bit set says which fields every entry carries, in this order.

@@ -20,7 +20,7 @@ pub struct Route {
     /// The server list entry while no server answers.
     pub fallback: Option<Status> = .None,
     /// Shown to a player when no server answers. An empty text closes the connection silently.
-    pub no_backend_message: Option<gate.proto.text.Text> = .None,
+    pub no_backend_message: Option<ink.Text> = .None,
     /// Tells the server the player's address with a PROXY header.
     pub proxy_protocol: bool = false,
     /// Answers TCPShield's RealIP host names.

@@ -65,6 +65,9 @@ pub fn Reader.skip(mut r: Reader, n: u64) fails { Error } {
 /// How many bytes have been read.
 pub fn Reader.position(r: Reader) -> u64 { r.at }
 
+/// What is left, without reading it.
+pub fn Reader.ahead(r: Reader) -> [u8] { r.data.view_of()[r.at..r.data.len()] }
+
 pub fn Reader.rest(mut r: Reader) -> Vec<u8> {
     let out = r.data.view_of()[r.at..r.data.len()].to_vec()
     r.at = r.data.len()

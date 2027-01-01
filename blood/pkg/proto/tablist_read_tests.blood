@@ -5,14 +5,14 @@ priv const ONE: gate.proto.wire.Uuid = gate.proto.wire.Uuid { hi: 0, lo: 1 }
 test "the list follows what every version is sent" {
     for p in [5i32, 47, 340, 759, 761, 763, 765, 769, 776] {
         let l = List {}
-        let e = Entry { id: ONE, name: "abc", properties: [gate.proto.login.Property { name: "textures", value: "v", signature: "s" }], display: .Some(gate.proto.text.Text.plain("x")), latency_ms: 5, gamemode: 1, order: 3, hat: false }
+        let e = Entry { id: ONE, name: "abc", properties: [gate.proto.login.Property { name: "textures", value: "v", signature: "s" }], display: .Some(ink.text("x")), latency_ms: 5, gamemode: 1, order: 3, hat: false }
         if p < 47 { e.display = .None }
-        for one in [e.add(p)?, Entry { id: gate.proto.wire.Uuid { hi: 0, lo: 9 }, name: "other" }.add(p)?] { l.note(one.kind, one.body.view_of(), p)? }
+        for one in [e.add(p), Entry { id: gate.proto.wire.Uuid { hi: 0, lo: 9 }, name: "other" }.add(p)] { l.note(one.kind, one.body.view_of(), p)? }
         assert l.entries.len() == 2 && l.entries[0].name == "abc" && l.entries[0].latency_ms == 5
         if p >= 47 {
             assert l.entries[0].id == ONE && l.entries[0].properties.len() == 1 && l.entries[0].gamemode == 1
             let edit = Edit { latency_ms: .Some(9), gamemode: .Some(2), display: .Some(.None) }
-            for c in edit.packets(ONE, p)? { l.note(c.kind, c.body.view_of(), p)? }
+            for c in edit.packets(ONE, p) { l.note(c.kind, c.body.view_of(), p)? }
             assert l.entries[0].latency_ms == 9 && l.entries[0].gamemode == 2 && l.entries[0].display is .None
             assert l.entries[1].latency_ms == 0
         }

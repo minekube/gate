@@ -139,8 +139,8 @@ fn Link.idle(attempt: u64) -> Link {
     Link { attempt, conn: Conn.new(.ClientBound, gate.proto.ids.MIN, .Handshake) }
 }
 
-fn red(s: str) -> gate.proto.text.Text { gate.proto.text.Text.colored(s, "red") }
-priv fn translate(key: str) -> gate.proto.text.Text { gate.proto.text.Text.translate(key, []) }
+fn red(s: str) -> ink.Text { ink.text(s).color(ink.RED) }
+priv fn translate(key: str) -> ink.Text { ink.translate(key, []) }
 
 /// Handles one packet from the client. A malformed one closes the connection.
 fn Session.on_client(mut s: Session, fixed: Fixed, packet: [u8]) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
@@ -218,9 +218,9 @@ priv fn Session.handshake(mut s: Session, fixed: Fixed, body: [u8]) needs { Even
     if h.next == 3 && !fixed.config.accept_transfers {
         s.client.disconnect(translate("multiplayer.disconnect.transfers_disabled"))
     } else if !supported {
-        s.client.disconnect(gate.proto.text.Text.translate("multiplayer.disconnect.outdated_client", [gate.proto.ids.SUPPORTED]))
+        s.client.disconnect(ink.translate("multiplayer.disconnect.outdated_client", [.Text(ink.text(gate.proto.ids.SUPPORTED))]))
     } else if fixed.config.forwarding == .Velocity && h.protocol < gate.proto.ids.V1_13 {
-        s.client.disconnect(gate.proto.text.Text.plain("This server is only compatible with versions 1.13 and above."))
+        s.client.disconnect(ink.text("This server is only compatible with versions 1.13 and above."))
     } else if Hub.too_many(true, fixed.config.login_quota, s.player.address, std.sys.Clock.now()) {
         std.Log.info("${s.player.address} logs in too often")
         s.watch.reach(s.client, "closed", "rate_limited")
@@ -286,7 +286,8 @@ pub fn Status.json(st: Status) -> str {
                 } }
             } }
         } }
-        o.field_raw("description", st.motd.json) catch { _ => o.field_str("description", st.motd.json) }
+        let motd = st.motd.to_json_as(ink.Format.of(st.protocol))
+        o.field_raw("description", motd) catch { _ => o.field_str("description", motd) }
         if !st.favicon.is_empty() { o.field_str("favicon", st.favicon) }
     }
     let json = (move w).finish()
@@ -536,13 +537,13 @@ priv fn Session.complete(mut s: Session, fixed: Fixed) needs { Events, Hub, gate
                     return
                 }
             }
-            s.client.disconnect(gate.proto.text.Text.plain("You are already connected to this server!"))
+            s.client.disconnect(ink.text("You are already connected to this server!"))
             return
         }
         Hub.evict(id, s.player.profile.name)
         Hub.post(other, Mail.Kick { reason: translate("multiplayer.disconnect.duplicate_login") })
         if Hub.enter(id, s.player.profile.name, s.at).is_some() {
-            s.client.disconnect(gate.proto.text.Text.plain("You are already connected to this server!"))
+            s.client.disconnect(ink.text("You are already connected to this server!"))
             return
         }
     }
@@ -726,7 +727,7 @@ fn Session.connected(mut s: Session, fixed: Fixed, i: u64) needs { Events, Hub, 
 }
 
 /// An attempt that never opened a connection.
-fn Session.refused(mut s: Session, fixed: Fixed, name: str, reason: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+fn Session.refused(mut s: Session, fixed: Fixed, name: str, reason: ink.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     s.tried.push(name.clone())
     if s.joined && s.current.is_some() {
         s.decide(fixed, name, reason, .Stay { message: reason.clone() })
@@ -736,12 +737,12 @@ fn Session.refused(mut s: Session, fixed: Fixed, name: str, reason: gate.proto.t
 }
 
 /// A connection to a server ended, for `reason`.
-fn Session.link_lost(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+fn Session.link_lost(mut s: Session, fixed: Fixed, i: u64, reason: ink.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     s.lost(fixed, i, reason, reason)
 }
 
 /// The same, with the words for the player.
-fn Session.lost(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.text.Text, words: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+fn Session.lost(mut s: Session, fixed: Fixed, i: u64, reason: ink.Text, words: ink.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     if s.lite.on {
         if s.client.raw { s.client.closing = true } else { s.lite_failed(fixed) }
         return
@@ -755,7 +756,7 @@ fn Session.lost(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.text.Te
     s.drop_link(i)
     if s.client.closing { return }
     s.first_failed("backend_failed")
-    std.Log.info("${s.player.profile.name} lost $name: ${reason.json}")
+    std.Log.info("${s.player.profile.name} lost $name: ${reason.to_json()}")
     s.moved("could not connect to $name")
     if stuck {
         s.client.disconnect(words)
@@ -770,7 +771,7 @@ fn Session.lost(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.text.Te
 }
 
 /// Finds another server for a player who has none, or lets them go.
-priv fn Session.move_on(mut s: Session, fixed: Fixed, from: str, reason: gate.proto.text.Text, words: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+priv fn Session.move_on(mut s: Session, fixed: Fixed, from: str, reason: ink.Text, words: ink.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     // An attempt that is already under way decides instead.
     for l in s.links { if l.stage != .Idle { return } }
     let next: Option<str> = if fixed.config.failover || !s.joined { s.next_server(fixed.config) } else { .None }
@@ -833,7 +834,7 @@ priv fn Session.server_login(mut s: Session, fixed: Fixed, i: u64, kind: gate.pr
             s.links[i].conn.send(.LoginPluginResponse, b)
         },
         .Disconnect => {
-            let reason = gate.proto.text.Text { json: r.str(262144)? }
+            let reason = gate.proto.text.read_json(mut r)?
             s.kicked_by(fixed, i, reason)
         },
         .EncryptionRequest => s.link_lost(fixed, i, red("The server is in online mode, but should be offline behind a proxy.")),
@@ -916,7 +917,7 @@ priv fn Session.server_config(mut s: Session, fixed: Fixed, i: u64, kind: Option
     match k {
         .Disconnect => {
             let r = gate.proto.wire.Reader.new(body)
-            let reason = gate.proto.text.Text.decode(mut r, s.client.protocol)?
+            let reason = gate.proto.text.read(mut r, s.client.protocol)?
             s.kicked_by(fixed, i, reason)
         },
         .KeepAlive => {
@@ -982,7 +983,7 @@ priv fn Session.server_play(mut s: Session, fixed: Fixed, i: u64, kind: Option<g
         },
         .Disconnect => {
             let r = gate.proto.wire.Reader.new(body)
-            let reason = gate.proto.text.Text.decode(mut r, s.client.protocol)?
+            let reason = gate.proto.text.read(mut r, s.client.protocol)?
             s.kicked_by(fixed, i, reason)
         },
         .PluginMessage => s.server_message(fixed, i, packet, body)?,
@@ -1099,11 +1100,11 @@ fn Session.clear_title(mut s: Session, reset: bool) needs { gate.crypto.Sys } {
 }
 
 /// Shows a line in the player's chat.
-fn Session.say(mut s: Session, message: gate.proto.text.Text) needs { gate.crypto.Sys } {
+fn Session.say(mut s: Session, message: ink.Text) needs { gate.crypto.Sys } {
     if s.client.sends != .Play || !s.joined { return }
     let p = s.client.protocol
     let b = std.bytes.Bytes.new()
-    if (try message.encode(mut b, p)).is_err() { return }
+    message.encode(mut b, p)
     if p >= gate.proto.ids.V1_19 {
         // "Not an overlay", or before 1.19.1 the system message type.
         b.push_byte(if p == gate.proto.ids.V1_19 { 1 } else { 0 })
@@ -1213,7 +1214,7 @@ priv fn Session.client_message(mut s: Session, fixed: Fixed, packet: [u8], body:
     s.queued_bytes += out.len()
     if s.queued.len() >= MAX_QUEUED_MESSAGES || s.queued_bytes > MAX_QUEUED_BYTES {
         std.Log.info("${s.player.profile.name} sent too many plugin messages before joining a server")
-        s.client.disconnect(gate.proto.text.Text.plain("Too many plugin messages were sent before joining a server"))
+        s.client.disconnect(ink.text("Too many plugin messages were sent before joining a server"))
         return
     }
     s.queued.push(move out)

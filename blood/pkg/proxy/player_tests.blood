@@ -29,7 +29,7 @@ priv fn sent(mut c: Conn, state: gate.proto.ids.State) -> Vec<gate.proto.ids.Kin
     out
 }
 
-priv fn message(s: str) -> Action { .ActionBar { text: gate.proto.text.Text.plain(s) } }
+priv fn message(s: str) -> Action { .ActionBar { text: ink.text(s) } }
 
 test "actions wait until the player is in a world" {
     provide { gate.crypto.Sys, gate.proxy.Events.Default, std.Log.Null } {
@@ -53,7 +53,7 @@ test "actions wait until the player is in a world" {
 test "tab lists end with the server, unless it only reconfigures" {
     provide { gate.crypto.Sys, gate.proxy.Events.Default, std.Log.Null } {
         let s = playing(765)
-        let t = gate.proto.text.Text.plain("x")
+        let t = ink.text("x")
         s.act(.TabList { header: t.clone(), footer: t.clone() })
         assert s.features.tabs.is_some()
         let _ = sent(mut s.client, .Play)

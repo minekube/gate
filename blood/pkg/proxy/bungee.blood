@@ -127,7 +127,7 @@ fn Session.bungee(mut s: Session, fixed: Fixed, i: u64, data: [u8]) needs { Even
         },
         "KickPlayer" | "KickPlayerRaw" => {
             let .Some(o) = online_named(utf(mut r)?) else { return }
-            let reason = message_text(request == "KickPlayerRaw", utf(mut r)?) ?? gate.proto.text.Text.plain("")
+            let reason = message_text(request == "KickPlayerRaw", utf(mut r)?) ?? ink.text("")
             Hub.post(o.at, Mail.Kick { reason: move reason })
             return
         },
@@ -156,9 +156,9 @@ fn Session.bungee(mut s: Session, fixed: Fixed, i: u64, data: [u8]) needs { Even
 }
 
 /// Old style codes work inside a plain text. A raw message has to be a JSON component.
-priv fn message_text(raw: bool, s: str) -> Option<gate.proto.text.Text> {
-    if !raw { return .Some(gate.proto.text.Text.plain(s)) }
-    if (try std.json.Value.parse(s)).is_ok() { .Some(gate.proto.text.Text { json: s.clone() }) } else { .None }
+priv fn message_text(raw: bool, s: str) -> Option<ink.Text> {
+    if !raw { return .Some(ink.text(s)) }
+    (try ink.from_json(s)).ok()
 }
 
 /// The channel and message to hand on. The other server gets them in the same form.

@@ -93,7 +93,8 @@ The proxy refuses a config for the same mistakes as Gate. Two things differ: `ve
 | Package | What it does |
 | --- | --- |
 | `gate.proxy` | The proxy: sessions, servers, hooks, commands, Lite mode, limits |
-| `gate.proto` | Packets, packet ids, text components |
+| `gate.proto` | Packets, packet ids |
+| `ink` | Chat text: components, MiniMessage, `§` codes, JSON and NBT of every version. Works without the proxy |
 | `gate.crypto` | Login encryption |
 | `gate.mojang` | Asks Mojang's session server about players |
 | `gate.bedrock` | Bedrock players: Floodgate, the listener for Geyser, and running Geyser |
@@ -118,7 +119,7 @@ do what Gate does.
 layer Mine: gate.proxy.Events needs { gate.proxy.Players } {
     fn choose_server(_player: gate.proxy.Player) -> Option<str> { .Some("lobby") }
     fn connected(player: gate.proxy.Player, _previous: str) {
-        gate.proxy.Players.act(player.profile.id, .ActionBar { text: gate.proto.text.Text.parse("§aWelcome!") })
+        gate.proxy.Players.act(player.profile.id, .ActionBar { text: ink.parse("§aWelcome!") })
     }
 }
 ```

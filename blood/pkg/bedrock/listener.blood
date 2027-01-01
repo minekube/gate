@@ -128,7 +128,7 @@ priv fn handshake(packet: [u8]) -> gate.proto.login.Handshake fails { Refused } 
 priv fn refusal(why: str) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
     gate.proto.wire.put_varint(mut b, 0)
-    gate.proto.wire.put_str(mut b, gate.proto.text.Text.plain(why).json)
+    gate.proto.wire.put_str(mut b, ink.text(why).to_json_as(ink.Format.of(gate.proto.ids.MIN)))
     let out = std.bytes.Bytes.new()
     gate.proto.wire.put_bytes(mut out, b.view_of())
     (move out).into_vec()

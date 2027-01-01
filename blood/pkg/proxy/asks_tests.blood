@@ -13,7 +13,7 @@ test "whoever asks waits for the answer" {
         let at = Address { worker: 0, slot: 0, turn: 1 }
         let limit = std.time.seconds(5)
         assert (try Players.cookie(ID, "a:b", limit)) is .Err(e) && e.why == "the player left"
-        Hub.post(at, Mail.Say { message: gate.proto.text.Text.plain("") })
+        Hub.post(at, Mail.Say { message: ink.text("") })
         let _ = Hub.collect(0)
         assert Hub.enter(ID, "A", at) is .None
         let answers: [(Topic, Reply); 4] = [

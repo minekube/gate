@@ -23,11 +23,11 @@ pub shareable service Players {
     fn find(name: str) -> Option<Online>
     fn get(id: gate.proto.wire.Uuid) -> Option<Online>
     /// Shows `message` in the player's chat. A player who left meanwhile is ignored.
-    fn send(id: gate.proto.wire.Uuid, message: gate.proto.text.Text)
-    fn broadcast(message: gate.proto.text.Text)
+    fn send(id: gate.proto.wire.Uuid, message: ink.Text)
+    fn broadcast(message: ink.Text)
     /// Moves the player to `server`, as `/server` does.
     fn connect(id: gate.proto.wire.Uuid, server: str)
-    fn kick(id: gate.proto.wire.Uuid, reason: gate.proto.text.Text)
+    fn kick(id: gate.proto.wire.Uuid, reason: ink.Text)
     /// Shows a player something or asks their client for something. While the player is between two
     /// servers, it waits.
     fn act(id: gate.proto.wire.Uuid, move action: Action)
@@ -78,9 +78,9 @@ priv enum Mail {
     Resolved { link: u64, attempt: u64, addresses: Vec<str> },
     /// What this session waits for may be known now.
     LookAgain,
-    Say { message: gate.proto.text.Text },
+    Say { message: ink.Text },
     Move { server: str },
-    Kick { reason: gate.proto.text.Text },
+    Kick { reason: ink.Text },
     Act { action: Action },
     Tell { topic: Topic },
     /// A BungeeCord channel message for `server`, which the player should be on.
@@ -250,7 +250,7 @@ pub layer gate.proxy.Players.Live: Players, Hub needs { std.sys.Net } {
     fn get(id: gate.proto.wire.Uuid) -> Option<Online> {
         shared.with_mutex { mut s => if s.by_id.get_cloned(id) is .Some(i) { .Some(s.online[i].clone()) } else { .None } }
     }
-    fn send(id: gate.proto.wire.Uuid, message: gate.proto.text.Text) {
+    fn send(id: gate.proto.wire.Uuid, message: ink.Text) {
         shared.with_mutex { mut s =>
             if s.by_id.get_cloned(id) is .Some(i) {
                 let at = s.online[i].at
@@ -258,7 +258,7 @@ pub layer gate.proxy.Players.Live: Players, Hub needs { std.sys.Net } {
             }
         }
     }
-    fn broadcast(message: gate.proto.text.Text) {
+    fn broadcast(message: ink.Text) {
         shared.with_mutex { mut s =>
             for i in 0..s.online.len() {
                 let at = s.online[i].at
@@ -274,7 +274,7 @@ pub layer gate.proxy.Players.Live: Players, Hub needs { std.sys.Net } {
             }
         }
     }
-    fn kick(id: gate.proto.wire.Uuid, reason: gate.proto.text.Text) {
+    fn kick(id: gate.proto.wire.Uuid, reason: ink.Text) {
         shared.with_mutex { mut s =>
             if s.by_id.get_cloned(id) is .Some(i) {
                 let at = s.online[i].at

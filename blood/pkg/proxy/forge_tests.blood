@@ -46,7 +46,7 @@ test "mods are picked out of a status answer" {
     assert mods_in(r#"{"a":1,"modinfo":{"type":"FML","modList":[{"modid":"a","version":"1"}]}}"#) == .Some(r#""modinfo":{"type":"FML","modList":[{"modid":"a","version":"1"}]}"#)
     assert mods_in(r#"{"modinfo":{"type":"FML","modList":null}}"#) == .Some(NO_MODS)
     assert mods_in(r#"{"forgeData":{"d":"x"}}"#) == .Some("$NO_MODS,${r#""forgeData":{"d":"x"}"#}")
-    let st = Status { protocol: 5, version_name: "v", motd: gate.proto.text.Text.plain("m"), extra: NO_MODS }
+    let st = Status { protocol: 5, version_name: "v", motd: ink.text("m"), extra: NO_MODS }
     let doc = std.json.Doc.parse(st.json())?
     assert doc.root().get("modinfo").is_some() && doc.root().get("version").is_some()
 }

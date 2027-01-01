@@ -18,7 +18,7 @@ pub enum BarStyle { Solid, Notched6, Notched10, Notched12, Notched20 }
 pub struct BossBar {
     /// Showing a bar with the id of another one changes that one.
     pub id: gate.proto.wire.Uuid,
-    pub title: gate.proto.text.Text,
+    pub title: ink.Text,
     /// From 0 to 1.
     pub progress: f32 = 1.0,
     pub color: BarColor = BarColor.Purple,
@@ -47,9 +47,9 @@ priv fn BossBar.flags(bar: BossBar) -> u8 {
 }
 
 /// The packet that shows a new bar.
-pub fn BossBar.add(bar: BossBar, protocol: i32) -> std.bytes.Bytes fails { gate.proto.text.Error } {
+pub fn BossBar.add(bar: BossBar, protocol: i32) -> std.bytes.Bytes {
     let b = bar_packet(bar.id, BAR_ADD)
-    bar.title.encode(mut b, protocol)?
+    bar.title.encode(mut b, protocol)
     bar.put_progress(mut b)
     bar.put_look(mut b)
     b.push_byte(bar.flags())
@@ -57,11 +57,11 @@ pub fn BossBar.add(bar: BossBar, protocol: i32) -> std.bytes.Bytes fails { gate.
 }
 
 /// The packets that turn the shown bar `old` into this one.
-pub fn BossBar.update(bar: BossBar, old: BossBar, protocol: i32) -> Vec<std.bytes.Bytes> fails { gate.proto.text.Error } {
+pub fn BossBar.update(bar: BossBar, old: BossBar, protocol: i32) -> Vec<std.bytes.Bytes> {
     let out: Vec<std.bytes.Bytes> = []
     if bar.title != old.title {
         let b = bar_packet(bar.id, BAR_TITLE)
-        bar.title.encode(mut b, protocol)?
+        bar.title.encode(mut b, protocol)
         out.push(move b)
     }
     if bar.progress != old.progress {

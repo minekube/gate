@@ -6,19 +6,19 @@ priv fn short_hex(b: std.bytes.Bytes) -> str { std.enc.hex_str(b.view_of()) }
 
 test "boss bars send only what changed" {
     let id = "00000000000000000000000000000001"
-    let bar = BossBar { id: ONE, title: gate.proto.text.Text { json: "\"x\"" }, progress: 0.5, color: .Green, style: .Notched10, fog: true }
-    assert short_hex(bar.add(340)?) == "${id}00032278223f000000030204"
+    let bar = BossBar { id: ONE, title: ink.text("x"), progress: 0.5, color: .Green, style: .Notched10, fog: true }
+    assert short_hex(bar.add(340)) == "${id}000c7b2274657874223a2278227d3f000000030204"
     let next = BossBar { id: ONE, title: bar.title.clone(), progress: 2.0, color: .Green, style: .Notched10, darken_sky: true }
-    let steps = next.update(bar, 340)?
+    let steps = next.update(bar, 340)
     assert steps.len() == 2 && short_hex(steps[0]) == "${id}023f800000" && short_hex(steps[1]) == "${id}0501"
     next.color = .White
-    next.title = gate.proto.text.Text { json: "\"y\"" }
+    next.title = ink.text("y")
     next.progress = 0.5
     next.darken_sky = false
     next.fog = true
-    let steps = next.update(bar, 340)?
-    assert steps.len() == 2 && short_hex(steps[0]) == "${id}0303227922" && short_hex(steps[1]) == "${id}040602"
-    assert bar.update(bar, 340)?.is_empty() && short_hex(remove_bar(ONE)) == "${id}01"
+    let steps = next.update(bar, 340)
+    assert steps.len() == 2 && short_hex(steps[0]) == "${id}030c7b2274657874223a2279227d" && short_hex(steps[1]) == "${id}040602"
+    assert bar.update(bar, 340).is_empty() && short_hex(remove_bar(ONE)) == "${id}01"
 }
 
 test "sounds name their source and entity" {

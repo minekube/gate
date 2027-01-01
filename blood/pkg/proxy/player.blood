@@ -12,14 +12,14 @@ pub const PROXY_BRAND: str = " (Gate by Minekube)"
 /// What `Players.act` does with a player. Clients too old for one ignore it.
 pub enum Action {
     /// A line in the chat, as `Players.send` shows it.
-    Message { text: gate.proto.text.Text },
+    Message { text: ink.Text },
     /// A line above the hotbar.
-    ActionBar { text: gate.proto.text.Text },
+    ActionBar { text: ink.Text },
     /// 1.8 and later.
     Title { title: gate.proto.play.Title },
     ClearTitle,
     /// The text above and below the player list, until the player changes servers. 1.8 and later.
-    TabList { header: gate.proto.text.Text, footer: gate.proto.text.Text },
+    TabList { header: ink.Text, footer: ink.Text },
     /// Asks the player to use this resource pack. 1.8 and later.
     OfferPack { pack: gate.proto.play.Pack },
     /// Sends the player to another address. 1.20.5 and later, like cookies.
@@ -68,7 +68,7 @@ struct Features {
     /// The server opened a bundle and did not close it yet.
     bundle: bool = false,
     /// The proxy's header and footer on this server.
-    tabs: Option<(gate.proto.text.Text, gate.proto.text.Text)> = .None,
+    tabs: Option<(ink.Text, ink.Text)> = .None,
     /// From 1.20.2 on: what the client says only once and every new server wants to know.
     brand: Vec<u8> = [],
     mods: Vec<u8> = [],
@@ -96,7 +96,7 @@ fn Session.act(mut s: Session, move action: Action) needs { Events, gate.crypto.
         if s.features.later.len() < MAX_LATER { s.features.later.push(move action) }
         return
     }
-    if (try s.perform(move action)).is_err() { std.Log.warn("cannot show ${s.player.profile.name} a broken text") }
+    s.perform(move action)
 }
 
 /// Does what had to wait.
@@ -105,22 +105,22 @@ fn Session.catch_up(mut s: Session) needs { Events, gate.crypto.Sys, std.Log } {
     for a in move later { s.act(move a) }
 }
 
-priv fn Session.perform(mut s: Session, move action: Action) needs { Events, gate.crypto.Sys } fails { gate.proto.text.Error } {
+priv fn Session.perform(mut s: Session, move action: Action) needs { Events, gate.crypto.Sys } {
     let p = s.client.protocol
     let b = std.bytes.Bytes.new()
     match move action {
         .Message(text) => s.say(text),
         .ActionBar(text) => {
-            let packet = gate.proto.play.action_bar(text, p)?
+            let packet = gate.proto.play.action_bar(text, p)
             s.client.send(packet.kind, packet.body)
         },
         .Title(title) => {
-            for packet in title.packets(p)? { s.client.send(packet.kind, packet.body) }
+            for packet in title.packets(p) { s.client.send(packet.kind, packet.body) }
         },
         .ClearTitle => s.clear_title(true),
         .HideTitle => s.clear_title(false),
         .TabList { header, footer } => {
-            s.show_tabs(header, footer)?
+            s.show_tabs(header, footer)
             s.features.tabs = .Some((move header, move footer))
         },
         .OfferPack(pack) => {
@@ -145,12 +145,12 @@ priv fn Session.perform(mut s: Session, move action: Action) needs { Events, gat
             gate.proto.wire.put_str(mut b, full)
             s.client.send(.CookieRequest, b)
         },
-        .BossBar(bar) => s.show_bar(move bar)?,
+        .BossBar(bar) => s.show_bar(move bar),
         .HideBossBar(id) => s.hide_bar(id),
         .PlaySound(sound) => s.play_sound(sound),
         .StopSound { name, source } => if gate.proto.play.stop_sound(name, source, p) is .Some(packet) { s.client.send(.StopSound, packet) },
-        .TabEntry(entry) => s.add_entry(move entry)?,
-        .EditTabEntry { id, edit } => s.edit_entry(id, edit)?,
+        .TabEntry(entry) => s.add_entry(move entry),
+        .EditTabEntry { id, edit } => s.edit_entry(id, edit),
         .RemoveTabEntry(id) => s.remove_entry(id),
         .ToClient { channel, data } => s.client.send(.PluginMessage, plugin_message(channel, data.view_of(), p)),
         .ToServer { channel, data } => if s.target() is .Some(i) { s.links[i].conn.send(.PluginMessage, plugin_message(channel, data.view_of(), p)) },
@@ -159,19 +159,19 @@ priv fn Session.perform(mut s: Session, move action: Action) needs { Events, gat
     }
 }
 
-priv fn Session.show_tabs(mut s: Session, header: gate.proto.text.Text, footer: gate.proto.text.Text) needs { gate.crypto.Sys } fails { gate.proto.text.Error } {
-    let packet = gate.proto.play.tab_list(header, footer, s.client.protocol)?
+priv fn Session.show_tabs(mut s: Session, header: ink.Text, footer: ink.Text) needs { gate.crypto.Sys } {
+    let packet = gate.proto.play.tab_list(header, footer, s.client.protocol)
     s.client.send(packet.kind, packet.body)
 }
 
 /// The client entered the world of link `i`, or its server put it there `again`.
 fn Session.freshen(mut s: Session, again: bool, first: bool) needs { Events, gate.crypto.Sys, std.Log } {
-    let none = gate.proto.text.Text.plain("")
+    let none = ink.text("")
     if !again {
-        if !first { let _ = try s.show_tabs(none, none) }
+        if !first { s.show_tabs(none, none) }
         s.features.tabs = .None
-    } else if std.mem.replace<Option<(gate.proto.text.Text, gate.proto.text.Text)>>(mut s.features.tabs, .None) is .Some(t) {
-        let _ = try s.show_tabs(t.0, t.1)
+    } else if std.mem.replace<Option<(ink.Text, ink.Text)>>(mut s.features.tabs, .None) is .Some(t) {
+        s.show_tabs(t.0, t.1)
         s.features.tabs = .Some((t.0.clone(), t.1.clone()))
     }
     s.show_extras(again)
@@ -210,10 +210,13 @@ priv fn Session.run_steps(mut s: Session, move steps: Vec<PackStep>) -> bool nee
     for step in steps {
         let b = std.bytes.Bytes.new()
         match step {
-            .Show(pack) => if (try pack.encode(mut b, p)).is_ok() { s.client.send(.ResourcePackRequest, b) },
+            .Show(pack) => {
+                pack.encode(mut b, p)
+                s.client.send(.ResourcePackRequest, b)
+            },
             .Report { pack, status } => {
                 Events.pack_status(s.player, pack, status)
-                if status == .Declined && pack.required { s.client.disconnect(gate.proto.text.Text.translate("multiplayer.requiredTexturePrompt.disconnect", [])) }
+                if status == .Declined && pack.required { s.client.disconnect(ink.translate("multiplayer.requiredTexturePrompt.disconnect", [])) }
             },
             .Answer { to, answer } => {
                 answer.encode(mut b, p)
@@ -358,7 +361,7 @@ fn Session.from_client(mut s: Session, kind: gate.proto.ids.Kind, body: [u8]) ->
 fn Session.in_order(mut s: Session, time: i64) -> bool needs { gate.crypto.Sys } {
     let good = time >= s.features.chatted
     s.features.chatted = time
-    if !good { s.client.disconnect(gate.proto.text.Text.translate("multiplayer.disconnect.out_of_order_chat", [])) }
+    if !good { s.client.disconnect(ink.translate("multiplayer.disconnect.out_of_order_chat", [])) }
     good
 }
 

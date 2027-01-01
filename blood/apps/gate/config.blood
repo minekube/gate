@@ -250,32 +250,32 @@ fn Node.items(n: Node) -> Vec<Node> from { n } fails { BadConfig } {
 
 /// A text for players, or `.None` when the key is missing. An empty string stays an empty text.
 /// It is JSON or has `§` codes. A JSON config may hold the component itself.
-fn Node.message(n: Node, key: str) -> Option<gate.proto.text.Text> fails { BadConfig } {
+fn Node.message(n: Node, key: str) -> Option<ink.Text> fails { BadConfig } {
     let .Some(v) = n.get(key) else { return .None }
     if yaml.Doc.kind(v.doc, v.id) == .Map {
         let w = std.json.Writer.new()
         put(mut w, v.doc, .Some(v.id), .None)
-        return .Some(gate.proto.text.Text { json: (move w).finish() })
+        return .Some(ink.from_json((move w).finish()) catch { _ => fail v.bad("a chat component") })
     }
     let s = v.string()?.trim().clone()
     let json: Option<std.json.Value> = try std.json.Value.parse(s)
     if s.starts_with("{") && json is .None { fail v.bad("valid JSON when it starts with a brace") }
-    if json is .Some(.Object { .. }) { return .Some(gate.proto.text.Text { json: s }) }
-    if json is .Some(.Str(inner)) { return .Some(gate.proto.text.Text.coded(inner)) }
-    .Some(gate.proto.text.Text.coded(s))
+    if json is .Some(.Object { .. }) { return .Some(ink.from_json(s) catch { _ => fail v.bad("a chat component") }) }
+    if json is .Some(.Str(inner)) { return .Some(ink.from_codes(inner)) }
+    .Some(ink.from_codes(s))
 }
 
 /// Like `message`, but an empty text counts as none given.
-fn Node.message_or(n: Node, key: str, or: gate.proto.text.Text) -> gate.proto.text.Text fails { BadConfig } {
+fn Node.message_or(n: Node, key: str, or: ink.Text) -> ink.Text fails { BadConfig } {
     let given = n.message(key)?
-    if given is .Some(t) { if t != gate.proto.text.Text.coded("") { return t.clone() } }
+    if given is .Some(t) { if !t.is_empty() { return t.clone() } }
     or.clone()
 }
 
 /// Like `message`, but a key without a value means no text at all.
-fn Node.message_or_blank(n: Node, key: str, or: gate.proto.text.Text) -> gate.proto.text.Text fails { BadConfig } {
+fn Node.message_or_blank(n: Node, key: str, or: ink.Text) -> ink.Text fails { BadConfig } {
     let given = n.message(key)?
-    if given is .Some(t) { t.clone() } else if yaml.Doc.get(n.doc, n.id, key) is .Some(_) { gate.proto.text.Text.coded("") } else { or.clone() }
+    if given is .Some(t) { t.clone() } else if yaml.Doc.get(n.doc, n.id, key) is .Some(_) { ink.from_codes("") } else { or.clone() }
 }
 
 fn Node.icon_or(n: Node, key: str, or: str) -> str fails { BadConfig } {
@@ -364,7 +364,7 @@ fn Node.route(n: Node, lite: bool, mut notes: Notes) -> gate.proxy.Route fails {
     r.tcp_shield = n.bool_or("tcpShieldRealIP", false)? || n.bool_or("realIP", false)?
     r.rewrite_host = n.bool_or("modifyVirtualHost", false)?
     if n.section("fallback")? is .Some(f) {
-        let st = gate.proxy.Status { protocol: 0, version_name: "", motd: f.message("motd")? ?? gate.proto.text.Text.plain("") }
+        let st = gate.proxy.Status { protocol: 0, version_name: "", motd: f.message("motd")? ?? ink.text("") }
         if f.section("version")? is .Some(v) {
             st.version_name = v.str_or("name", "")?
             st.protocol = v.small_or("protocol", 0)?

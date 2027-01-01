@@ -24,7 +24,8 @@ test "only programs for added servers have a memory limit" {
 /// Whether the way to the server becomes `want` within 3 seconds.
 priv fn becomes(name: str, want: gate.proxy.Way) -> bool needs { gate.proxy.Players, std.tasks.Tasks } {
     for _ in 0..60 {
-        if gate.proxy.Players.config().server(name) is .Some(s) { if s.way == want { return true } }
+        let config = gate.proxy.Players.config()
+        if config.server(name) is .Some(s) { if s.way == want { return true } }
         let _ = try std.tasks.sleep(std.time.millis(50))
     }
     false

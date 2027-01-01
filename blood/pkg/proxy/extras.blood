@@ -20,16 +20,16 @@ priv fn Session.send_packet(mut s: Session, packet: gate.proto.play.Packet) need
 
 // Boss bars
 
-fn Session.show_bar(mut s: Session, move bar: gate.proto.play.BossBar) needs { gate.crypto.Sys } fails { gate.proto.text.Error } {
+fn Session.show_bar(mut s: Session, move bar: gate.proto.play.BossBar) needs { gate.crypto.Sys } {
     let p = s.client.protocol
     if p < gate.proto.ids.V1_9 { return }
     for i in 0..s.features.extras.bars.len() {
         if s.features.extras.bars[i].id != bar.id { continue }
-        for b in bar.update(s.features.extras.bars[i], p)? { s.client.send(.BossBar, b) }
+        for b in bar.update(s.features.extras.bars[i], p) { s.client.send(.BossBar, b) }
         s.features.extras.bars[i] = move bar
         return
     }
-    s.client.send(.BossBar, bar.add(p)?)
+    s.client.send(.BossBar, bar.add(p))
     s.features.extras.bars.push(move bar)
 }
 
@@ -60,26 +60,26 @@ priv fn Session.list(mut s: Session, packet: gate.proto.play.Packet) needs { gat
     s.send_packet(packet)
 }
 
-fn Session.add_entry(mut s: Session, move entry: gate.proto.tablist.Entry) needs { gate.crypto.Sys } fails { gate.proto.text.Error } {
-    let packet = entry.add(s.client.protocol)?
+fn Session.add_entry(mut s: Session, move entry: gate.proto.tablist.Entry) needs { gate.crypto.Sys } {
+    let packet = entry.add(s.client.protocol)
     s.remove_entry(entry.id)
     s.list(packet)
     s.features.extras.entries.push(move entry)
 }
 
-fn Session.edit_entry(mut s: Session, id: gate.proto.wire.Uuid, edit: gate.proto.tablist.Edit) needs { gate.crypto.Sys } fails { gate.proto.text.Error } {
+fn Session.edit_entry(mut s: Session, id: gate.proto.wire.Uuid, edit: gate.proto.tablist.Edit) needs { gate.crypto.Sys } {
     let p = s.client.protocol
     for i in 0..s.features.extras.entries.len() {
         if s.features.extras.entries[i].id != id { continue }
         let old = s.features.extras.entries[i].name17()
         s.features.extras.entries[i].change(edit)
         if p < gate.proto.ids.V1_8 {
-            let packet = s.features.extras.entries[i].add(p)?
+            let packet = s.features.extras.entries[i].add(p)
             s.list(gate.proto.tablist.remove_entry(id, old, p))
             s.list(packet)
         }
     }
-    if p >= gate.proto.ids.V1_8 { for packet in edit.packets(id, p)? { s.list(packet) } }
+    if p >= gate.proto.ids.V1_8 { for packet in edit.packets(id, p) { s.list(packet) } }
 }
 
 fn Session.remove_entry(mut s: Session, id: gate.proto.wire.Uuid) needs { gate.crypto.Sys } {
@@ -99,10 +99,10 @@ fn Session.show_extras(mut s: Session, again: bool) needs { gate.crypto.Sys } {
     let p = s.client.protocol
     if p < gate.proto.ids.V1_20_2 { return }
     for i in 0..s.features.extras.bars.len() {
-        if (try s.features.extras.bars[i].add(p)) is .Ok(b) { s.client.send(.BossBar, b) }
+        s.client.send(.BossBar, s.features.extras.bars[i].add(p))
     }
     for i in 0..s.features.extras.entries.len() {
-        if (try s.features.extras.entries[i].add(p)) is .Ok(packet) { s.list(packet) }
+        s.list(s.features.extras.entries[i].add(p))
     }
 }
 

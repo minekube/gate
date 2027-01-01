@@ -1,7 +1,7 @@
 namespace gate.proxy
 
 priv fn note(n: u64) -> gate.proto.wire.Uuid { gate.proto.wire.Uuid { hi: 0, lo: n } }
-priv fn bar(progress: f32) -> Action { .BossBar { bar: gate.proto.play.BossBar { id: note(1), title: gate.proto.text.Text.plain("x"), progress } } }
+priv fn bar(progress: f32) -> Action { .BossBar { bar: gate.proto.play.BossBar { id: note(1), title: ink.text("x"), progress } } }
 priv fn entry(n: u64) -> Action { .TabEntry { entry: gate.proto.tablist.Entry { id: note(n), name: "p$n" } } }
 
 test "boss bars stay across servers, and new clients are told again" {
@@ -54,7 +54,7 @@ test "tab list entries end with the server" {
         let s = playing(5)
         s.act(entry(1))
         assert sent(mut s.client, .Play) == [.PlayerListItem]
-        s.act(.EditTabEntry { id: note(1), edit: gate.proto.tablist.Edit { display: .Some(.Some(gate.proto.text.Text.plain("y"))) } })
+        s.act(.EditTabEntry { id: note(1), edit: gate.proto.tablist.Edit { display: .Some(.Some(ink.text("y"))) } })
         assert sent(mut s.client, .Play) == [.PlayerListItem, .PlayerListItem] && s.listed.len() == 1
     }
 }

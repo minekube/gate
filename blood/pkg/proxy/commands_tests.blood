@@ -8,11 +8,11 @@ priv fn proxy() -> Config {
     Config { servers: [Server { name: "lobby", address: "a" }, Server { name: "games", address: "b" }] }
 }
 
-priv fn reply(c: Chat) -> str { if c is .Reply(message) { message.json.clone() } else { "" } }
+priv fn reply(c: Chat) -> str { if c is .Reply(message) { message.to_json() } else { "" } }
 
 layer Mine: Events {
     fn commands() -> Vec<Command> { [Command { name: "hub", permission: "my.hub" }, Command { name: "glist" }] }
-    fn run(player: Player, command: str, args: str) -> Chat { Chat.Reply { message: gate.proto.text.Text.plain("${player.profile.name} $command $args") } }
+    fn run(player: Player, command: str, args: str) -> Chat { Chat.Reply { message: ink.text("${player.profile.name} $command $args") } }
     fn complete(_player: Player, _command: str, _args: str) -> Vec<str> { ["Fast", "slow"] }
     fn permission(player: Player, node: str) -> Option<bool> { if player.profile.name == "Boss" && node == "my.hub" { .Some(true) } else { .None } }
 }

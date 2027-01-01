@@ -36,7 +36,7 @@ pub struct Config {
     pub failover: bool = true,
     pub forwarding: Forwarding = Forwarding.Legacy,
     pub forwarding_secret: str = "",
-    pub motd: gate.proto.text.Text = gate.proto.text.Text.parse("§bA Gate Proxy\n§bVisit ➞ §fgithub.com/minekube/gate"),
+    pub motd: ink.Text = ink.parse("§bA Gate Proxy\n§bVisit ➞ §fgithub.com/minekube/gate"),
     /// A 64x64 PNG as a `data:image/png;base64,` URL.
     pub favicon: str = ICON,
     pub version_name: str = "",
@@ -58,7 +58,7 @@ pub struct Config {
     pub reserve_online_names: bool = false,
     /// Reserves names only from players who come through a tunnel. See `Origin.tunnel`.
     pub reserve_in_tunnels: bool = false,
-    pub reserved_reason: gate.proto.text.Text = gate.proto.text.Text.parse("§cThis username is reserved for its authenticated owner."),
+    pub reserved_reason: ink.Text = ink.parse("§cThis username is reserved for its authenticated owner."),
     /// Follows the server's name on the debug screen of the client.
     pub brand_suffix: str = PROXY_BRAND,
     /// Shows Forge clients the mods of the server they would join, so they see a modded server.
@@ -75,16 +75,16 @@ pub struct Config {
     /// Whether those need the permission `gate.command.NAME`.
     pub require_permissions: bool = false,
     /// Shown for a command the player may not use. `{node}` becomes the missing permission.
-    pub refused_message: gate.proto.text.Text = gate.proto.text.Text.parse("§cYou don't have permission to use this command (requires \"{node}\")."),
+    pub refused_message: ink.Text = ink.parse("§cYou don't have permission to use this command (requires \"{node}\")."),
     /// Adds the proxy's commands to those 1.13+ clients complete and color.
     pub announce_commands: bool = true,
     pub permissions: Permissions = Permissions {},
-    pub shutdown_reason: gate.proto.text.Text = gate.proto.text.Text.parse("§cGate proxy is shutting down...\nPlease reconnect in a moment!"),
+    pub shutdown_reason: ink.Text = ink.parse("§cGate proxy is shutting down...\nPlease reconnect in a moment!"),
     /// Any route turns the proxy into a Lite one: it only passes connections on, by host name.
     pub routes: Vec<Route> = [],
     /// Shown by a Lite proxy when no route matches or no server answers. `.None` just hangs up.
-    pub no_route_message: Option<gate.proto.text.Text> = .None,
-    pub no_backend_message: Option<gate.proto.text.Text> = .None,
+    pub no_route_message: Option<ink.Text> = .None,
+    pub no_backend_message: Option<ink.Text> = .None,
     pub connection_quota: QuotaConfig = QuotaConfig { per_second: 5.0, burst: 10 },
     pub login_quota: QuotaConfig = QuotaConfig { per_second: 0.4, burst: 3 },
     pub packet_limit: PacketLimit = PacketLimit {},
@@ -154,13 +154,13 @@ pub struct Status {
     pub max: i64 = -1,
     /// The names behind the player count.
     pub sample: Vec<Sample> = [],
-    pub motd: gate.proto.text.Text,
+    pub motd: ink.Text,
     pub favicon: str = "",
     /// More members for the answer, as raw JSON: `"forgeData":{},"modinfo":{}`.
     pub extra: str = "",
 }
 
-pub enum Verdict { Allow, Deny { reason: gate.proto.text.Text } }
+pub enum Verdict { Allow, Deny { reason: ink.Text } }
 
 /// How to log a player in. `Online` asks the session server, `Offline` believes the name, and
 /// `Default` does what `Config.online_mode` says.
@@ -168,25 +168,25 @@ pub enum Entry {
     Default,
     Online,
     Offline,
-    Deny { reason: gate.proto.text.Text },
+    Deny { reason: ink.Text },
     /// Asks a mod on the client first. `Events.login_answer` gets what it says and decides.
     Ask { channel: str, data: Vec<u8> },
 }
 
 /// What happens to a player whose server kicked them, went away or could not be reached.
 pub enum Kicked {
-    Disconnect { reason: gate.proto.text.Text },
+    Disconnect { reason: ink.Text },
     /// `message` is shown in the chat of the other server.
-    Redirect { server: str, message: Option<gate.proto.text.Text> },
+    Redirect { server: str, message: Option<ink.Text> },
     /// Leaves the player where they are. Disconnects those who are on no server.
-    Stay { message: gate.proto.text.Text },
+    Stay { message: ink.Text },
 }
 
 /// What to do with a chat line or a command.
 pub enum Chat {
     Forward,
     Drop,
-    Reply { message: gate.proto.text.Text },
+    Reply { message: ink.Text },
     Connect { server: str },
     /// Goes on with this line instead. Clients that signed theirs are disconnected.
     Change { line: str },
@@ -224,7 +224,7 @@ pub shareable service Events default gate.proxy.Events.Default {
     fn login_message(_player: Player, _server: str, _channel: str, _data: Vec<u8>) -> Option<Vec<u8>> { .None }
     fn connected(_player: Player, _previous: str) {}
     /// The player did not get to `server` or cannot stay there. `usual` is what the proxy would do.
-    fn kicked(_player: Player, _server: str, _reason: gate.proto.text.Text, move usual: Kicked) -> Kicked { usual }
+    fn kicked(_player: Player, _server: str, _reason: ink.Text, move usual: Kicked) -> Kicked { usual }
     /// The plugin channels `message` gets to see. Asked for once, at the start.
     fn channels() -> Vec<str> { [] }
     /// A plugin message on one of `channels`, on its way from one side to the other. `false` stops it.

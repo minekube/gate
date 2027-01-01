@@ -99,14 +99,15 @@ priv fn run(name: str, q: std.json.Value, version: str, mut w: std.json.Writer) 
         },
         "ConnectPlayer" => {
             let p = player(gate.rpc.text(q, "player")?)?
-            let .Some(server) = gate.proxy.Players.config().server(gate.rpc.text(q, "server")?) else { fail refuse(.NotFound, "server not found") }
+            let config = gate.proxy.Players.config()
+            let .Some(server) = config.server(gate.rpc.text(q, "server")?) else { fail refuse(.NotFound, "server not found") }
             gate.proxy.Players.move_to(p.id, server.name, std.time.millis(gate.proxy.Players.config().connect_timeout_ms.to_i64() * 2)) catch { e => fail refuse(.FailedPrecondition, e.why) }
         },
         "DisconnectPlayer" => {
             let p = player(gate.rpc.text(q, "player")?)?
             let reason = gate.rpc.text(q, "reason")?.trim().clone()
             if reason.starts_with("{") && (try std.json.Value.parse(reason)).is_err() { fail refuse(.InvalidArgument, "could not parse reason: invalid JSON") }
-            gate.proxy.Players.kick(p.id, gate.proto.text.Text.parse(reason))
+            gate.proxy.Players.kick(p.id, ink.parse(reason))
         },
         "StoreCookie" => {
             let p = player(gate.rpc.text(q, "player")?)?

@@ -54,7 +54,7 @@ priv fn answer(packet: [u8], tokens: [i32; 2], own: std.sys.SocketAddr, plugins:
         return out
     }
     let c = gate.proxy.Players.config()
-    let motd = plain(c.motd)
+    let motd = c.motd.plain()
     let online = "${gate.proxy.Players.count()}"
     // Four more bytes ask for the full answer.
     if packet.len() < 15 {
@@ -86,19 +86,4 @@ priv fn put(mut out: std.bytes.Bytes, s: str) {
         out.push_byte(if c == 0 || c > 255 { '?' } else { c.to_u8() })
     }
     out.push_byte(0)
-}
-
-/// The text without colors.
-priv fn plain(t: gate.proto.text.Text) -> str {
-    let v = std.json.Value.parse(t.json) catch { _ => return "" }
-    let out = ""
-    collect(v, mut out)
-    out
-}
-
-priv fn collect(v: std.json.Value, mut out: str) {
-    if v.as_str() is .Some(s) { out.push(s) }
-    if v.get_view("text") is .Some(s) { out.push(s.as_str() ?? "") }
-    let parts: Option<view std.json.Value> = if v.is_array() { .Some(v) } else { v.get_view("extra") }
-    if parts is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(p) { collect(p, mut out) } } }
 }

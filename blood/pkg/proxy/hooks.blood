@@ -53,25 +53,19 @@ fn Session.asked(mut s: Session, fixed: Fixed, mut r: gate.proto.wire.Reader) ne
 // Servers a player loses or cannot reach
 
 /// `reason` with words of the proxy in front.
-priv fn explained(words: str, reason: gate.proto.text.Text) -> gate.proto.text.Text {
-    let w = std.json.Writer.new()
-    w.object { mut o =>
-        o.field_str("text", words)
-        o.field_str("color", "red")
-        o.field_array("extra") { mut a => a.raw(reason.json) catch { _ => a.str(reason.json) } }
-    }
-    gate.proto.text.Text { json: (move w).finish() }
+priv fn explained(words: str, reason: ink.Text) -> ink.Text {
+    ink.text(words).color(ink.RED).append(reason.clone())
 }
 
 /// Server `i` disconnected the player with a reason of its own.
-fn Session.kicked_by(mut s: Session, fixed: Fixed, i: u64, reason: gate.proto.text.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+fn Session.kicked_by(mut s: Session, fixed: Fixed, i: u64, reason: ink.Text) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     let words = if s.current is .Some(c) && c == i && s.links[i].joined { "The server you were on kicked you: " } else { "Can't connect to server \"${s.links[i].server}\": " }
     s.moved("")
     s.lost(fixed, i, reason, explained(words, reason))
 }
 
 /// Asks the author what happens to a player who did not get to `from` or cannot stay there.
-fn Session.decide(mut s: Session, fixed: Fixed, from: str, reason: gate.proto.text.Text, move usual: Kicked) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
+fn Session.decide(mut s: Session, fixed: Fixed, from: str, reason: ink.Text, move usual: Kicked) needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } {
     let there = s.joined && s.current.is_some()
     match move Events.kicked(s.player, from, reason, move usual) {
         .Disconnect(why) => s.client.disconnect(why),

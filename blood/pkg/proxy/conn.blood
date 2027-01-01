@@ -151,11 +151,14 @@ fn Conn.send(mut c: Conn, kind: gate.proto.ids.Kind, body: std.bytes.Bytes) need
 }
 
 /// Sends the client a disconnect screen and closes once it is out.
-fn Conn.disconnect(mut c: Conn, reason: gate.proto.text.Text) needs { gate.crypto.Sys } {
+fn Conn.disconnect(mut c: Conn, reason: ink.Text) needs { gate.crypto.Sys } {
     if c.closing { return }
     let b = std.bytes.Bytes.new()
     // The login packet stays JSON on every version.
     let version = if c.state == .Login { gate.proto.ids.MIN } else { c.protocol }
-    if c.state != .Handshake && c.state != .Status && !c.raw && (try reason.encode(mut b, version)).is_ok() { c.send(.Disconnect, b) }
+    if c.state != .Handshake && c.state != .Status && !c.raw {
+        reason.encode(mut b, version)
+        c.send(.Disconnect, b)
+    }
     c.closing = true
 }

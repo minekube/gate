@@ -22,7 +22,7 @@ pub struct Entry {
     /// Holds the skin as `textures`.
     pub properties: Vec<gate.proto.login.Property> = [],
     /// What the list shows instead of the name.
-    pub display: Option<gate.proto.text.Text> = .None,
+    pub display: Option<ink.Text> = .None,
     pub latency_ms: i32 = 0,
     /// 0 survival, 1 creative, 2 adventure, 3 spectator.
     pub gamemode: i32 = 0,
@@ -37,7 +37,7 @@ pub struct Entry {
 /// What to change about an entry. `.None` leaves it as it is.
 pub struct Edit {
     /// `.Some(.None)` shows the name again.
-    pub display: Option<Option<gate.proto.text.Text>> = .None,
+    pub display: Option<Option<ink.Text>> = .None,
     pub latency_ms: Option<i32> = .None,
     pub gamemode: Option<i32> = .None,
     pub listed: Option<bool> = .None,
@@ -62,15 +62,15 @@ priv fn short(s: str) -> str {
     s[0..n].clone()
 }
 
-priv fn put_optional_text(mut out: std.bytes.Bytes, t: Option<gate.proto.text.Text>, protocol: i32) fails { gate.proto.text.Error } {
+priv fn put_optional_text(mut out: std.bytes.Bytes, t: Option<ink.Text>, protocol: i32) {
     gate.proto.wire.put_bool(mut out, t.is_some())
-    if t is .Some(text) { text.encode(mut out, protocol)? }
+    if t is .Some(text) { text.encode(mut out, protocol) }
 }
 
 /// 1.7 knows entries by the text they show.
-pub fn Entry.name17(e: Entry) -> str { if e.display is .Some(t) { short(t.legacy()) } else { short(e.name) } }
+pub fn Entry.name17(e: Entry) -> str { if e.display is .Some(t) { short(t.to_codes()) } else { short(e.name) } }
 
-pub fn Entry.add(e: Entry, protocol: i32) -> gate.proto.play.Packet fails { gate.proto.text.Error } {
+pub fn Entry.add(e: Entry, protocol: i32) -> gate.proto.play.Packet {
     let b = std.bytes.Bytes.new()
     if protocol >= gate.proto.ids.V1_19_3 {
         let edit = Edit { display: .Some(e.display.clone()), latency_ms: .Some(e.latency_ms), gamemode: .Some(e.gamemode), listed: .Some(e.listed), order: .Some(e.order), hat: .Some(e.hat) }
@@ -79,7 +79,7 @@ pub fn Entry.add(e: Entry, protocol: i32) -> gate.proto.play.Packet fails { gate
         gate.proto.wire.put_uuid(mut b, e.id)
         gate.proto.wire.put_str(mut b, short(e.name))
         gate.proto.login.put_properties(mut b, e.properties)
-        edit.put_fields(mut b, protocol)?
+        edit.put_fields(mut b, protocol)
         return gate.proto.play.Packet { kind: .PlayerInfoUpsert, body: move b }
     }
     if protocol < gate.proto.ids.V1_8 {
@@ -95,7 +95,7 @@ pub fn Entry.add(e: Entry, protocol: i32) -> gate.proto.play.Packet fails { gate
     gate.proto.login.put_properties(mut b, e.properties)
     gate.proto.wire.put_varint(mut b, e.gamemode)
     gate.proto.wire.put_varint(mut b, e.latency_ms)
-    put_optional_text(mut b, e.display, protocol)?
+    put_optional_text(mut b, e.display, protocol)
     // No chat key.
     if protocol >= gate.proto.ids.V1_19 { b.push_byte(0) }
     gate.proto.play.Packet { kind: .PlayerListItem, body: move b }
@@ -112,17 +112,17 @@ priv fn Edit.bits(e: Edit, protocol: i32) -> u8 {
     set
 }
 
-priv fn Edit.put_fields(e: Edit, mut out: std.bytes.Bytes, protocol: i32) fails { gate.proto.text.Error } {
+priv fn Edit.put_fields(e: Edit, mut out: std.bytes.Bytes, protocol: i32) {
     if e.gamemode is .Some(n) { gate.proto.wire.put_varint(mut out, n) }
     if e.listed is .Some(b) { gate.proto.wire.put_bool(mut out, b) }
     if e.latency_ms is .Some(n) { gate.proto.wire.put_varint(mut out, n) }
-    if e.display is .Some(d) { put_optional_text(mut out, d, protocol)? }
+    if e.display is .Some(d) { put_optional_text(mut out, d, protocol) }
     if e.order is .Some(n) { if protocol >= gate.proto.ids.V1_21_2 { gate.proto.wire.put_varint(mut out, n) } }
     if e.hat is .Some(b) { if protocol >= gate.proto.ids.V1_21_4 { gate.proto.wire.put_bool(mut out, b) } }
 }
 
 /// The packets that change the entry `id`, from 1.8 on.
-pub fn Edit.packets(e: Edit, id: gate.proto.wire.Uuid, protocol: i32) -> Vec<gate.proto.play.Packet> fails { gate.proto.text.Error } {
+pub fn Edit.packets(e: Edit, id: gate.proto.wire.Uuid, protocol: i32) -> Vec<gate.proto.play.Packet> {
     let out: Vec<gate.proto.play.Packet> = []
     if protocol >= gate.proto.ids.V1_19_3 {
         let set = e.bits(protocol)
@@ -131,7 +131,7 @@ pub fn Edit.packets(e: Edit, id: gate.proto.wire.Uuid, protocol: i32) -> Vec<gat
         b.push_byte(set)
         b.push_byte(1)
         gate.proto.wire.put_uuid(mut b, id)
-        e.put_fields(mut b, protocol)?
+        e.put_fields(mut b, protocol)
         out.push(gate.proto.play.Packet { kind: .PlayerInfoUpsert, body: move b })
         return out
     }
@@ -144,7 +144,7 @@ pub fn Edit.packets(e: Edit, id: gate.proto.wire.Uuid, protocol: i32) -> Vec<gat
     }
     if e.display is .Some(d) {
         let b = one(DISPLAY, id)
-        put_optional_text(mut b, d, protocol)?
+        put_optional_text(mut b, d, protocol)
         out.push(gate.proto.play.Packet { kind: .PlayerListItem, body: move b })
     }
     out

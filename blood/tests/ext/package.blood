@@ -6,6 +6,7 @@ Package {
     entry: "ext.main"
     ffi: Ffi {}
     deps: [
+        Dep { name: "ink" }
         Dep { name: "gate.proto" }
         Dep { name: "gate.crypto", allow_ffi: true }
         Dep { name: "gate.proxy", allow_ffi: true }

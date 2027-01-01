@@ -1,47 +1,20 @@
 namespace gate.proto.text
 
-test "legacy codes become styled runs" {
-    let want = r#"{"text":"","extra":[{"text":"Hi ","color":"aqua"},{"text":"there","color":"aqua","bold":true},{"text":" & you"}]}"#
-    assert Text.parse("§bHi §lthere§r & you").json == want
-    assert Text.parse("&bHi &lthere&r & you").json == want
-    assert Text.parse(want).json == want
-}
-
-test "before 1.20.3 a component is a JSON string, after it is NBT" {
-    let old = std.bytes.Bytes.new()
-    Text.plain("a").encode(mut old, 764)?
-    let json = r#"{"text":"a"}"#
-    assert old.byte(0).to_u64() == json.len()
-    let new = std.bytes.Bytes.new()
-    Text.plain("a").encode(mut new, 765)?
-    assert std.enc.hex_str(new.view_of()) == "0a0800047465787400016100"
-}
-
-test "mixed lists and characters outside the BMP" {
-    let b = std.bytes.Bytes.new()
-    Text { json: r#"{"with":[1,"x"]}"# }.encode(mut b, 765)?
-    assert std.enc.hex_str(b.view_of()) == "0a090004776974680a0000000203000000000001000800000001780000"
-    let e = std.bytes.Bytes.new()
-    Text { json: "\"😀\"" }.encode(mut e, 765)?
-    assert std.enc.hex_str(e.view_of()) == "080006eda0bdedb880"
-}
-
-test "components survive a trip through NBT" {
-    for json in [r#"{"text":"a","bold":true,"extra":[{"text":"😀 é"},{"translate":"x","with":[{"text":"1"}]}]}"#, "\"plain\"", r#"{"score":3,"big":1.5}"#,
-        // Longs, mixed lists, lists in lists, flags next to numbers, and an object that looks like a wrapping.
-        r#"{"a":2130706432000,"b":[1,"x",{"text":"y"}],"c":[[1,2],["z"]],"d":[{"":"w"}],"e":[],"f":{}}"#] {
+test "components of any version are read" {
+    let t = ink.text("a").color(ink.RED).append(ink.text("b").bold())
+    for p in [47i32, 340, 764, 765, 770, 779] {
         let b = std.bytes.Bytes.new()
-        Text { json: json.clone() }.encode(mut b, 774)?
+        t.encode(mut b, p)
+        b.push_byte(9)
         let r = gate.proto.wire.Reader.new(b.view_of())
-        assert Text.decode(mut r, 774)?.json == json
-        assert r.left() == 0
+        assert read(mut r, p)? == t
+        assert r.left() == 1
     }
 }
 
-test "numbers of a list share the widest type" {
-    for (json, want) in [("[1,5000000000]", "0904000000020000000000000001000000012a05f200"), ("[true,2]", "0903000000020000000100000002"), ("[1,0.5]", "0906000000023ff00000000000003fe0000000000000")] {
-        let b = std.bytes.Bytes.new()
-        Text { json: json.clone() }.encode(mut b, 774)?
-        assert std.enc.hex_str(b.view_of()) == want
-    }
+test "what is no component is shown as it came" {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_str(mut b, "Server closed")
+    let r = gate.proto.wire.Reader.new(b.view_of())
+    assert read_json(mut r)? == ink.text("Server closed")
 }

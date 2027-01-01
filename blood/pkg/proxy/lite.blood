@@ -15,7 +15,7 @@ struct Lite {
     started: u64 = 0,
     counted: bool = false,
     /// Shown once the client's login packet is in. Sent earlier, a reset could swallow it.
-    refusal: Option<gate.proto.text.Text> = .None,
+    refusal: Option<ink.Text> = .None,
 }
 
 /// Takes over a connection after its handshake.
@@ -105,9 +105,9 @@ priv fn Session.lite_answer(mut s: Session, json: str) needs { gate.crypto.Sys }
     s.client.held = false
 }
 
-priv fn Session.lite_refuse(mut s: Session, message: Option<gate.proto.text.Text>) {
+priv fn Session.lite_refuse(mut s: Session, message: Option<ink.Text>) {
     s.lite.refusal = message.clone()
-    if message is .Some(m) { if m.json != gate.proto.text.Text.plain("").json && m.json != gate.proto.text.Text.parse("").json { return } }
+    if message is .Some(m) { if !m.is_empty() { return } }
     s.client.closing = true
 }
 

@@ -18,8 +18,8 @@ test "forwarded messages keep their form and a lying length is refused" {
 
 test "raw messages have to be JSON" {
     assert message_text(true, "{") == .None
-    assert message_text(true, r#"{"text":"a"}"#) == .Some(gate.proto.text.Text { json: r#"{"text":"a"}"# })
-    assert message_text(false, "§ca") == .Some(gate.proto.text.Text.plain("§ca"))
+    assert message_text(true, r#"{"text":"a"}"#) == .Some(ink.text("a"))
+    assert message_text(false, "§ca") == .Some(ink.text("§ca"))
 }
 
 test "players are found by name and server" {

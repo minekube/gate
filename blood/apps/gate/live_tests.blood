@@ -48,7 +48,7 @@ test "the defaults an API caller sees are the ones in use" {
     let .Ok(all) = (try gate.config.effective("")) else { return assert false }
     let (.Ok(a), .Ok(b)) = ((try gate.config.parse(all)), (try gate.config.parse(""))) else { return assert false }
     // Gate builds these texts from more parts than a config with the same words.
-    assert a.proxy.reserved_reason.json.contains("reserved for its") && a.proxy.refused_message.json.contains("{node}") && a.proxy.shutdown_reason.json.contains("shutting down")
+    assert a.proxy.reserved_reason.contains("reserved for its") && a.proxy.refused_message.contains("{node}") && a.proxy.shutdown_reason.contains("shutting down")
     a.proxy.reserved_reason = b.proxy.reserved_reason.clone()
     a.proxy.refused_message = b.proxy.refused_message.clone()
     a.proxy.shutdown_reason = b.proxy.shutdown_reason.clone()

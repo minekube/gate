@@ -36,7 +36,7 @@ priv fn config(port: u64) -> gate.proxy.Config {
             gate.proxy.Server { name: "game", address: "127.0.0.1:${port + 2}" },
         ],
         fallback: ["lobby", "game"],
-        motd: gate.proto.text.Text.parse("§6The Lobby"),
+        motd: ink.parse("§6The Lobby"),
     }
 }
 
@@ -45,7 +45,7 @@ layer NoSessions: gate.proxy.Auth {
     fn has_joined(_name: str, _server_id: str, _address: str) -> gate.proxy.Profile fails { gate.proxy.AuthError } { fail .Unavailable }
 }
 
-priv fn text(s: str) -> gate.proto.text.Text { gate.proto.text.Text.parse(s) }
+priv fn text(s: str) -> ink.Text { ink.parse(s) }
 priv fn command(name: str, args: Vec<str>) -> gate.proxy.Command { gate.proxy.Command { name: name.clone(), args: args.clone() } }
 
 layer Lobby: gate.proxy.Events needs { gate.proxy.Players } {

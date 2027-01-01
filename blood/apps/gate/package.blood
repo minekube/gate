@@ -8,6 +8,7 @@ Package {
         common: Link { c_sources: ["templates.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"] }
     }
     deps: [
+        Dep { name: "ink" }
         Dep { name: "gate.proto" }
         Dep { name: "gate.crypto", allow_ffi: true }
         Dep { name: "gate.proxy", allow_ffi: true }

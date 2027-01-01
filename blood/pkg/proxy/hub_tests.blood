@@ -27,9 +27,9 @@ test "messages reach the player's own loop" {
     provide { std.sys.Net.Live, gate.proxy.Players.Live } {
         let _ = Hub.enter(id(1), "A", at(1))
         let _ = Hub.enter(id(2), "B", at(2))
-        Players.broadcast(gate.proto.text.Text.plain("hi"))
-        Players.kick(id(2), gate.proto.text.Text.plain("bye"))
-        Players.kick(id(7), gate.proto.text.Text.plain("nobody"))
+        Players.broadcast(ink.text("hi"))
+        Players.kick(id(2), ink.text("bye"))
+        Players.kick(id(7), ink.text("nobody"))
         assert Hub.collect(1).len() == 1
         assert Hub.collect(0).len() == 2
         assert Hub.collect(0).len() == 0
