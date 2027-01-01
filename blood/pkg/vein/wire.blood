@@ -54,6 +54,27 @@ priv fn put_be(mut out: std.bytes.Bytes, v: u64, bytes: u64) { for i in 0..bytes
 
 /// Writes the commands that `may` allows as the body of the packet for clients of this version.
 pub fn Tree.encode<C>(t: Tree<C>, mut out: std.bytes.Bytes, protocol: i32, may: str -> bool) {
+    let nodes = std.bytes.Bytes.new()
+    let p = t.encode_nodes(mut nodes, protocol, 1, may)
+    put_len(mut out, p.next)
+    out.push_byte(0)
+    put_len(mut out, p.children.len())
+    for c in p.children { put_len(mut out, c) }
+    out.push_bytes(nodes.view_of())
+    put_varint(mut out, 0)
+}
+
+/// What `encode_nodes` wrote.
+pub struct Placed {
+    /// The numbers of the nodes the root has to lead to.
+    pub children: Vec<u64>,
+    /// The number after the last node.
+    pub next: u64,
+}
+
+/// Writes all nodes but the root, to go into a tree whose nodes up to `first` are there already and whose
+/// root is node 0.
+pub fn Tree.encode_nodes<C>(t: Tree<C>, mut out: std.bytes.Bytes, protocol: i32, first: u64, may: str -> bool) -> Placed {
     // All nodes a client gets, those on the same level side by side.
     let sent: Vec<u64> = [0]
     let number: Vec<Option<u64>> = []
@@ -67,13 +88,15 @@ pub fn Tree.encode<C>(t: Tree<C>, mut out: std.bytes.Bytes, protocol: i32, may: 
         if t.nodes[n].redirect is .Some(r) { next.push(r) }
         for c in next {
             if number[c].is_none() && usable(t, c, may) {
-                number[c] = .Some(sent.len())
+                number[c] = .Some(first + sent.len() - 1)
                 sent.push(c)
             }
         }
     }
-    put_len(mut out, sent.len())
+    let placed = Placed { children: [], next: first + sent.len() - 1 }
+    for c in t.nodes[0].children { if number[c] is .Some(k) { placed.children.push(k) } }
     for n in sent {
+        if n == 0 { continue }
         let node = t.nodes[n]
         let children: Vec<u64> = []
         for c in node.children { if number[c] is .Some(k) { children.push(k) } }
@@ -100,12 +123,11 @@ pub fn Tree.encode<C>(t: Tree<C>, mut out: std.bytes.Bytes, protocol: i32, may: 
         put_len(mut out, children.len())
         for c in children { put_len(mut out, c) }
         if to is .Some(r) { put_len(mut out, r) }
-        if node.kind is .Root { continue }
         put_str(mut out, node.name)
         out.push_bytes(body.view_of())
         if flags & SUGGESTIONS != 0 { if from is .Some(p) { p.encode(mut out, protocol) } }
     }
-    put_varint(mut out, 0)
+    move placed
 }
 
 priv fn Provider.encode(p: Provider, mut out: std.bytes.Bytes, protocol: i32) {

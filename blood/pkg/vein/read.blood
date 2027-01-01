@@ -148,8 +148,8 @@ priv fn Tree.relevant<C>(t: Tree<C>, node: u64, s: Scanner) -> Vec<u64> {
     move arguments
 }
 
-/// Whether those that `may` tells of may use a node.
-priv fn usable<C>(t: Tree<C>, node: u64, may: str -> bool) -> bool {
+/// Whether somebody with these permissions may use a node.
+pub fn usable<C>(t: Tree<C>, node: u64, may: str -> bool) -> bool {
     if t.nodes[node].needs is .Some(p) { may(p) } else { true }
 }
 
