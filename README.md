@@ -1,4 +1,11 @@
-[![Logo](.web/docs/public/og-image.png)](https://gate.minekube.com)
+<p align="center">
+  <a href="https://gate.minekube.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/header-dark.svg">
+      <img src=".github/assets/header-light.svg" alt="Gate: the lightweight Minecraft proxy. Java and Bedrock players on one network." width="960">
+    </picture>
+  </a>
+</p>
 
 # The extensible Minecraft Proxy
 
