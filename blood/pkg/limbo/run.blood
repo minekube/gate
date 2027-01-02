@@ -1,0 +1,172 @@
+/// The event loop. One is enough: players who stand around cost next to nothing.
+namespace gate.limbo
+
+priv const LISTENER: u64 = 0xffff_ffff
+priv const WAKE: u64 = 0xffff_fffe
+priv const READ_BYTES: u64 = 16384
+/// How long goodbyes may take when the limbo stops.
+priv const STOP_GRACE: u64 = 2 * SECOND
+/// Connections next to those of `max_players`, for clients that join or ask for the status.
+priv const LOBBY: u64 = 256
+
+pub enum RunError { BadAddress { bind: str }, Io { error: std.sys.IoError } }
+
+priv struct Seat { used: bool, turn: u64, s: Session }
+
+priv struct Room { seats: Vec<Seat> = [], turn: u64 = 0, players: u64 = 0, scratch: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+/// Serves players on `config.bind` until `Guests.stop`. Provide `Guests.Live` around it.
+pub fn run(config: Config) needs { Events, Guests, Post, std.sys.Net, std.sys.Poll, std.sys.Clock, std.Log } fails { RunError } {
+    let addr = std.sys.SocketAddr.parse(config.bind) catch { _ => fail RunError.BadAddress { bind: config.bind.clone() } }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 1024 }) catch { e => fail RunError.Io { error: e } }
+    defer std.sys.Net.close_quiet(move listener)
+    serve(config, listener) catch { e => fail RunError.Io { error: e } }
+}
+
+priv fn serve(config: Config, listener: std.os.Fd) needs { Events, Guests, Post, std.sys.Net, std.sys.Poll, std.sys.Clock, std.Log } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(listener, true)?
+    let net = Sockets.open()?
+    defer Sockets.close(move net)
+    Post.open(net.poller.waker(std.sys.Token { raw: WAKE })?)
+    std.sys.Poll.register_fd(mut net.poller, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    let scene = Scene.new(config)
+    std.Log.info("the limbo listens on ${config.bind} for Minecraft $VERSION")
+    Events.ready()
+    let room = Room {}
+    let events: Vec<std.sys.PollEvent> = []
+    let tick = std.sys.Clock.now() + SECOND
+    let stop_by = 0u64
+    // Whether the listener is watched. It is not for a moment after the system refused a connection,
+    // as with too many open files: it would be reported again at once.
+    let open = true
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= tick {
+            tick = now + SECOND
+            for slot in 0..room.seats.len() {
+                if !room.seats[slot].used { continue }
+                if room.seats[slot].s.tick(now) { room.leave(slot, mut net) } else { room.settle(slot, mut net) }
+            }
+            if !open && stop_by == 0 {
+                std.sys.Poll.register_fd(mut net.poller, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+                open = true
+            }
+        }
+        if stop_by == 0 && Post.stopping() {
+            stop_by = now + STOP_GRACE
+            if open { let _ = try std.sys.Poll.deregister_fd(mut net.poller, listener.borrow()) }
+            for slot in 0..room.seats.len() {
+                if !room.seats[slot].used { continue }
+                room.seats[slot].s.kick(ink.text("The server is restarting."))
+                room.settle(slot, mut net)
+            }
+        }
+        if stop_by != 0 && (now >= stop_by || room.empty()) { return }
+        std.sys.Poll.wait(mut net.poller, mut events, .Some(tick - now))?
+        let now = std.sys.Clock.now()
+        for e in events {
+            if e.token.raw == LISTENER {
+                if room.accept(listener, config, now, mut net) is .Some(why) {
+                    std.Log.warn("the limbo cannot take connections for a moment: $why")
+                    std.sys.Poll.deregister_fd(mut net.poller, listener.borrow())?
+                    open = false
+                }
+            } else if e.token.raw != WAKE { room.ready(e.token.raw, e, config, scene, now, mut net) }
+        }
+        // Hooks may have left letters, too.
+        let letters = Post.collect()
+        for letter in move letters {
+            let Letter { to, action } = move letter
+            if to.slot >= room.seats.len() || !room.seats[to.slot].used || room.seats[to.slot].turn != to.turn { continue }
+            room.seats[to.slot].s.act(scene, move action)
+            room.settle(to.slot, mut net)
+        }
+    }
+}
+
+priv fn Room.empty(r: Room) -> bool {
+    for seat in r.seats { if seat.used { return false } }
+    true
+}
+
+/// Takes who waits at the listener, and answers why it cannot if something is wrong.
+priv fn Room.accept(mut r: Room, listener: std.os.Fd, config: Config, now: u64, mut net: Sockets) -> Option<std.sys.IoError> needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        let fd: std.os.Fd = match (try std.sys.Net.accept_nonblocking(listener)) {
+            .Ok(fd) => move fd,
+            .Err(e) => { if e.kind is std.sys.IoKind.WouldBlock || e.is_interrupted() { return .None } else { return .Some(e.clone()) } },
+        }
+        let slot = 0u64
+        while slot < r.seats.len() && r.seats[slot].used { slot += 1 }
+        if slot >= config.max_players + LOBBY {
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        r.turn += 1
+        let s = Session { visitor: Visitor { at: Visit { slot, turn: r.turn } }, since: now, seen: now }
+        if slot == r.seats.len() {
+            r.seats.push(Seat { used: true, turn: r.turn, s: move s })
+            net.reserve(slot + 1)
+        } else { r.seats[slot] = Seat { used: true, turn: r.turn, s: move s } }
+        net.put(slot, move fd)
+        if (try net.watch(slot, READ)).is_err() { net.drop(slot); r.seats[slot].used = false }
+    }
+}
+
+priv fn Room.ready(mut r: Room, slot: u64, e: std.sys.PollEvent, config: Config, scene: Scene, now: u64, mut net: Sockets) needs { Events, Guests, Post, std.sys.Net, std.sys.Poll, std.Log } {
+    // An earlier event of this batch may have closed it.
+    if slot >= r.seats.len() || !r.seats[slot].used { return }
+    if e.readable || e.hangup {
+        r.scratch.clear()
+        let got: Result<u64, std.sys.IoError> = if net.fds[slot] is .Some(fd) { try std.sys.Net.recv_upto(fd, mut r.scratch, READ_BYTES) } else { .Ok(0) }
+        match got {
+            .Ok(0) => { r.leave(slot, mut net); return },
+            .Ok(_) => {
+                let was = r.seats[slot].s.playing()
+                r.seats[slot].s.rx.feed(r.scratch.view_of())
+                r.seats[slot].s.hear(config, scene, now)
+                if !was && r.seats[slot].s.playing() {
+                    r.players += 1
+                    Post.counted(r.players)
+                }
+            },
+            .Err(why) => if !(why.kind is std.sys.IoKind.WouldBlock || why.is_interrupted()) { r.leave(slot, mut net); return },
+        }
+    }
+    r.settle(slot, mut net)
+}
+
+/// Sends what is queued and says what to wait for.
+priv fn Room.settle(mut r: Room, slot: u64, mut net: Sockets) needs { Events, Post, std.sys.Net, std.sys.Poll } {
+    let blocked = false
+    let lost = false
+    if net.fds[slot] is .Some(fd) {
+        while r.seats[slot].s.queued() > 0 {
+            match (try std.sys.Net.send_from(fd, r.seats[slot].s.tx, r.seats[slot].s.sent)) {
+                .Ok(n) => r.seats[slot].s.sent += n,
+                .Err(e) => {
+                    blocked = e.kind is std.sys.IoKind.WouldBlock || e.is_interrupted()
+                    lost = !blocked
+                    break
+                },
+            }
+        }
+    }
+    if lost || (!blocked && r.seats[slot].s.closing) || r.seats[slot].s.queued() > MAX_QUEUED { r.leave(slot, mut net); return }
+    // The world is a burst that is not kept.
+    if blocked { r.seats[slot].s.tx.consume(r.seats[slot].s.sent) } else { r.seats[slot].s.tx = std.bytes.Bytes.new() }
+    r.seats[slot].s.sent = 0
+    let want = (if blocked { WRITE } else { 0 }) | (if r.seats[slot].s.closing { 0 } else { READ })
+    if (try net.watch(slot, want)).is_err() { r.leave(slot, mut net) }
+}
+
+priv fn Room.leave(mut r: Room, slot: u64, mut net: Sockets) needs { Events, Post, std.sys.Net, std.sys.Poll } {
+    net.drop(slot)
+    r.seats[slot].used = false
+    if r.seats[slot].s.playing() {
+        r.players -= 1
+        Post.counted(r.players)
+        Events.left(r.seats[slot].s.visitor)
+    }
+    r.seats[slot].s = Session {}
+}

@@ -1,0 +1,286 @@
+/// The packets a limbo sends, as frames.
+namespace gate.limbo
+
+/// Where players arrive: on top of a floor of barriers, which nobody sees.
+priv const X: f64 = 5.5
+priv const FLOOR: i32 = 199
+priv const Z: f64 = 7.5
+priv const YAW: f32 = 180.0
+priv const PITCH: f32 = 3.0
+/// The overworld's lowest block and its sections.
+priv const BOTTOM: i32 = -64
+priv const SECTIONS: i32 = 24
+/// Chunks around the one players arrive in.
+priv const RADIUS: i32 = 1
+/// How far from there players may walk or fall, in blocks.
+priv const LEASH: f64 = 20.0
+priv const WINDOW: i32 = 1
+/// The number of a player's skin parts among the data of its entity.
+priv const SKIN_PARTS: u8 = 16
+
+/// Starts the packet `id`.
+priv fn start(id: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut b, id)
+    b
+}
+
+priv fn put_f32(mut b: std.bytes.Bytes, x: f32) { b.push_u32_be(std.f32.to_bits(x)) }
+priv fn put_f64(mut b: std.bytes.Bytes, x: f64) { b.push_u64_be(std.f64.to_bits(x)) }
+
+priv fn finish(mut out: std.bytes.Bytes, packet: std.bytes.Bytes) { gate.proto.frame.encode(mut out, packet.view_of(), -1, 6) }
+
+/// What never changes, made once.
+struct Scene {
+    /// For clients without the data of this version, and for those that have it.
+    registries: Vec<u8>,
+    known: Vec<u8>,
+    /// From the login's end to the question which data the client has.
+    hello: std.bytes.Bytes,
+    /// Puts the player into the world.
+    world: std.bytes.Bytes,
+    /// The floor, for a player who has answered from there.
+    floor: std.bytes.Bytes,
+    items: Map<str, i32>,
+}
+
+priv fn unpack(s: str) -> Vec<u8> {
+    let raw: Vec<u8> = std.enc.base64_decode_vec(s, std.enc.Base64.Standard) ?? []
+    std.compress.deflate.inflate_zlib(raw.view_of(), std.compress.deflate.Options.default()) ?? []
+}
+
+fn Scene.new(c: Config) -> Scene {
+    let hello = std.bytes.Bytes.new()
+    let brand = start(CONFIG_PLUGIN)
+    gate.proto.wire.put_str(mut brand, "minecraft:brand")
+    gate.proto.wire.put_str(mut brand, c.brand)
+    finish(mut hello, brand)
+    hello.push_bytes((std.enc.hex_decode_vec(FEATURES) ?? []).view_of())
+    let packs = start(CONFIG_PACKS)
+    gate.proto.wire.put_len(mut packs, 1)
+    for s in ["minecraft", "core", VERSION] { gate.proto.wire.put_str(mut packs, s) }
+    finish(mut hello, packs)
+
+    let world = std.bytes.Bytes.new()
+    finish(mut world, join(c))
+    finish(mut world, position(1))
+    let health = start(HEALTH)
+    put_f32(mut health, 20.0)
+    gate.proto.wire.put_varint(mut health, 20)
+    put_f32(mut health, 5.0)
+    finish(mut world, health)
+    let event = start(GAME_EVENT)
+    // The client waits for the chunks around it.
+    event.push_byte(13)
+    put_f32(mut event, 0.0)
+    finish(mut world, event)
+    let center = start(CENTER)
+    gate.proto.wire.put_varint(mut center, 0)
+    gate.proto.wire.put_varint(mut center, 0)
+    finish(mut world, center)
+    let time = start(TIME)
+    time.push_u64_be(0)
+    time.push_u64_be(c.time.to_u64())
+    gate.proto.wire.put_bool(mut time, false)
+    finish(mut world, time)
+    finish(mut world, commands(c.commands))
+
+    let floor = std.bytes.Bytes.new()
+    finish(mut floor, start(CHUNKS_START))
+    let count: i32 = 0
+    for x in -RADIUS..=RADIUS {
+        for z in -RADIUS..=RADIUS {
+            finish(mut floor, chunk(x, z))
+            count += 1
+        }
+    }
+    let done = start(CHUNKS_DONE)
+    gate.proto.wire.put_varint(mut done, count)
+    finish(mut floor, done)
+
+    let items: Map<str, i32> = Map.new()
+    for name in ITEMS.split(" ") { items.insert(name.clone(), items.len().to_i32()) }
+    Scene { registries: unpack(REGISTRIES), known: unpack(KNOWN_REGISTRIES), hello: move hello, world: move world, floor: move floor, items: move items }
+}
+
+priv fn join(c: Config) -> std.bytes.Bytes {
+    let b = start(JOIN)
+    b.push_u32_be(1)
+    gate.proto.wire.put_bool(mut b, false)
+    gate.proto.wire.put_len(mut b, 1)
+    gate.proto.wire.put_str(mut b, "minecraft:overworld")
+    gate.proto.wire.put_len(mut b, c.max_players)
+    // How far the client sees, and how far things move there.
+    gate.proto.wire.put_varint(mut b, 2)
+    gate.proto.wire.put_varint(mut b, 2)
+    gate.proto.wire.put_bool(mut b, false)
+    gate.proto.wire.put_bool(mut b, true)
+    gate.proto.wire.put_bool(mut b, false)
+    gate.proto.wire.put_varint(mut b, DIMENSION)
+    gate.proto.wire.put_str(mut b, "minecraft:overworld")
+    b.push_u64_be(0)
+    // Adventure mode, and none before.
+    b.push_byte(2)
+    b.push_byte(0xff)
+    gate.proto.wire.put_bool(mut b, false)
+    // A flat world has no dark fog near its bottom.
+    gate.proto.wire.put_bool(mut b, true)
+    gate.proto.wire.put_bool(mut b, false)
+    gate.proto.wire.put_varint(mut b, 0)
+    gate.proto.wire.put_varint(mut b, 63)
+    gate.proto.wire.put_bool(mut b, false)
+    b
+}
+
+/// Puts players into their own list, which is where their client takes their skin from.
+fn listed(v: Visitor, skin: Option<Skin>) -> std.bytes.Bytes {
+    let b = start(PLAYER_LIST)
+    // Adds a player, with its game mode, and shows it.
+    b.push_byte(1 | 4 | 8)
+    gate.proto.wire.put_len(mut b, 1)
+    gate.proto.wire.put_uuid(mut b, v.id)
+    gate.proto.wire.put_str(mut b, v.name)
+    if skin is .Some(s) {
+        gate.proto.wire.put_len(mut b, 1)
+        gate.proto.wire.put_str(mut b, "textures")
+        gate.proto.wire.put_str(mut b, s.value)
+        gate.proto.wire.put_bool(mut b, s.signature.is_some())
+        if s.signature is .Some(x) { gate.proto.wire.put_str(mut b, x) }
+    } else { gate.proto.wire.put_len(mut b, 0) }
+    gate.proto.wire.put_varint(mut b, 2)
+    gate.proto.wire.put_bool(mut b, true)
+    b
+}
+
+/// Shows the second layer of the skin on its `parts`.
+fn body(parts: u8) -> std.bytes.Bytes {
+    let b = start(ENTITY_DATA)
+    gate.proto.wire.put_varint(mut b, 1)
+    // A byte, and the end of the list.
+    b.push_byte(SKIN_PARTS)
+    gate.proto.wire.put_varint(mut b, 0)
+    b.push_byte(parts)
+    b.push_byte(0xff)
+    b
+}
+
+priv fn position(turn: i32) -> std.bytes.Bytes {
+    let b = start(POSITION)
+    gate.proto.wire.put_varint(mut b, turn)
+    for x in [X, (FLOOR + 1).to_f64(), Z, 0.0, 0.0, 0.0] { put_f64(mut b, x) }
+    put_f32(mut b, YAW)
+    put_f32(mut b, PITCH)
+    b.push_u32_be(0)
+    b
+}
+
+priv fn chunk(x: i32, z: i32) -> std.bytes.Bytes {
+    let b = start(CHUNK)
+    b.push_u32_be(x.to_u32())
+    b.push_u32_be(z.to_u32())
+    // Two maps of the highest block, `WORLD_SURFACE` and `MOTION_BLOCKING`: 9 bits each, 7 in a number.
+    let high = (FLOOR + 1 - BOTTOM).to_u64()
+    gate.proto.wire.put_len(mut b, 2)
+    for kind in [1i32, 4] {
+        gate.proto.wire.put_varint(mut b, kind)
+        gate.proto.wire.put_len(mut b, 37)
+        for i in 0..37u64 {
+            let v = 0u64
+            for j in 0..(if i == 36 { 4u64 } else { 7 }) { v |= high << (9 * j) }
+            b.push_u64_be(v)
+        }
+    }
+    let floor = (FLOOR - BOTTOM) / 16
+    let data = std.bytes.Bytes.new()
+    for i in 0..SECTIONS {
+        if i == floor {
+            data.push_u16_be(256)
+            // 4 bits for each block, which say air or barrier.
+            data.push_byte(4)
+            gate.proto.wire.put_len(mut data, 2)
+            gate.proto.wire.put_varint(mut data, 0)
+            gate.proto.wire.put_varint(mut data, BARRIER)
+            let layer = ((FLOOR - BOTTOM) % 16).to_u64()
+            for i in 0..256u64 { data.push_u64_be(if i / 16 == layer { 0x1111_1111_1111_1111 } else { 0 }) }
+        } else {
+            data.push_u16_be(0)
+            data.push_byte(0)
+            gate.proto.wire.put_varint(mut data, 0)
+        }
+        data.push_byte(0)
+        gate.proto.wire.put_varint(mut data, BIOME)
+    }
+    gate.proto.wire.put_bytes(mut b, data.view_of())
+    gate.proto.wire.put_len(mut b, 0)
+    // Sky light where players are. The first bit belongs to the section below the world.
+    gate.proto.wire.put_len(mut b, 1)
+    b.push_u64_be(3u64 << (floor + 1).to_u64())
+    for _ in 0..3 { gate.proto.wire.put_len(mut b, 0) }
+    gate.proto.wire.put_len(mut b, 2)
+    for _ in 0..2 {
+        gate.proto.wire.put_len(mut b, 2048)
+        for _ in 0..256 { b.push_u64_be(0xffff_ffff_ffff_ffff) }
+    }
+    gate.proto.wire.put_len(mut b, 0)
+    b
+}
+
+/// Commands that take any text.
+priv fn commands(names: Vec<str>) -> std.bytes.Bytes {
+    let b = start(COMMANDS)
+    gate.proto.wire.put_len(mut b, names.len() + 1)
+    b.push_byte(0)
+    gate.proto.wire.put_len(mut b, names.len())
+    for i in 0..names.len() { gate.proto.wire.put_len(mut b, i + 1) }
+    for name in names {
+        // A literal that can be run.
+        b.push_byte(1 | 4)
+        gate.proto.wire.put_len(mut b, 0)
+        gate.proto.wire.put_str(mut b, name)
+    }
+    gate.proto.wire.put_len(mut b, 0)
+    b
+}
+
+/// The client would show an item's own title in italics.
+priv fn upright(t: ink.Text) -> ink.Text { ink.text("").decorate(.Italic, false).append(t.clone()) }
+
+fn Scene.put_item(s: Scene, mut b: std.bytes.Bytes, i: Item) {
+    let id = s.items.get_cloned(i.name) ?? 0
+    if id == 0 || i.count <= 0 {
+        gate.proto.wire.put_varint(mut b, 0)
+        return
+    }
+    gate.proto.wire.put_varint(mut b, i.count)
+    gate.proto.wire.put_varint(mut b, id)
+    let parts = (if i.title.is_some() { 1u64 } else { 0 }) + (if i.lore.is_empty() { 0u64 } else { 1 }) + (if i.shiny { 1u64 } else { 0 })
+    gate.proto.wire.put_len(mut b, parts)
+    gate.proto.wire.put_len(mut b, 0)
+    if i.title is .Some(t) {
+        gate.proto.wire.put_varint(mut b, CUSTOM_NAME)
+        upright(t).encode(mut b, PROTOCOL)
+    }
+    if !i.lore.is_empty() {
+        gate.proto.wire.put_varint(mut b, LORE)
+        gate.proto.wire.put_len(mut b, i.lore.len())
+        for t in i.lore { upright(t).encode(mut b, PROTOCOL) }
+    }
+    if i.shiny {
+        gate.proto.wire.put_varint(mut b, GLINT)
+        gate.proto.wire.put_bool(mut b, true)
+    }
+}
+
+/// All `size` slots of a window, and nothing on the cursor. The player's own slots are part of every
+/// window, so the hotbar, which starts at `at`, comes with it. Otherwise clients empty it.
+fn Scene.contents(s: Scene, window: i32, turn: i32, size: u64, items: Vec<Item>, at: u64, hotbar: Vec<Item>) -> std.bytes.Bytes {
+    let b = start(WINDOW_ITEMS)
+    gate.proto.wire.put_varint(mut b, window)
+    gate.proto.wire.put_varint(mut b, turn)
+    gate.proto.wire.put_len(mut b, size)
+    for i in 0..size {
+        if i < items.len() && i < at { s.put_item(mut b, items[i]) } else if i >= at && i - at < std.num.min(hotbar.len(), 9) { s.put_item(mut b, hotbar[i - at]) } else { gate.proto.wire.put_varint(mut b, 0) }
+    }
+    gate.proto.wire.put_varint(mut b, 0)
+    b
+}

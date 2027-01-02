@@ -1,0 +1,12 @@
+/// A server without a world: players stand on an invisible floor, get items and chest windows, and
+/// wait or choose where to go. It speaks one version of Minecraft. `gate.via` translates the others.
+Package {
+    name: "gate.limbo"
+    version: "0.1.0"
+    src: "."
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "ink" }
+        Dep { name: "gate.proto" }
+    ]
+}

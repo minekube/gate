@@ -1,0 +1,13 @@
+/// An example of a limbo: a waiting room with a menu.
+Package {
+    name: "limbo"
+    version: "0.1.0"
+    src: "."
+    entry: "limbo.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "ink" }
+        Dep { name: "gate.limbo", caps: [.Clock, .Net], allow_ffi: true }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+    ]
+}
