@@ -1,6 +1,6 @@
 # gate.minekube.com
 
-The docs of Gate have moved to <https://connect.minekube.com/gate/>. Their source is in the
+The docs of Gate have moved to <https://minekube.com/gate/>. Their source is in the
 [Connect repository](https://github.com/minekube/connect) under `.web/src/content/docs/gate`.
 
 This folder has the Cloudflare Worker that still answers on `gate.minekube.com`:
@@ -8,7 +8,7 @@ This folder has the Cloudflare Worker that still answers on `gate.minekube.com`:
 | Path | What it is |
 | --- | --- |
 | `docs/public/` | Files that stay where they are: the install scripts `/install` and `/install.ps1`, logos and pictures |
-| `functions/api/` | `/api/extensions` and `/api/go-modules`, which the page [Extensions](https://connect.minekube.com/gate/extensions) shows |
+| `functions/api/` | `/api/extensions` and `/api/go-modules`, which the page [Extensions](https://minekube.com/gate/extensions) shows |
 | `redirects.mjs` | The new place of every page of the former docs, answered with a 301 |
 
 The other files in `docs/` are examples and generated API files that the docs show and that links on GitHub lead to. The
@@ -24,7 +24,7 @@ pnpm run dev              # the Worker on your machine
 pnpm run lint             # Biome
 pnpm run test
 pnpm run build            # only functions/, for the Worker
-pnpm run check:redirects  # does every target exist on connect.minekube.com?
+pnpm run check:redirects  # does every target exist on minekube.com?
 ```
 
 The `web` workflow runs lint, test and build for every change under `.web/`.

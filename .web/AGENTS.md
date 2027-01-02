@@ -1,6 +1,6 @@
 # Gate Web Agent Notes
 
-- The docs of Gate are not here. They are at <https://connect.minekube.com/gate/>, and their source is in the
+- The docs of Gate are not here. They are at <https://minekube.com/gate/>, and their source is in the
   [Connect repository](https://github.com/minekube/connect) under `.web/src/content/docs/gate`. Write there, also for a
   change of Gate that needs new docs.
 - This folder has the Worker of `gate.minekube.com`. It serves the files that programs fetch (`docs/public`, above all the
