@@ -4,7 +4,7 @@ import test from 'node:test';
 import { redirectOf, redirects } from '../redirects.mjs';
 
 const old = 'https://gate.minekube.com';
-const now = 'https://connect.minekube.com';
+const now = 'https://minekube.com';
 
 test('every way to write the address of an old page leads to the new one', () => {
   for (const [page, target] of redirects) {

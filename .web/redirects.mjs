@@ -1,7 +1,7 @@
-// The docs of Gate have moved to https://connect.minekube.com/gate/ (source: github.com/minekube/connect, .web).
+// The docs of Gate have moved to https://minekube.com/gate/ (source: github.com/minekube/connect, .web).
 // This is where each page of the old site is now. An `#anchor` of an old link needs nothing here: browsers keep it, and
 // the headings kept their ids.
-const docs = 'https://connect.minekube.com';
+const docs = 'https://minekube.com';
 
 const pages = {
   '/': '/gate/',
