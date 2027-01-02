@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.90.0](https://github.com/minekube/gate/compare/v0.89.0...v0.90.0) (2027-01-02)
+
+
+### Features
+
+* **blood:** ship the licenses of what is linked into the programs ([15b252a](https://github.com/minekube/gate/commit/15b252a19e7a3f46e872ec361f66536387047395))
+* **blood:** Vivianite translates between Minecraft versions ([94ef359](https://github.com/minekube/gate/commit/94ef359201c851a5048ea19ece5935b9a5e3865e))
+* every release also has Gate in Blood, as a beta ([abc64ac](https://github.com/minekube/gate/commit/abc64acc78a567d2397d41c2d3be85f462cb2377))
+* Gate in Blood, released next to the Go Gate ([9d63003](https://github.com/minekube/gate/commit/9d6300331771be83744ece82e9486ff6883ead84))
+
+
+### Bug Fixes
+
+* **blood:** update Blood to 0.0.30 ([890d482](https://github.com/minekube/gate/commit/890d482e665118e0ca1a240859af12bfea2d062b))
+* **blood:** what the review of Vivianite and the releases found ([df4000f](https://github.com/minekube/gate/commit/df4000fa03a39820a1494aff8905246f90602b3c))
+
 ## [0.89.0](https://github.com/minekube/gate/compare/v0.88.5...v0.89.0) (2027-01-01)
 
 
