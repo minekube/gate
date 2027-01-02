@@ -18,7 +18,7 @@ priv const KNOWN: [(str, str); 29] = [
     ("config packetLimiter", "interval packetsPerSecond bytesPerSecond"),
     ("config compression", "threshold level"),
     ("config permissions", "default players deny"),
-    ("config via", "enabled mode bind libraryPath binaryPath version mirror offline maxDynamicBackends dynamicBackendMemoryMB"),
+    ("config via", "enabled engine mode bind libraryPath binaryPath version mirror offline maxDynamicBackends dynamicBackendMemoryMB"),
     ("config bedrock", "enabled geyserListenAddr usernameFormat preserveDotPrefix floodgateKeyPath backendFloodgate managed"),
     ("config bedrock backendFloodgate", "enabled allowedServers unlinkedIdentity"),
     ("config bedrock managed", "enabled engine geyserite geyserlite java configOverrides mode libraryPath binaryPath mirror version offline jarUrl dataDir javaPath autoUpdate extraArgs"),

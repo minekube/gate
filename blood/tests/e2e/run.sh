@@ -5,7 +5,7 @@
 # The suites paper, paper-player, paper-commands, via and bedrock use real Paper servers and run only when named.
 # Before that, put the servers into ../paper/jars/VERSION.jar and Java 8, 17, 21 and 25 into
 # ../paper/jre/. These suites share folders, so run them in one call. via also
-# downloads vialite into ../paper/cache. bedrock needs Linux, JDK 25 and the programs named in
+# downloads Vivianite and vialite into ../paper/cache. bedrock needs Linux, JDK 25 and the programs named in
 # bedrock.js. They start Paper with the flag that accepts Minecraft's EULA.
 G=$(realpath "$1"); L=$(realpath "$2"); shift 2
 cd "$(dirname "$0")" || exit 1
@@ -40,7 +40,7 @@ for s in "$@"; do
     download) go node download.js "$G" 26000 &;;
     floodgate) go node floodgate.js "$G" 28000 &;;
     bedrock) for e in geyserite geyserlite java; do go node bedrock.js "$G" 28200 $e & done; wait;;
-    via) p=26100; for x in "1.21.4 legacy" "26.2 velocity" "26.4.1 velocity"; do go node via.js "$G" $p $x & p=$((p+100)); done; wait;;
+    via) p=26100; for x in "1.21.4 legacy vivianite" "26.2 velocity vivianite" "26.4.1 velocity vivianite" "1.21.4 legacy vialite" "26.4.1 velocity vialite"; do go node via.js "$G" $p $x & p=$((p+100)); done; wait;;
     *) echo "no suite $s"; exit 2;;
   esac
   [ "$(nproc)" -ge 12 ] || wait # Small machines take one suite after the other.

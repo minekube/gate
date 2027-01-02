@@ -5,12 +5,26 @@ namespace gate.config
 fn Node.via(n: Node, c: gate.proxy.Config, mut notes: Notes) -> Option<gate.via.Config> fails { BadConfig } {
     let mode = n.str_or("mode", "")?
     if mode != "" && mode != "embedded" && mode != "subprocess" { notes.err("Unknown via mode \"$mode\", must be one of embedded,subprocess") }
+    let asked = n.str_or("engine", "")?
+    let library = n.str_or("libraryPath", "")?
     let v = gate.via.Config {
         bind: n.str_or("bind", "")?,
         binary: n.str_or("binaryPath", "")?,
         version: n.str_or("version", "")?,
         mirror: n.str_or("mirror", "")?,
         offline: n.bool_or("offline", false)?,
+        installed: asked.lower() == "vivianite",
+    }
+    match asked.lower() {
+        "auto" | "vivianite" => {},
+        "vialite" => v.engine = .Vialite,
+        // A config without an engine that says which vialite to run is from when there was no other,
+        // and keeps it. "mode: subprocess" says nothing, as it was in every config that Gate wrote.
+        "" => if mode == "embedded" || !library.is_empty() || !v.binary.is_empty() || !v.pin().is_empty() || !v.mirror.is_empty() || v.offline { v.engine = .Vialite },
+        _ => notes.err("Unknown via engine \"$asked\", must be one of auto,vivianite,vialite"),
+    }
+    if v.engine == .Vivianite && (mode == "embedded" || !library.is_empty()) {
+        notes.err("via mode embedded and libraryPath only exist for the via engine \"vialite\", not for \"vivianite\"")
     }
     if !v.bind.is_empty() {
         if bad_address(v.bind) is .Some(why) { notes.err("Invalid via bind \"${v.bind}\": $why") }

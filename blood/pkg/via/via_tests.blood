@@ -12,7 +12,7 @@ test "addresses to listen on" {
 }
 
 priv fn via(max: u64, servers: Vec<gate.proxy.Server>, path: str) -> Via {
-    Via { config: Config { max_dynamic: max, dynamic_memory_mb: 64 }, path: path.clone(), temp: "/tmp", ports: (34900, 34999), forwarding: "velocity", proxy: gate.proxy.Config { servers: servers.clone() } }
+    Via { config: Config { engine: .Vialite, max_dynamic: max, dynamic_memory_mb: 64 }, path: path.clone(), temp: "/tmp", ports: (34900, 34999), forwarding: "velocity", env: [], proxy: gate.proxy.Config { servers: servers.clone() } }
 }
 
 test "only programs for added servers have a memory limit" {
@@ -29,6 +29,27 @@ priv fn becomes(name: str, want: gate.proxy.Way) -> bool needs { gate.proxy.Play
         let _ = try std.tasks.sleep(std.time.millis(50))
     }
     false
+}
+
+test "what Vivianite is run with" {
+    let v = via(0, [], "")
+    v.config.engine = .Vivianite
+    let p = v.program(1, "f", ["a", "b"])
+    assert p.args == ["--config", "f"] && p.memory_mb == 64 && p.ends_first
+    assert p.ready_lines == ["INFO backend \"a\": 127.0.0.1:", "INFO backend \"b\": 127.0.0.1:"]
+    assert v.program(0, "f", []).memory_mb == 0
+}
+
+test "Vivianite reports where the proxy does" {
+    assert reporting(["A=b"]) == ["A=b", "OTEL_SDK_DISABLED=true"]
+    // It only speaks HTTP.
+    assert reporting(["OTEL_METRICS_ENABLED=true"]).contains("OTEL_SDK_DISABLED=true")
+    let on: Vec<str> = ["OTEL_TRACES_ENABLED=true", "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf"]
+    let env = on.clone()
+    env.push("OTEL_RESOURCE_ATTRIBUTES=service.name=x,service.version=1,zone=eu")
+    let want = on.clone()
+    want.append_cloned(["OTEL_METRICS_EXPORTER=none", "OTEL_SERVICE_NAME=x-vivianite", "OTEL_RESOURCE_ATTRIBUTES=zone=eu"])
+    assert reporting(env) == want
 }
 
 test "servers without a program are closed, and a limit holds until one goes" {

@@ -96,7 +96,7 @@ priv fn run(path: str, text: str, settings: gate.config.Settings, secrets: gate.
             if settings.via is .Some(c) {
                 match (try translate(c, place, settings.proxy, signals)) {
                     .Ok(v) => { if v is .None { return 0 }; via = v },
-                    .Err(e) => { std.Log.error("error starting vialite: ${e.why}"); return 1 },
+                    .Err(e) => { std.Log.error("error starting via: ${e.why}"); return 1 },
                 }
             }
             scope {

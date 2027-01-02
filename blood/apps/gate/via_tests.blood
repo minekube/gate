@@ -4,13 +4,28 @@ priv fn with_via(via: str, more: str) -> Settings fails { BadConfig } { parse("c
 
 test "all of via" {
     let s = with_via("enabled: true, bind: '127.0.0.1:0', binaryPath: /x, version: v1, mirror: 'http://m', offline: true, maxDynamicBackends: 2, dynamicBackendMemoryMB: 16", "")?
-    assert s.via == .Some(gate.via.Config { bind: "127.0.0.1:0", binary: "/x", version: "v1", mirror: "http://m", offline: true, max_dynamic: 2, dynamic_memory_mb: 16 })
+    assert s.via == .Some(gate.via.Config { engine: .Vialite, bind: "127.0.0.1:0", binary: "/x", version: "v1", mirror: "http://m", offline: true, max_dynamic: 2, dynamic_memory_mb: 16 })
     assert with_via("enabled: true", "")?.via == .Some(gate.via.Config {})
     assert with_via("enabled: false, mode: nonsense", "")?.via is .None
 }
 
+test "the engine of via" {
+    for (text, want) in [
+        ("mode: subprocess", gate.via.Engine.Vivianite), ("version: latest", .Vivianite), ("engine: auto, version: 0.1.0", .Vivianite),
+        ("engine: Vivianite, binaryPath: /x, offline: true", .Vivianite), ("bind: '127.0.0.1:0', maxDynamicBackends: 2", .Vivianite),
+        ("engine: vialite", .Vialite), ("mode: embedded", .Vialite), ("libraryPath: x", .Vialite), ("binaryPath: /x", .Vialite),
+        ("version: v0.3.1", .Vialite), ("mirror: 'http://m'", .Vialite), ("offline: true", .Vialite),
+    ] {
+        let .Some(v) = with_via("enabled: true, $text", "")?.via else { return assert false }
+        assert v.engine == want && v.installed == text.contains("Vivianite")
+    }
+}
+
 test "mistakes in via" {
     for (text, want) in [
+        ("engine: viaproxy", "Unknown via engine \"viaproxy\", must be one of auto,vivianite,vialite"),
+        ("engine: auto, mode: embedded", "only exist for the via engine \"vialite\""),
+        ("engine: vivianite, libraryPath: x", "only exist for the via engine \"vialite\""),
         ("mode: x", "Unknown via mode \"x\", must be one of embedded,subprocess"),
         ("bind: x", "Invalid via bind \"x\": address x: missing port in address"),
         ("bind: '127.0.0.1:7'", "with more than one server the port must be 0"),

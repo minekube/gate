@@ -1,0 +1,107 @@
+/// Gets Vivianite, and says what it has to know. It is ViaVersion, ViaBackwards and ViaRewind in
+/// Rust, and translates to servers from 1.8 on.
+namespace gate.via
+
+priv const RELEASES: str = "https://github.com/minekube/vivianite/releases"
+
+/// What a release says about itself.
+@derive(std.Json)
+priv struct About { version: str = "", minecraft: str = "" }
+
+/// The program used last, for when there is no internet.
+@derive(std.Json)
+priv struct Kept { version: str = "", path: str = "" }
+
+priv fn bare(version: str) -> str {
+    let v = version.trim()
+    if v.starts_with("v") { v[1..v.len()].clone() } else { v.clone() }
+}
+
+/// The path of the program: the one of the config, or an installed one if the config names this
+/// engine, or a download.
+priv fn vivianite(c: Config, here: gate.native.Here) -> str needs { http.Client, std.sys.Fs, std.Log } fails { gate.native.Missing } {
+    let base = if c.mirror.is_empty() { RELEASES.clone() } else { c.mirror.clone() }
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let release = gate.native.Release { name: "vivianite", repo: "minekube/vivianite", suffix: "-musl", checksums: "SHA256SUMS", mirror: "$base/download" }
+    if !c.binary.is_empty() { return gate.native.find(c.binary, gate.native.Here {}, release, true)? }
+    let pin = bare(c.pin())
+    if c.installed && pin.is_empty() && !here.path.is_empty() { return gate.native.find(here.path, gate.native.Here {}, release, true)? }
+
+    let note = std.path.join(here.cache, "gate/vivianite.json")
+    let text: Option<str> = try std.sys.Fs.read_text(note)
+    let old: Option<Kept> = if text is .Some(t) { try std.json.decode<Kept>(t) } else { .None }
+    let kept = Kept {}
+    if old is .Some(k) { if (pin.is_empty() || pin == k.version) && (std.sys.Fs.exists(k.path) ?? false) { kept = k.clone() } }
+    if c.offline {
+        if kept.path.is_empty() { fail gate.native.Missing { why: "via.offline is set, but vivianite${if pin.is_empty() { "" } else { " $pin" }} is neither installed nor was it downloaded before; set via.binaryPath" } }
+        std.Log.info("vivianite: using ${kept.version} from ${kept.path}")
+        return kept.path.clone()
+    }
+    match (try newest(c, here, release, base, pin)) {
+        .Ok(k) => {
+            let _ = try std.sys.Fs.make_dir_all(std.path.join(here.cache, "gate"))
+            let _ = try std.sys.Fs.write_atomic(note, std.json.encode(k))
+            k.path.clone()
+        },
+        .Err(e) => {
+            if kept.path.is_empty() { fail gate.native.Missing { why: "${e.why}; without the internet, install Vivianite and set via.engine to vivianite and via.binaryPath" } }
+            std.Log.warn("${e.why}. Using vivianite ${kept.version} from before")
+            kept.path.clone()
+        },
+    }
+}
+
+/// Downloads the release `pin`, or the newest one.
+priv fn newest(c: Config, here: gate.native.Here, release: gate.native.Release, base: str, pin: str) -> Kept needs { http.Client, std.sys.Fs, std.Log } fails { gate.native.Missing } {
+    let about = About { version: pin.clone() }
+    if pin.is_empty() {
+        let url = "$base/latest/download/versions.json"
+        let a: Option<About> = try std.json.decode<About>(gate.native.read(url)?)
+        if a is .Some(x) { about = x.clone() }
+        if about.version.is_empty() { fail gate.native.Missing { why: "$url does not name the newest version" } }
+    }
+    let r = release.clone()
+    r.version = "v${bare(about.version)}"
+    let path = gate.native.find("", gate.native.Here { cache: here.cache.clone() }, r, false)?
+    if !about.minecraft.is_empty() { std.Log.info("vivianite: translates up to Minecraft ${about.minecraft}") }
+    Kept { version: bare(about.version), path }
+}
+
+/// The last value of `name` in `env`.
+priv fn value(env: Vec<str>, name: str) -> str {
+    let found = ""
+    for e in env { if e.starts_with("$name=") { found = e[name.len() + 1..e.len()].clone() } }
+    found
+}
+
+/// The environment of the proxy, `env`, with what Vivianite needs to report to the same
+/// OpenTelemetry collector under a name of its own. It only reports if the proxy does, and in the
+/// one protocol that it speaks.
+fn reporting(env: Vec<str>) -> Vec<str> {
+    let metrics = value(env, "OTEL_METRICS_ENABLED") == "true"
+    let traces = value(env, "OTEL_TRACES_ENABLED") == "true"
+    let more: Vec<str> = []
+    if !(metrics || traces) || value(env, "OTEL_EXPORTER_OTLP_PROTOCOL") != "http/protobuf" {
+        more.push("OTEL_SDK_DISABLED=true")
+    } else {
+        if !metrics { more.push("OTEL_METRICS_EXPORTER=none") }
+        if !traces { more.push("OTEL_TRACES_EXPORTER=none") }
+        let name = "gate"
+        let rest: Vec<str> = []
+        for a in value(env, "OTEL_RESOURCE_ATTRIBUTES").split(",") {
+            let at: Option<u64> = try a.find("=")
+            let cut = at ?? a.len()
+            let key = a[0..cut].trim()
+            if key == "service.name" { name = (if cut < a.len() { a[cut + 1..a.len()].trim().clone() } else { "" }) }
+            else if !(key.is_empty() || key == "service.instance.id" || key == "service.version") { rest.push(a.clone()) }
+        }
+        let own = value(env, "OTEL_SERVICE_NAME")
+        if !own.is_empty() { name = own.clone() }
+        more.push("OTEL_SERVICE_NAME=$name-vivianite")
+        more.push("OTEL_RESOURCE_ATTRIBUTES=${std.text.join(rest, ",")}")
+    }
+    let out: Vec<str> = []
+    for e in env { if !more.any({ m => e.starts_with(m[0..(m.find("=") ?? 0) + 1]) }) { out.push(e.clone()) } }
+    for m in more { out.push(m.clone()) }
+    out
+}

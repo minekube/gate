@@ -90,6 +90,11 @@ priv fn download(r: Release, cache: str) -> str needs { http.Client, std.sys.Fs,
     path
 }
 
+/// A small file at `url`, as text.
+pub fn read(url: str) -> str needs { http.Client } fails { Missing } {
+    provide { http.Client.Redirects(http.RedirectConfig {}) } { text(fetch(url)?) }
+}
+
 priv fn trimmed(url: str) -> str { if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() } }
 priv fn text(v: Vec<u8>) -> str { std.text.from_utf8_lossy(v.view_of()) }
 
