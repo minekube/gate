@@ -2,7 +2,7 @@
 namespace gate.cli
 
 /// The version of this program, which is that of the Go Gate. Release Please writes it.
-pub const VERSION: str = "0.90.0" // x-release-please-version
+pub const VERSION: str = "0.90.1" // x-release-please-version
 
 pub const USAGE: str = "NAME:
    gate - Gate is an extensible Minecraft proxy.
