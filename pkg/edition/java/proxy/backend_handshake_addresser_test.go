@@ -179,3 +179,35 @@ func newHandshakeAddrTestConnection(t *testing.T, forwardingMode config.Forwardi
 	}
 	return serverConn, player, target
 }
+
+// staticHandshakeAddrServer is the info of a server that wants to read an address of its own.
+type staticHandshakeAddrServer struct {
+	ServerInfo
+	addr string
+}
+
+func (s staticHandshakeAddrServer) HandshakeAddr(string, Player) string { return s.addr }
+
+func TestHandshakeAddrOfTranslatedServers(t *testing.T) {
+	info := NewServerInfo("backend", netutil.NewAddr("127.0.0.1:25566", "tcp"))
+	const own = "backend.example.org\x00192.0.2.7\x005627dd98e6be3c21b8a8e92344183641\x00[]"
+
+	t.Run("with an address of its own", func(t *testing.T) {
+		serverConn, player, _ := newHandshakeAddrTestConnection(t, config.NoneForwardingMode, phase.Vanilla)
+		serverConn.server = newRegisteredServer(newViaServerInfo(staticHandshakeAddrServer{info, own}, nil))
+
+		got, err := serverConn.handshakeAddr("play.example.org", player)
+
+		require.NoError(t, err)
+		require.Equal(t, own, got)
+	})
+	t.Run("without", func(t *testing.T) {
+		serverConn, player, _ := newHandshakeAddrTestConnection(t, config.NoneForwardingMode, phase.Vanilla)
+		serverConn.server = newRegisteredServer(newViaServerInfo(info, nil))
+
+		got, err := serverConn.handshakeAddr("play.example.org", player)
+
+		require.NoError(t, err)
+		require.Equal(t, "play.example.org", got)
+	})
+}

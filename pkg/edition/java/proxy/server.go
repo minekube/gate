@@ -448,7 +448,11 @@ func (s *serverConnection) handshakeAddr(vHost string, player Player) (string, e
 	var ha HandshakeAddresser
 	var ok bool
 	usedForwarding := false
-	if ha, ok = s.Server().ServerInfo().(HandshakeAddresser); !ok {
+	info := s.Server().ServerInfo()
+	if via, translated := info.(*viaServerInfo); translated {
+		info = via.ServerInfo // the one that was registered knows what its server wants to read
+	}
+	if ha, ok = info.(HandshakeAddresser); !ok {
 		if ha, ok = s.Server().(HandshakeAddresser); !ok {
 			switch s.config().Forwarding.Mode {
 			case config.LegacyForwardingMode:
