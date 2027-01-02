@@ -1,0 +1,55 @@
+namespace gate.mojang
+
+pub const SESSION_SERVER: str = "https://sessionserver.mojang.com/session/minecraft/hasJoined"
+
+priv const TIMEOUT_MS: u64 = 10000
+priv const MAX_PROFILE: u64 = 1048576
+
+@derive(std.Json)
+priv struct Answer { id: str, name: str, properties: Vec<Answer.Property> = [] }
+
+@derive(std.Json)
+priv struct Answer.Property { name: str, value: str, signature: str = "" }
+
+/// Asks the session server at `url` who just joined.
+pub layer Sessions(url: str): gate.proxy.Auth needs { http.Client, std.Log } {
+    fn has_joined(name: str, server_id: str, address: str) -> gate.proxy.Profile fails { gate.proxy.AuthError } {
+        let query = "?serverId="
+        std.enc.push_percent(mut query, server_id, std.enc.PercentSet.Component)
+        query.push("&username=")
+        std.enc.push_percent(mut query, name, std.enc.PercentSet.Component)
+        if !address.is_empty() {
+            query.push("&ip=")
+            std.enc.push_percent(mut query, address, std.enc.PercentSet.Component)
+        }
+        let r = http.ClientRequest.get("$url$query")
+            .with_timeout(http.ClientTimeout { total_ms: TIMEOUT_MS })
+            .with_max_response_bytes(MAX_PROFILE)
+        let response = http.Client.execute(r) catch {
+            e => {
+                std.Log.warn("the session server did not answer: $e")
+                fail gate.proxy.AuthError.Unavailable
+            },
+        }
+        match response.status {
+            200 => {},
+            204 | 401 => fail gate.proxy.AuthError.NotJoined,
+            s => {
+                std.Log.warn("the session server answered with status $s")
+                fail gate.proxy.AuthError.Unavailable
+            },
+        }
+        if response.body.is_empty() { fail gate.proxy.AuthError.NotJoined }
+        let answer: Option<Answer> = try response.json<Answer>()
+        let profile: Option<gate.proxy.Profile> = if answer is .Some(a) { a.profile() } else { .None }
+        profile ?? fail gate.proxy.AuthError.Unavailable
+    }
+}
+
+priv fn Answer.profile(a: Answer) -> Option<gate.proxy.Profile> {
+    let id: Option<gate.proto.wire.Uuid> = try gate.proto.wire.Uuid.parse(a.id)
+    if a.name.is_empty() { return .None }
+    let p = gate.proxy.Profile { id: id?, name: a.name.clone() }
+    for x in a.properties { p.properties.push(gate.proto.login.Property { name: x.name.clone(), value: x.value.clone(), signature: x.signature.clone() }) }
+    .Some(p)
+}

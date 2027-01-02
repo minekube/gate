@@ -1,0 +1,7 @@
+/// The gRPC health check (`grpc.health.v1`), which Kubernetes and grpc-health-probe ask.
+Package {
+    name: "gate.health"
+    version: "0.1.0"
+    src: "."
+    deps: [Dep { name: "gate.rpc", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

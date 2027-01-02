@@ -1,0 +1,16 @@
+namespace gate.proxy
+
+test "a server without an address hears who joins without the secret" {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.sys.Net.Live, gate.proxy.Players.Live, std.Log.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let key = gate.crypto.KeyPair.generate(1024) catch { _ => { assert false; return } }
+        let mojang: Vec<u8> = []
+        let config = Config { servers: [Server { name: "a", address: "a:25565", way: .Called }], forwarding: .BungeeGuard, forwarding_secret: "hush" }
+        let fixed = Fixed { config, key, instance: gate.proto.wire.Uuid {}, mojang }
+        let s = playing(765)
+        s.player.host = "play.example.org"
+        s.set_out(fixed, 1, fixed.config.servers[0].clone())
+        assert s.links[1].stage == .Connecting && s.links[1].called && s.links[1].dial is .None && s.links[1].deadline > 0
+        assert handshake_host(fixed.config, fixed.config.servers[0], s.player, "") == "play.example.org"
+        assert handshake_host(fixed.config, Server { name: "a", address: "a:1" }, s.player, "").contains("hush")
+    }
+}

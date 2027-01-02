@@ -1,0 +1,39 @@
+/// Players of Bedrock Edition in the API's messages.
+namespace gate.api
+
+/// By Floodgate's number, plus one.
+priv const SYSTEMS: [str; 17] = ["UNSPECIFIED", "UNKNOWN", "ANDROID", "IOS", "MACOS", "AMAZON", "GEAR_VR", "HOLOLENS", "WINDOWS_UWP", "WINDOWS_X86", "DEDICATED", "APPLE_TV", "PLAYSTATION", "SWITCH", "XBOX", "WINDOWS_PHONE", "LINUX"]
+priv const INPUTS: [str; 6] = ["UNSPECIFIED", "UNKNOWN", "MOUSE", "TOUCH", "GAMEPAD", "MOTION_CONTROLLER"]
+priv const PROFILES: [str; 3] = ["UNSPECIFIED", "CLASSIC", "POCKET"]
+
+/// The `BedrockPlayerData` message.
+fn bedrock() -> gate.rpc.Kind {
+    .Message { fields: [
+        field(1, "xuid", .Long),
+        field(2, "deviceOs", names("BEDROCK_DEVICE_OS_", SYSTEMS)),
+        field(3, "language"),
+        field(4, "uiProfile", names("BEDROCK_UI_PROFILE_", PROFILES)),
+        field(5, "inputMode", names("BEDROCK_INPUT_MODE_", INPUTS)),
+        field(6, "behindProxy", .Bool),
+        field(7, "linkedPlayer"),
+    ] }
+}
+
+priv fn names(prefix: str, of: [str]) -> gate.rpc.Kind {
+    let out: Vec<str> = []
+    for n in of { out.push("$prefix$n") }
+    .Name { of: move out }
+}
+
+/// The name of `at + 1`, or `or` when there is none.
+priv fn name(of: [str], at: i64, or: u64) -> str { of[if at >= 0 && at + 1 < of.len().to_i64() { (at + 1).to_u64() } else { or }].clone() }
+
+fn put_bedrock(mut o: std.json.Writer, b: gate.proxy.Bedrock) {
+    o.field_str("xuid", "${b.xuid}")
+    o.field_str("deviceOs", "BEDROCK_DEVICE_OS_${name(SYSTEMS, b.device, 1)}")
+    if !b.language.is_empty() { o.field_str("language", b.language) }
+    o.field_str("uiProfile", "BEDROCK_UI_PROFILE_${name(PROFILES, b.ui, 0)}")
+    o.field_str("inputMode", "BEDROCK_INPUT_MODE_${name(INPUTS, b.input, 1)}")
+    if b.behind_proxy { o.field_bool("behindProxy", true) }
+    if !b.linked.is_empty() { o.field_str("linkedPlayer", b.linked) }
+}

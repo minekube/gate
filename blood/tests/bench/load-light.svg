@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 312" width="880" height="312" role="img" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13">
+<title>gate-blood / Gate 0.88.5 / Velocity 4.4.2. Typical delay, milliseconds, less is better: 1,000 players, 1 core 0.8 / 59 / 147, 3,000 players, 2 cores 0.1 / 41 / 72, 5,000 players, 4 cores 0.2 / 2.2 / 0.3; CPU, % of the cores, less is better: 1,000 players, 1 core 76 / 100 / 100, 3,000 players, 2 cores 70 / 98 / 100, 5,000 players, 4 cores 36 / 72 / 75; Memory, MB, less is better: 1,000 players, 1 core 37 / 1,856 / 1,745, 3,000 players, 2 cores 94 / 5,086 / 2,743, 5,000 players, 4 cores 137 / 8,850 / 3,738</title>
+<rect x="0" y="4" width="11" height="11" rx="3" fill="#257de0"/>
+<text x="17" y="14" fill="#1f2328">gate-blood</text>
+<rect x="122" y="4" width="11" height="11" rx="3" fill="#f47230"/>
+<text x="139" y="14" fill="#1f2328">Gate 0.88.5</text>
+<rect x="244" y="4" width="11" height="11" rx="3" fill="#00b894"/>
+<text x="261" y="14" fill="#1f2328">Velocity 4.4.2</text>
+<text x="0" y="50" fill="#1f2328" font-size="16" font-weight="600">Typical delay</text>
+<text x="0" y="68" fill="#59636e" font-size="12">milliseconds, less is better</text>
+<text x="0" y="94" fill="#59636e" font-size="12">1,000 players, 1 core</text>
+<path d="M1 102h0.0q2 0 2 2v10q0 2 -2 2h-0.0z" fill="#257de0"/>
+<text x="10" y="113.5" fill="#1f2328" font-size="12" font-weight="600">0.8</text>
+<path d="M1 118h83.5q4 0 4 4v6q0 4 -4 4h-83.5z" fill="#f47230"/>
+<text x="95.5" y="129.5" fill="#1f2328" font-size="12">59</text>
+<path d="M1 134h214.0q4 0 4 4v6q0 4 -4 4h-214.0z" fill="#00b894"/>
+<text x="226" y="145.5" fill="#1f2328" font-size="12">147</text>
+<path d="M0.5 100v50" stroke="#d1d9e0"/>
+<text x="0" y="170" fill="#59636e" font-size="12">3,000 players, 2 cores</text>
+<path d="M1 178h0.0q2 0 2 2v10q0 2 -2 2h-0.0z" fill="#257de0"/>
+<text x="10" y="189.5" fill="#1f2328" font-size="12" font-weight="600">0.1</text>
+<path d="M1 194h56.8q4 0 4 4v6q0 4 -4 4h-56.8z" fill="#f47230"/>
+<text x="68.8" y="205.5" fill="#1f2328" font-size="12">41</text>
+<path d="M1 210h102.8q4 0 4 4v6q0 4 -4 4h-102.8z" fill="#00b894"/>
+<text x="114.8" y="221.5" fill="#1f2328" font-size="12">72</text>
+<path d="M0.5 176v50" stroke="#d1d9e0"/>
+<text x="0" y="246" fill="#59636e" font-size="12">5,000 players, 4 cores</text>
+<path d="M1 254h0.0q2 0 2 2v10q0 2 -2 2h-0.0z" fill="#257de0"/>
+<text x="10" y="265.5" fill="#1f2328" font-size="12" font-weight="600">0.2</text>
+<path d="M1 270h0.0q3.26259 0 3.26259 3.26259v7.47483q0 3.26259 -3.26259 3.26259h-0.0z" fill="#f47230"/>
+<text x="11.3" y="281.5" fill="#1f2328" font-size="12">2.2</text>
+<path d="M1 286h0.0q2 0 2 2v10q0 2 -2 2h-0.0z" fill="#00b894"/>
+<text x="10" y="297.5" fill="#1f2328" font-size="12">0.3</text>
+<path d="M0.5 252v50" stroke="#d1d9e0"/>
+<text x="305" y="50" fill="#1f2328" font-size="16" font-weight="600">CPU</text>
+<text x="305" y="68" fill="#59636e" font-size="12">% of the cores, less is better</text>
+<text x="305" y="94" fill="#59636e" font-size="12">1,000 players, 1 core</text>
+<path d="M306 102h161.7q4 0 4 4v6q0 4 -4 4h-161.7z" fill="#257de0"/>
+<text x="478.7" y="113.5" fill="#1f2328" font-size="12" font-weight="600">76</text>
+<path d="M306 118h214.0q4 0 4 4v6q0 4 -4 4h-214.0z" fill="#f47230"/>
+<text x="531" y="129.5" fill="#1f2328" font-size="12">100</text>
+<path d="M306 134h214.0q4 0 4 4v6q0 4 -4 4h-214.0z" fill="#00b894"/>
+<text x="531" y="145.5" fill="#1f2328" font-size="12">100</text>
+<path d="M305.5 100v50" stroke="#d1d9e0"/>
+<text x="305" y="170" fill="#59636e" font-size="12">3,000 players, 2 cores</text>
+<path d="M306 178h148.6q4 0 4 4v6q0 4 -4 4h-148.6z" fill="#257de0"/>
+<text x="465.6" y="189.5" fill="#1f2328" font-size="12" font-weight="600">70</text>
+<path d="M306 194h209.6q4 0 4 4v6q0 4 -4 4h-209.6z" fill="#f47230"/>
+<text x="526.6" y="205.5" fill="#1f2328" font-size="12">98</text>
+<path d="M306 210h214.0q4 0 4 4v6q0 4 -4 4h-214.0z" fill="#00b894"/>
+<text x="531" y="221.5" fill="#1f2328" font-size="12">100</text>
+<path d="M305.5 176v50" stroke="#d1d9e0"/>
+<text x="305" y="246" fill="#59636e" font-size="12">5,000 players, 4 cores</text>
+<path d="M306 254h74.5q4 0 4 4v6q0 4 -4 4h-74.5z" fill="#257de0"/>
+<text x="391.5" y="265.5" fill="#1f2328" font-size="12" font-weight="600">36</text>
+<path d="M306 270h153.0q4 0 4 4v6q0 4 -4 4h-153.0z" fill="#f47230"/>
+<text x="470" y="281.5" fill="#1f2328" font-size="12">72</text>
+<path d="M306 286h159.5q4 0 4 4v6q0 4 -4 4h-159.5z" fill="#00b894"/>
+<text x="476.5" y="297.5" fill="#1f2328" font-size="12">75</text>
+<path d="M305.5 252v50" stroke="#d1d9e0"/>
+<text x="610" y="50" fill="#1f2328" font-size="16" font-weight="600">Memory</text>
+<text x="610" y="68" fill="#59636e" font-size="12">MB, less is better</text>
+<text x="610" y="94" fill="#59636e" font-size="12">1,000 players, 1 core</text>
+<path d="M611 102h0.0q2 0 2 2v10q0 2 -2 2h-0.0z" fill="#257de0"/>
+<text x="620" y="113.5" fill="#1f2328" font-size="12" font-weight="600">37</text>
+<path d="M611 118h41.7q4 0 4 4v6q0 4 -4 4h-41.7z" fill="#f47230"/>
+<text x="663.7" y="129.5" fill="#1f2328" font-size="12">1,856</text>
+<path d="M611 134h39.0q4 0 4 4v6q0 4 -4 4h-39.0z" fill="#00b894"/>
+<text x="661" y="145.5" fill="#1f2328" font-size="12">1,745</text>
+<path d="M610.5 100v50" stroke="#d1d9e0"/>
+<text x="610" y="170" fill="#59636e" font-size="12">3,000 players, 2 cores</text>
+<path d="M611 178h0.0q2.31548 0 2.31548 2.31548v9.36904q0 2.31548 -2.31548 2.31548h-0.0z" fill="#257de0"/>
+<text x="620.3" y="189.5" fill="#1f2328" font-size="12" font-weight="600">94</text>
+<path d="M611 194h121.3q4 0 4 4v6q0 4 -4 4h-121.3z" fill="#f47230"/>
+<text x="743.3" y="205.5" fill="#1f2328" font-size="12">5,086</text>
+<path d="M611 210h63.6q4 0 4 4v6q0 4 -4 4h-63.6z" fill="#00b894"/>
+<text x="685.6" y="221.5" fill="#1f2328" font-size="12">2,743</text>
+<path d="M610.5 176v50" stroke="#d1d9e0"/>
+<text x="610" y="246" fill="#59636e" font-size="12">5,000 players, 4 cores</text>
+<path d="M611 254h0.0q3.37469 0 3.37469 3.37469v7.25062q0 3.37469 -3.37469 3.37469h-0.0z" fill="#257de0"/>
+<text x="621.4" y="265.5" fill="#1f2328" font-size="12" font-weight="600">137</text>
+<path d="M611 270h214.0q4 0 4 4v6q0 4 -4 4h-214.0z" fill="#f47230"/>
+<text x="836" y="281.5" fill="#1f2328" font-size="12">8,850</text>
+<path d="M611 286h88.1q4 0 4 4v6q0 4 -4 4h-88.1z" fill="#00b894"/>
+<text x="710.1" y="297.5" fill="#1f2328" font-size="12">3,738</text>
+<path d="M610.5 252v50" stroke="#d1d9e0"/>
+</svg>

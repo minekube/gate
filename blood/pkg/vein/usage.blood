@@ -1,0 +1,58 @@
+namespace vein
+
+/// The node as a usage line shows it, such as `<player>`.
+pub fn Node.shown<C>(n: Node<C>) -> str { if n.kind is .Argument(_) { "<${n.name}>" } else { n.name.clone() } }
+
+/// Every way to go on from `node` that runs something. `->` stands before what a redirect goes on with.
+pub fn Tree.usage<C>(t: Tree<C>, node: u64, may: str -> bool) -> Vec<str> {
+    let out: Vec<str> = []
+    t.add_usage(node, "", mut out, may)
+    move out
+}
+
+priv fn Tree.add_usage<C>(t: Tree<C>, node: u64, so_far: str, mut out: Vec<str>, may: str -> bool) {
+    if !usable(t, node, may) { return }
+    let n = t.nodes[node]
+    if n.runs.is_some() { out.push(so_far.clone()) }
+    if n.redirect is .Some(r) {
+        out.push("${if so_far.is_empty() { n.shown() } else { so_far.clone() }} ${t.target(r)}")
+        return
+    }
+    for c in n.children {
+        let shown = t.nodes[c].shown()
+        t.add_usage(c, if so_far.is_empty() { shown } else { "$so_far $shown" }, mut out, may)
+    }
+}
+
+priv fn Tree.target<C>(t: Tree<C>, node: u64) -> str { if node == 0 { "..." } else { "-> ${t.nodes[node].shown()}" } }
+
+/// One short line for each child of `node`, by its number: `[x]` may be left out, and `(a|b)` is a choice.
+pub fn Tree.summary<C>(t: Tree<C>, node: u64, may: str -> bool) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for c in t.nodes[node].children {
+        if usable(t, c, may) { out.push((c, t.summed(c, t.nodes[node].runs.is_some(), false, may))) }
+    }
+    move out
+}
+
+priv fn Tree.summed<C>(t: Tree<C>, node: u64, optional: bool, deep: bool, may: str -> bool) -> str {
+    let n = t.nodes[node]
+    let own = if optional { "[${n.shown()}]" } else { n.shown() }
+    if deep { return move own }
+    if n.redirect is .Some(r) { return "$own ${t.target(r)}" }
+    let runs = n.runs.is_some()
+    let children: Vec<u64> = []
+    for c in n.children { if usable(t, c, may) { children.push(c) } }
+    if children.is_empty() { return move own }
+    if children.len() == 1 { return "$own ${t.summed(children[0], runs, runs, may)}" }
+    let ways: Vec<str> = []
+    let names: Vec<str> = []
+    for c in children {
+        let w = t.summed(c, runs, true, may)
+        if !ways.contains(w) { ways.push(w) }
+        names.push(t.nodes[c].shown())
+    }
+    if ways.len() == 1 { return if runs { "$own [${ways[0]}]" } else { "$own ${ways[0]}" } }
+    let list = std.text.join(names, "|")
+    if runs { "$own [$list]" } else { "$own ($list)" }
+}

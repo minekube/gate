@@ -1,0 +1,31 @@
+namespace gate.config
+
+priv fn with_via(via: str, more: str) -> Settings fails { BadConfig } { parse("config:\n  servers: {a: 'x:1', b: 'x:2'}\n  via: {$via}\n$more")? }
+
+test "all of via" {
+    let s = with_via("enabled: true, bind: '127.0.0.1:0', binaryPath: /x, version: v1, mirror: 'http://m', offline: true, maxDynamicBackends: 2, dynamicBackendMemoryMB: 16", "")?
+    assert s.via == .Some(gate.via.Config { bind: "127.0.0.1:0", binary: "/x", version: "v1", mirror: "http://m", offline: true, max_dynamic: 2, dynamic_memory_mb: 16 })
+    assert with_via("enabled: true", "")?.via == .Some(gate.via.Config {})
+    assert with_via("enabled: false, mode: nonsense", "")?.via is .None
+}
+
+test "mistakes in via" {
+    for (text, want) in [
+        ("mode: x", "Unknown via mode \"x\", must be one of embedded,subprocess"),
+        ("bind: x", "Invalid via bind \"x\": address x: missing port in address"),
+        ("bind: '127.0.0.1:7'", "with more than one server the port must be 0"),
+        ("maxDynamicBackends: -1", "Invalid via maxDynamicBackends -1: must be >= 0 (0 = unlimited)"),
+        ("dynamicBackendMemoryMB: 15", "Invalid via dynamicBackendMemoryMB 15: must be 0 (runtime default) or at least 16"),
+    ] {
+        match (try with_via("enabled: true, $text", "")) { .Ok(_) => assert false, .Err(e) => assert e.why.contains(want) }
+    }
+}
+
+priv fn said(s: Settings, words: str) -> bool { s.warnings.any({ w => w.contains(words) }) }
+
+test "what via cannot do is said" {
+    assert said(with_via("enabled: true, mode: embedded", "")?, "runs as a subprocess")
+    assert said(with_via("enabled: true", "  proxyProtocolBackend: true")?, "no proxyProtocolBackend header")
+    let lite = with_via("enabled: true", "  lite: {enabled: true, routes: [{host: x, backend: 'x:1'}]}")?
+    assert lite.via is .None && said(lite, "no effect in Lite mode")
+}

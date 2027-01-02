@@ -1,0 +1,154 @@
+namespace ink
+
+/// A text color, `0xRRGGBB`. The 16 named ones are written by name.
+@derive(Copy, Eq, Show, Hash)
+pub struct Color { pub rgb: u32 }
+
+pub const BLACK: Color = Color { rgb: 0x000000 }
+pub const DARK_BLUE: Color = Color { rgb: 0x0000aa }
+pub const DARK_GREEN: Color = Color { rgb: 0x00aa00 }
+pub const DARK_AQUA: Color = Color { rgb: 0x00aaaa }
+pub const DARK_RED: Color = Color { rgb: 0xaa0000 }
+pub const DARK_PURPLE: Color = Color { rgb: 0xaa00aa }
+pub const GOLD: Color = Color { rgb: 0xffaa00 }
+pub const GRAY: Color = Color { rgb: 0xaaaaaa }
+pub const DARK_GRAY: Color = Color { rgb: 0x555555 }
+pub const BLUE: Color = Color { rgb: 0x5555ff }
+pub const GREEN: Color = Color { rgb: 0x55ff55 }
+pub const AQUA: Color = Color { rgb: 0x55ffff }
+pub const RED: Color = Color { rgb: 0xff5555 }
+pub const LIGHT_PURPLE: Color = Color { rgb: 0xff55ff }
+pub const YELLOW: Color = Color { rgb: 0xffff55 }
+pub const WHITE: Color = Color { rgb: 0xffffff }
+
+/// The named colors, in the order of their `§` codes `0` to `f`.
+pub const COLORS: [Color; 16] = [
+    BLACK, DARK_BLUE, DARK_GREEN, DARK_AQUA, DARK_RED, DARK_PURPLE, GOLD, GRAY,
+    DARK_GRAY, BLUE, GREEN, AQUA, RED, LIGHT_PURPLE, YELLOW, WHITE,
+]
+pub const COLOR_NAMES: [str; 16] = [
+    "black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray",
+    "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white",
+]
+
+pub fn rgb(r: u8, g: u8, b: u8) -> Color { Color { rgb: (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32() } }
+
+/// A color by hue, saturation and value, each from 0 to 1.
+pub fn hsv(h: f32, s: f32, v: f32) -> Color {
+    let sector = h * 6.0
+    let i = std.f32.floor(sector)
+    let f = sector - i
+    let p = v * (1.0 - s)
+    let q = v * (1.0 - s * f)
+    let t = v * (1.0 - s * (1.0 - f))
+    match i.to_i32() {
+        0 => of_floats(v, t, p),
+        1 => of_floats(q, v, p),
+        2 => of_floats(p, v, t),
+        3 => of_floats(p, q, v),
+        4 => of_floats(t, p, v),
+        _ => of_floats(v, p, q),
+    }
+}
+
+priv fn of_floats(r: f32, g: f32, b: f32) -> Color { rgb((r * 255.0).to_u8(), (g * 255.0).to_u8(), (b * 255.0).to_u8()) }
+
+pub fn Color.red(c: Color) -> u8 { (c.rgb >> 16).to_u8() }
+pub fn Color.green(c: Color) -> u8 { (c.rgb >> 8).to_u8() }
+pub fn Color.blue(c: Color) -> u8 { c.rgb.to_u8() }
+
+/// The place among the named colors.
+pub fn Color.index(c: Color) -> Option<u64> {
+    for i in 0..16u64 { if COLORS[i].rgb == c.rgb { return .Some(i) } }
+    .None
+}
+
+/// `red`, or `#12ab9f` for a color without a name.
+pub fn Color.name(c: Color) -> str { if c.index() is .Some(i) { COLOR_NAMES[i].clone() } else { c.hex() } }
+
+pub fn Color.hex(c: Color) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_u24_be(c.rgb & 0xffffff)
+    "#${std.text.ascii_upper_str(std.enc.hex_str(b.view_of()))}"
+}
+
+/// Reads a color name or `#RRGGBB`.
+pub fn Color.parse(s: str) -> Option<Color> {
+    if s.starts_with("#") { return of_hex(s) }
+    for i in 0..16u64 { if COLOR_NAMES[i] == s { return .Some(COLORS[i]) } }
+    .None
+}
+
+priv fn of_hex(s: str) -> Option<Color> {
+    if s.len() < 2 || s.len() > 7 { return .None }
+    let v = std.num.parse_u64_radix(s[1..s.len()], 16) catch { _ => return .None }
+    .Some(Color { rgb: v.to_u32() })
+}
+
+/// The color `t` of the way from one to another.
+pub fn Color.mix(a: Color, b: Color, t: f32) -> Color {
+    let t = std.f32.clamp(t, 0.0, 1.0)
+    rgb(mix_one(a.red(), b.red(), t), mix_one(a.green(), b.green(), t), mix_one(a.blue(), b.blue(), t))
+}
+
+priv fn mix_one(a: u8, b: u8, t: f32) -> u8 {
+    std.f32.floor(a.to_f32() + t * (b.to_f32() - a.to_f32()) + 0.5).to_u8()
+}
+
+priv fn hsv_of(c: Color) -> (f32, f32, f32) {
+    let r = c.red().to_f32() / 255.0
+    let g = c.green().to_f32() / 255.0
+    let b = c.blue().to_f32() / 255.0
+    let low = std.f32.min(r, std.f32.min(g, b))
+    let high = std.f32.max(r, std.f32.max(g, b))
+    let delta = high - low
+    let s: f32 = if high != 0.0 { delta / high } else { 0.0 }
+    if s == 0.0 { return (0.0, 0.0, high) }
+    let h: f32 = if r == high { (g - b) / delta } else if g == high { 2.0 + (b - r) / delta } else { 4.0 + (r - g) / delta }
+    let turned = h * 60.0
+    ((if turned < 0.0 { turned + 360.0 } else { turned }) / 360.0, s, high)
+}
+
+/// The named color that looks most like it.
+pub fn Color.nearest(c: Color) -> Color {
+    let (h, s, v) = hsv_of(c)
+    let best = BLACK
+    let least = std.f32.MAX
+    for other in COLORS {
+        let (oh, os, ov) = hsv_of(other)
+        let far = std.f32.abs(h - oh)
+        // The hue is a circle, and says more than the rest.
+        let dh = 3.0 * std.f32.min(far, 1.0 - far)
+        let d = dh * dh + (s - os) * (s - os) + (v - ov) * (v - ov)
+        if d < least {
+            best = other
+            least = d
+        }
+    }
+    best
+}
+
+/// The color of the shadow behind a text, `0xAARRGGBB`. Zero draws none.
+@derive(Copy, Eq, Show, Hash)
+pub struct Shadow { pub argb: u32 }
+
+pub const NO_SHADOW: Shadow = Shadow { argb: 0 }
+
+/// `alpha` goes from 0 to 255.
+pub fn Color.shadow(c: Color, alpha: u8) -> Shadow { Shadow { argb: (alpha.to_u32() << 24) | (c.rgb & 0xffffff) } }
+pub fn Shadow.alpha(s: Shadow) -> u8 { (s.argb >> 24).to_u8() }
+pub fn Shadow.color(s: Shadow) -> Color { Color { rgb: s.argb & 0xffffff } }
+
+/// `#RRGGBBAA`.
+pub fn Shadow.hex(s: Shadow) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be((s.argb << 8) | (s.argb >> 24))
+    "#${std.text.ascii_upper_str(std.enc.hex_str(b.view_of()))}"
+}
+
+/// Reads `#RRGGBBAA`.
+pub fn Shadow.parse(s: str) -> Option<Shadow> {
+    if s.len() != 9 || !s.starts_with("#") { return .None }
+    let v = std.num.parse_u64_radix(s[1..9], 16) catch { _ => return .None }
+    .Some(Shadow { argb: ((v & 0xff) << 24 | v >> 8).to_u32() })
+}

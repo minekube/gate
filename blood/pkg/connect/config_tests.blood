@@ -1,0 +1,17 @@
+namespace gate.connect
+
+priv fn drop_dir(move d: std.test.TempDir) needs { std.sys.Fs } { let _ = try std.test.TempDir.close(move d) }
+
+test "a token is made once and then kept" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer drop_dir(move dir)
+        let path = "${dir.path()}/connect.json"
+        let first = token(path)?
+        assert first.starts_with("T-") && first.len() == 22 && token(path)? == first
+        std.sys.write_text(path, "{\"token\": \"mine\"}")?
+        assert token(path)? == "mine"
+        std.sys.write_text(path, "mine")?
+        assert (try token(path)).is_err()
+    }
+}

@@ -1,0 +1,116 @@
+namespace gate.rpc
+
+/// Answers `echo` with the request, and refuses when it is asked to.
+priv layer Echo: Methods {
+    fn list() -> Vec<Method> { methods() }
+    fn call(_path: str, request: std.json.Value, _caller: Caller) -> str fails { Refused } {
+        if text(request, "userName")? == "bad" { fail Refused { code: .NotFound, message: "no \"bad\"" } }
+        request.encode()
+    }
+}
+
+priv fn fields() -> Vec<Field> {
+    [
+        Field { number: 1, name: "userName", kind: .Text },
+        Field { number: 2, name: "count", kind: .Number },
+        Field { number: 3, name: "on", kind: .Bool },
+        Field { number: 4, name: "data", kind: .Bytes },
+        Field { number: 17, name: "inner", kind: .Message { fields: [Field { number: 1, name: "name", kind: .Text }] }, many: true },
+    ]
+}
+priv fn methods() -> Vec<Method> { [Method { path: "/a.B/Echo", request: fields(), reply: fields() }] }
+
+priv const JSON: str = r#"{"userName":"é","count":300,"on":true,"data":"AAE=","inner":[{"name":"x"},{}]}"#
+priv const BINARY: [u8; 22] = b"\x0a\x02\xc3\xa9\x10\xac\x02\x18\x01\x22\x02\x00\x01\x8a\x01\x03\x0a\x01x\x8a\x01\x00"
+
+test "messages turn into JSON and back" {
+    let w = std.json.Writer.new()
+    assert (try decode(fields(), BINARY, mut w)).is_ok()
+    assert (move w).finish() == JSON
+    let out = std.bytes.Bytes.new()
+    let .Ok(v) = (try std.json.Value.parse(JSON)) else { return assert false }
+    encode(fields(), v, mut out)
+    assert out.view_of() == BINARY
+    // Unknown fields of every type are skipped, cut ones refused.
+    let w = std.json.Writer.new()
+    assert (try decode(fields(), b"\x29\0\0\0\0\0\0\0\0\x35\0\0\0\0\x3a\x01z\x40\x01\x10\x05", mut w)).is_ok()
+    assert (move w).finish() == r#"{"count":5}"#
+    for bad in ["\x0a\x05a", "\x0b", "\x29a", "\x0a\x02\x08"] {
+        let w = std.json.Writer.new()
+        assert (try decode(fields(), std.bytes.of_str(bad).view_of(), mut w)).is_err()
+    }
+}
+
+priv fn ask(kind: str, body: [u8], headers: Vec<(str, str)> = [], path: str = "/a.B/Echo", post: bool = true) -> Answer needs { Methods, std.tasks.Tasks } {
+    let sent: Vec<http.H2Field> = [http.H2Field.new("content-type", kind)]
+    for (name, value) in headers { sent.push(http.H2Field.new(name, value)) }
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(body)
+    answer(methods(), Ask { post, path: path.clone(), headers: move sent, body: move b })
+}
+
+priv fn found(headers: Vec<http.H2Field>, name: str) -> str { http.h2_text(headers, name) ?? "" }
+priv fn grpc_status(a: Answer) -> str { found(a.trailers, "grpc-status") }
+
+test "each protocol gets its own answer" {
+    provide { Echo, std.tasks.PoolTasks } {
+        let json = ask("application/json; charset=utf-8", std.bytes.of_str(JSON).view_of())
+        assert json.status == 200 && found(json.headers, "content-type") == "application/json" && json.body.view_of() == std.bytes.of_str(JSON).view_of() && json.trailers.is_empty()
+        assert ask("application/proto", BINARY).body.view_of() == BINARY
+        assert ask("application/json", b"").body.view_of() == b"{}"
+        let grpc = ask("application/grpc", b"\0\0\0\0\x03\x0a\x01x")
+        assert grpc.body.view_of() == b"\0\0\0\0\x03\x0a\x01x" && grpc_status(grpc) == "0"
+        let web = ask("application/grpc-web+proto", b"\0\0\0\0\x03\x0a\x01x")
+        assert web.body.view_of() == b"\0\0\0\0\x03\x0a\x01x\x80\0\0\0\x10grpc-status: 0\r\n" && web.trailers.is_empty()
+
+        let bad = ask("application/json", b"{\"user_name\":\"bad\"}")
+        assert bad.status == 404 && bad.body.view_of() == b"{\"code\":\"not_found\",\"message\":\"no \\\"bad\\\"\"}"
+        let bad = ask("application/grpc", b"\0\0\0\0\x05\x0a\x03bad")
+        assert bad.status == 200 && bad.body.is_empty() && grpc_status(bad) == "5"
+        let bad = ask("application/grpc-web", b"\0\0\0\0\x05\x0a\x03bad")
+        assert bad.body.is_empty() && found(bad.headers, "grpc-status") == "5"
+        // Cut and too long gRPC messages.
+        assert grpc_status(ask("application/grpc", b"\0\0\0\0\x09a")) == "3" && grpc_status(ask("application/grpc", b"")) == "3"
+        assert ask("application/json", b"[]").status == 400 && ask("application/json", b"{").status == 400 && ask("application/json", b"{\"userName\":1}").status == 400
+    }
+}
+
+test "messages may be compressed" {
+    provide { Echo, std.tasks.PoolTasks } {
+        let long = std.bytes.of_str("{\"userName\":\"${"x".repeat(2000)}\"}")
+        let packed = std.compress.gzip.compress(long)
+        let a = ask("application/json", packed, [("content-encoding", "gzip")])
+        assert found(a.headers, "content-encoding") == "gzip"
+        let plain: Vec<u8> = std.compress.gzip.decompress(a.body.view_of(), 5000)?
+        assert plain.view_of() == long.view_of()
+        // Without being asked nothing is compressed, and short replies never are.
+        let a = ask("application/json", long, [("accept-encoding", "br")])
+        assert a.body.view_of() == long.view_of() && found(a.headers, "content-encoding") == ""
+        assert ask("application/json", b"", [("accept-encoding", "br, gzip")]).body.view_of() == b"{}"
+
+        let framed = std.bytes.Bytes.new()
+        push_frame(mut framed, PACKED, std.compress.gzip.compress(b"\x0a\x01x"))
+        let a = ask("application/grpc", framed.view_of(), [("grpc-encoding", "gzip")])
+        assert a.body.view_of() == b"\0\0\0\0\x03\x0a\x01x" && found(a.headers, "grpc-encoding") == "gzip"
+        assert grpc_status(ask("application/grpc", b"\x01\0\0\0\x01z", [("grpc-encoding", "gzip")])) == "3"
+        assert ask("application/json", b"", [("content-encoding", "br")]).status == 501 && grpc_status(ask("application/grpc", b"\0\0\0\0\0", [("grpc-encoding", "br")])) == "12"
+    }
+}
+
+test "time limits and the version of the protocol are checked" {
+    provide { Echo, std.tasks.PoolTasks } {
+        for (value, status) in [("5000", 200u16), ("x", 400), ("12345678901", 400), ("-1", 400)] { assert ask("application/json", b"", [("connect-timeout-ms", value.clone())]).status == status }
+        for (value, code) in [("5S", "0"), ("500m", "0"), ("99999999H", "0"), ("5", "3"), ("5x", "3"), ("123456789S", "3"), ("1é", "3")] {
+            assert grpc_status(ask("application/grpc", b"\0\0\0\0\0", [("grpc-timeout", value.clone())])) == code
+        }
+        assert ask("application/json", b"", [("connect-protocol-version", "1")]).status == 200 && ask("application/json", b"", [("connect-protocol-version", "2")]).status == 400
+    }
+}
+
+test "requests nobody serves are refused" {
+    provide { Echo, std.tasks.PoolTasks } {
+        assert ask("application/json", b"", [], "/a.B/Other").status == 404
+        assert ask("", b"", [], "/a.B/Echo", false).status == 405
+        assert ask("text/plain", b"").status == 415
+    }
+}

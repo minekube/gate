@@ -1,0 +1,98 @@
+namespace gate.connect
+
+priv const TODAY: i64 = 1785492000
+
+priv fn seed() -> [u8; 32] { std.crypto.sha256("connect-bedrock-principal-v2-test-only") }
+
+priv fn trust() -> Trust {
+    Trust { issuer: "minekube-connect-test", domain: "urn:minekube:connect:test:corpus-v2", audience: "urn:minekube:connect:test:bedrock-principal:v2", keys: [Key { id: "connect-v2-test", key: std.crypto.ed25519_public(seed()) }] }
+}
+
+priv fn session(jws: str) -> Session {
+    Session { id: "session-test", bedrock: true, endpoint: "endpoint-test", organization: "organization-test", nonce: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], source_protocol: 776, policy: 7, principal: std.bytes.of_str(jws) }
+}
+
+/// What the check says, or `OK`.
+priv fn verdict(s: Session, now: i64) -> str {
+    let _ = verify_principal(trust(), s, mut Seen {}, now) catch { e => return e.why }
+    "OK"
+}
+
+/// Signs `header` and `claims` again with `from` replaced.
+priv fn changed(jws: str, from: str, to: str) -> str fails { Flaw } {
+    let parts: Vec<str> = [p.clone() for p in jws.split(".")]
+    let head = std.enc.base64_str((std.text.from_utf8(unbase64(parts[0])?) catch { _ => fail Flaw {} }).replace(from, to), .UrlNoPad)
+    let body = std.enc.base64_str((std.text.from_utf8(unbase64(parts[1])?) catch { _ => fail Flaw {} }).replace(from, to), .UrlNoPad)
+    "$head.$body.${std.enc.base64_str(std.crypto.ed25519_sign_bytes(seed(), "$head.$body"), .UrlNoPad)}"
+}
+
+test "signed principals are checked as in Go" {
+    provide { std.sys.Host } {
+        let vectors = std.json.Value.parse(std.sys.Fs.read_text("pkg/connect/testdata/principal-v2.json")?)?
+        assert vectors.len() == 6
+        let jws: Vec<str> = []
+        for i in 0..vectors.len() {
+            let .Some(v) = vectors.at_view(i) else { break }
+            jws.push(text(v, "compact_jws")?)
+            let s = session(jws[i])
+            s.policy = number(part(v, "trusted_context")?, "policy_revision")?
+            assert verdict(s, number(v, "verification_time_unix")?) == text(v, "expected_error")?
+            if text(v, "expected_error")? == "OK" {
+                let want = part(v, "expected_principal")?
+                let seen = Seen {}
+                let .Ok(p) = (try verify_principal(trust(), s, mut seen, TODAY)) else { assert false; return }
+                assert p.id.dashed() == text(want, "effective_uuid")? && p.name == text(want, "effective_name")? && p.properties.is_empty()
+                let .Err(e) = (try verify_principal(trust(), s, mut seen, TODAY)) else { assert false; return }
+                assert e.why == "REPLAY"
+            }
+        }
+
+        // The cases of Go's verifier_test.go, made from the two good principals.
+        let at = "\"iat\":1785492000"
+        let from = "\"nbf\":1785492000"
+        let to = "\"exp\":1785492030"
+        for (linked, old, new, want) in [
+            (false, "00000000-0000-0000-0000-000000000001", "{00000000-0000-0000-0000-000000000001}", "IDENTITY"),
+            (true, "123e4567-e89b", "123E4567-E89B", "LINK"),
+            (true, "JavaOne", "Java-One", "LINK"),
+            (true, "JavaOne", "JavaOneJavaOneJav", "LINK"),
+            (true, "\"record-test-1\"", "\"\"", "LINK"),
+            (true, "1785491995", "-1", "LINK"),
+            (true, "1785491995", "1785491994", "LINK"),
+            (true, "1785491995", "1785492005", "OK"),
+            (true, "1785491995", "1785492006", "LINK"),
+            (true, "bedrock_linked_java", "bedrock_xuid", "LINK"),
+            (false, "bedrock_xuid", "bedrock_linked_java", "LINK"),
+            (false, "\"bedrock\"", "\"java\"", "BINDING_MISMATCH"),
+            (false, "\"source_protocol_version\":776", "\"source_protocol_version\":0", "BINDING_MISMATCH"),
+            (false, "endpoint-test", "other", "BINDING_MISMATCH"),
+            (false, "minekube-connect-test", "other", "TRUST"),
+            (false, "corpus-v2", "corpus-v3", "TRUST"),
+            (false, "connect-v2-test", "connect-v3-test", "TRUST"),
+            (false, "AAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAA", "MALFORMED"),
+            (false, "AAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAA==", "MALFORMED"),
+            (false, "AQEBAQEBAQEBAQEBAQEBAQ", "AAAAAAAAAAAAAAAAAAAAA+", "MALFORMED"),
+            (false, "\"version\":2", "\"version\":2,\"version\":2", "MALFORMED"),
+            (false, "\"version\":2", "\"version\":2,\"more\":2", "MALFORMED"),
+            (false, "\"version\":2", "\"version\":2.0", "MALFORMED"),
+            (false, "\"version\":2", "\"version\":3", "IDENTITY"),
+            (false, "BedrockOne", "Bedrock\\ud800", "MALFORMED"),
+            (false, "BedrockOne", "Bedrock\\u0000", "MALFORMED"),
+            (false, "\"canonical_xuid\":\"1\"", "\"canonical_xuid\":\"01\"", "IDENTITY"),
+            (false, "EdDSA", "none", "MALFORMED"),
+            (false, at.clone(), "\"iat\":1785492006", "TIME"),
+            (false, at, "\"iat\":1785492005", "OK"),
+            (false, from, "\"nbf\":1785492001", "TIME"),
+            (false, to, "\"exp\":1785492031", "TIME"),
+        ] {
+            assert verdict(session(changed(jws[if linked { 1 } else { 0 }], old, new)?), TODAY) == want
+        }
+        assert verdict(session(jws[0]), TODAY + 35) == "OK" && verdict(session(jws[0]), TODAY + 36) == "TIME"
+        assert verdict(session("a.b"), TODAY) == "MALFORMED" && verdict(session(""), TODAY) == "MALFORMED"
+    }
+}
+
+test "a trusted key is 32 bytes in base64 for URLs" {
+    assert Key.parse("a", "diQm8c6MI-Zwn1nie8hq4wqf3mYLuI96uJBC6NHCTDg") == .Some(Key { id: "a", key: std.crypto.ed25519_public(seed()) })
+    assert Key.parse("a", "diQm8c6MI-Zwn1nie8hq4wqf3mYLuI96uJBC6NHCTDg=").is_none() && Key.parse("a", "AAAA").is_none()
+}

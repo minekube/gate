@@ -1,0 +1,181 @@
+namespace ink
+
+/// How a translation says where its values go.
+@derive(Copy, Eq, Show)
+pub enum Wording {
+    /// `%s` and `%2$s`, like Minecraft's language files.
+    Game,
+    /// `{0}` and `{1}`, like Java's message bundles.
+    Braces,
+    /// MiniMessage with `<arg:0>` and `<arg:1>`.
+    Mini,
+}
+
+priv struct Entry { says: str, how: Wording }
+
+/// Texts by language and key, for translating on this side of the connection.
+pub struct Translations {
+    /// The language to fall back to, such as `en_us`.
+    pub default: str = "en_us",
+    priv entries: Map<str, Entry> = Map.new(),
+}
+
+/// A language as clients call it: `de-DE` becomes `de_de`.
+priv fn language(s: str) -> str { std.text.ascii_lower_str(s).replace("-", "_") }
+
+pub fn Translations.set(mut b: Translations, lang: str, key: str, says: str, how: Wording) {
+    let _ = b.entries.insert("${language(lang)} $key", Entry { says: says.clone(), how })
+}
+
+/// Takes in a language file: a JSON object of texts by key.
+pub fn Translations.load(mut b: Translations, lang: str, json: str, how: Wording) fails { Error } {
+    let t = ink.nbt.Tag.from_json(json) catch { _ => fail Error.BadJson }
+    let .Compound(fields) = move t else { fail Error.BadJson }
+    for f in fields { if f.value is .Str(says) { b.set(lang, f.name, says, how) } }
+}
+
+/// What the key says in a language, in its parent such as `de`, or in the default one.
+priv fn Translations.find(b: Translations, lang: str, key: str) -> Option<Entry> {
+    let wanted = language(lang)
+    let parent = if (try wanted.find("_")) is .Ok(i) { wanted[0..i].clone() } else { wanted.clone() }
+    for l in [wanted, parent, language(b.default)] {
+        if b.entries.get_view("$l $key") is .Some(e) { return .Some(Entry { says: e.says.clone(), how: e.how }) }
+    }
+    .None
+}
+
+/// Puts the texts of a language in place of all keys there is a translation for. The client
+/// translates the rest itself.
+pub fn Text.translated(t: Text, with: Translations, lang: str) -> Text { t.translated_as(with, lang, .{}) }
+
+/// Like `translated`, with tags of your own for translations in MiniMessage.
+pub fn Text.translated_as(t: Text, with: Translations, lang: str, how: Mini) -> Text {
+    let out = Text { content: t.content.clone(), style: t.style.clone() }
+    if t.style.hover is .Some(h) { if h is .Text(x) { out.style.hover = .Some(.Text(Box.new(x.view().translated_as(with, lang, how)))) } }
+    if t.content is .Translate { key, fallback, with: args } {
+        let said: Vec<Arg> = []
+        for a in args { said.push(if a is .Text(x) { Arg.Text(x.translated_as(with, lang, how)) } else { a.clone() }) }
+        if with.find(lang, key) is .Some(e) {
+            out.content = .Plain("")
+            match e.how {
+                .Game => out.children = fill_game(e.says, said),
+                .Braces => out.children = fill_braces(e.says, said),
+                .Mini => out.children.push(mini_by(e.says, how) { name, args =>
+                    if (name == "arg" || name == "argument") && args.len() == 1 {
+                        let i = whole_of(args[0])?
+                        if i >= 0 && i.to_u64() < said.len() { Option.Some(Tag.Text(said[i.to_u64()].to_text())) } else { Option.None }
+                    } else {
+                        Option.None
+                    }
+                }),
+            }
+        } else {
+            out.content = .Translate { key: key.clone(), fallback: fallback.clone(), with: move said }
+        }
+    }
+    for c in t.children { out.children.push(c.translated_as(with, lang, how)) }
+    move out
+}
+
+pub fn Arg.to_text(a: Arg) -> Text {
+    match a {
+        .Text(t) => t.clone(),
+        .Int(v) => text("$v"),
+        .Float(v) => text("$v"),
+        .Bool(v) => text("$v"),
+    }
+}
+
+/// Text that is put together from pieces.
+priv struct Pieces { out: Vec<Text> = [], plain: str = "" }
+
+priv fn Pieces.arg(mut p: Pieces, args: [Arg], i: u64, raw: str) {
+    if i >= args.len() {
+        p.plain.push(raw)
+        return
+    }
+    p.end()
+    p.out.push(args[i].to_text())
+}
+
+priv fn Pieces.end(mut p: Pieces) {
+    if !p.plain.is_empty() { p.out.push(text(p.plain)) }
+    p.plain = ""
+}
+
+priv fn digits(s: str, from: u64) -> u64 {
+    let end = from
+    while end < s.len() && s.byte(end) >= '0' && s.byte(end) <= '9' { end += 1 }
+    end
+}
+
+priv fn fill_game(s: str, args: [Arg]) -> Vec<Text> {
+    let p = Pieces {}
+    let next = 0u64
+    let from = 0u64
+    while (try s.find_from("%", from)) is .Ok(at) {
+        p.plain.push(s[from..at])
+        let end = digits(s, at + 1)
+        let index: Option<u64> = .None
+        if end > at + 1 && end < s.len() && s.byte(end) == '$' {
+            index = (try std.num.parse_u64(s[at + 1..end])).ok()
+            end += 1
+        } else {
+            end = at + 1
+        }
+        if end >= s.len() {
+            p.plain.push(s[at..s.len()])
+            from = s.len()
+            break
+        }
+        from = end + 1
+        if s.byte(end) == '%' {
+            p.plain.push("%")
+        } else if s.byte(end) != 's' && s.byte(end) != 'd' {
+            p.plain.push("%")
+            from = at + 1
+        } else if index is .Some(i) {
+            p.arg(args, if i == 0 { args.len() } else { i - 1 }, s[at..from])
+        } else {
+            p.arg(args, next, s[at..from])
+            next += 1
+        }
+    }
+    p.plain.push(s[from..s.len()])
+    p.end()
+    move p.out
+}
+
+priv fn fill_braces(s: str, args: [Arg]) -> Vec<Text> {
+    let p = Pieces {}
+    let quoted = false
+    let i = 0u64
+    let from = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\'' {
+            p.plain.push(s[from..i])
+            if i + 1 < s.len() && s.byte(i + 1) == '\'' {
+                p.plain.push("'")
+                i += 1
+            } else {
+                quoted = !quoted
+            }
+            from = i + 1
+        } else if b == '{' && !quoted {
+            let end = digits(s, i + 1)
+            // `{0,number}` and the like are written like `{0}`.
+            let close = s.find_from("}", end) catch { _ => s.len() }
+            if end > i + 1 && close < s.len() && (close == end || s.byte(end) == ',') {
+                p.plain.push(s[from..i])
+                p.arg(args, std.num.parse_u64(s[i + 1..end]) ?? args.len(), s[i..close + 1])
+                i = close
+                from = close + 1
+            }
+        }
+        i += 1
+    }
+    p.plain.push(s[from..s.len()])
+    p.end()
+    move p.out
+}

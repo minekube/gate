@@ -1,0 +1,67 @@
+namespace ink
+
+/// What a click on the text does.
+@derive(Eq, Show)
+pub enum Click {
+    OpenUrl(str),
+    /// Clients take this from themselves only, never from a server.
+    OpenFile(str),
+    /// Runs a command, or says a message before 1.19.1.
+    Run(str),
+    /// Puts text into the chat box.
+    Suggest(str),
+    /// Turns to a page of the book the text is in, counted from 1.
+    Page(i32),
+    Copy(str),
+    /// Opens a dialog, by its name or its whole description. From 1.21.6 on.
+    Dialog(ink.nbt.Tag),
+    /// Sends the server an id with any data. From 1.21.6 on.
+    Custom { id: str, payload: Option<ink.nbt.Tag> },
+}
+
+/// What is shown while the mouse is over the text.
+@derive(Eq, Show)
+pub enum Hover {
+    Text(Box<Text>),
+    Item(Item),
+    Entity(Entity),
+    /// An achievement, up to 1.11.
+    Achievement(str),
+}
+
+/// The tooltip of an item.
+@derive(Eq, Show)
+pub struct Item {
+    pub id: str,
+    pub count: i32 = 1,
+    /// The item's NBT as text, which clients before 1.20.5 read.
+    pub tag: Option<str> = .None,
+    /// The item's components by name, which clients from 1.20.5 on read.
+    pub components: Vec<ItemPart> = [],
+}
+
+@derive(Eq, Show)
+pub struct ItemPart {
+    pub name: str,
+    /// Nothing takes the component away from the item.
+    pub value: Option<ink.nbt.Tag>,
+}
+
+/// The tooltip of an entity.
+@derive(Eq, Show)
+pub struct Entity { pub kind: str, pub id: Uuid, pub name: Option<Box<Text>> = .None }
+
+pub fn item(id: str) -> Item { Item { id: full_key(id) } }
+pub fn Item.count(move i: Item, n: i32) -> Item { Item { count: n, ..i } }
+pub fn Item.tag(move i: Item, snbt: str) -> Item { Item { tag: .Some(snbt.clone()), ..i } }
+pub fn Item.with(move i: Item, name: str, move value: ink.nbt.Tag) -> Item {
+    i.components.push(ItemPart { name: full_key(name), value: .Some(move value) })
+    move i
+}
+pub fn Item.without(move i: Item, name: str) -> Item {
+    i.components.push(ItemPart { name: full_key(name), value: .None })
+    move i
+}
+
+pub fn entity(kind: str, id: Uuid) -> Entity { Entity { kind: full_key(kind), id } }
+pub fn Entity.named(move e: Entity, move name: Text) -> Entity { Entity { name: .Some(Box.new(move name)), ..e } }

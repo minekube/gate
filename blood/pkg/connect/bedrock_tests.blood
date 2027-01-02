@@ -1,0 +1,118 @@
+/// The vectors in `testdata` are those of the Go proxy and of the Go module `connect`.
+namespace gate.connect
+
+priv const NOW: i64 = 1783260000000
+
+priv fn key(standard: str) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    let raw: Vec<u8> = std.enc.base64_decode_vec(standard, .Standard) catch { _ => [] }
+    for i in 0..raw.len() { if i < 32 { out[i] = raw[i] } }
+    out
+}
+
+priv fn published() -> Vec<[u8; 32]> { [key("EvLQyZOnKxAUFaKqU2AhyOLXzPL6cHBNZjqwiLPxQy4=")] }
+
+/// A session as the network proposes it with the envelope of the vector `name`.
+priv fn proposed(vectors: std.json.Value, name: str) -> Session {
+    let org = if name.contains("orgless") { "" } else { "org-id" }
+    let s = Session { id: "session-id", bedrock: true, profile: .Some(Claimed { id: "cafc7598-0ef3-527f-8f28-60af2d9ca6bc", name: "_BedrockFox" }) }
+    if name.contains("linked-java") { s.profile = .Some(Claimed { id: "c66dfcbc-4bd2-4a29-8c76-eadf80faa08a", name: "roboflax2" }) }
+    for i in 0..vectors.len() {
+        let .Some(v) = vectors.at_view(i) else { break }
+        if (text(v, "name") ?? "") != name { continue }
+        let envelope = text(v, "envelope") ?? ""
+        let p = s.profile ?? Claimed {}
+        p.properties = [
+            gate.proto.login.Property { name: ENVELOPE, value: envelope },
+            gate.proto.login.Property { name: SCOPE, value: "{\"endpoint_id\":\"endpoint-id\",\"endpoint_org_id\":\"$org\"}" },
+            gate.proto.login.Property { name: "textures", value: "abc" },
+        ]
+        s.profile = .Some(p)
+    }
+    s
+}
+
+priv fn check(s: Session, mut seen: Seen, now: i64) -> Option<gate.proxy.Profile> {
+    let signed: Option<(str, str)> = signed_identity(s) catch { _ => return .None }
+    let .Some((envelope, scope)) = signed else { return .None }
+    let p: Option<gate.proxy.Profile> = try identify(s, envelope, scope, "fixture-endpoint", published(), mut seen, now)
+    p
+}
+
+test "the network's signed identities are checked as in Go" {
+    provide { std.sys.Host } {
+        let vectors = std.json.Value.parse(std.sys.Fs.read_text("pkg/connect/testdata/identity-v1.json")?)?
+        assert vectors.len() == 23
+        for i in 0..vectors.len() {
+            let .Some(v) = vectors.at_view(i) else { break }
+            let name = text(v, "name")?
+            let s = proposed(vectors, name)
+            let seen = Seen {}
+            let p = check(s, mut seen, NOW)
+            assert p.is_some() == text(v, "expected")?.starts_with("valid_")
+            // Nobody can use one twice.
+            if p.is_some() { assert check(s, mut seen, NOW).is_none() }
+        }
+
+        let good = proposed(vectors, "bedrock-xuid-valid")
+        let .Some(p) = check(good, mut Seen {}, NOW) else { assert false; return }
+        assert p.name == "_BedrockFox" && p.properties.len() == 1 && p.properties[0].name == "textures"
+        let .Some(java) = check(proposed(vectors, "bedrock-linked-java-trusted-policy-valid"), mut Seen {}, NOW) else { assert false; return }
+        assert java.name == "RoboFlax2" && java.id.dashed() == "c66dfcbc-4bd2-4a29-8c76-eadf80faa08a"
+
+        assert check(good, mut Seen {}, NOW + 300_000).is_none()
+        let s = good.clone()
+        s.id = "another-session"
+        assert check(s, mut Seen {}, NOW).is_none()
+        s = good.clone()
+        s.bedrock = false
+        assert (try signed_identity(s)).is_err()
+        s = good.clone()
+        s.passthrough = true
+        assert (try signed_identity(s)).is_err()
+        s = good.clone()
+        s.principal = [1]
+        assert (try signed_identity(s)).is_err()
+        for (from, to) in [("cafc7598", "00000000"), ("_BedrockFox", "")] {
+            s = good.clone()
+            let q = s.profile ?? Claimed {}
+            q.id = q.id.replace(from, to)
+            q.name = q.name.replace(from, to)
+            s.profile = .Some(q)
+            assert check(s, mut Seen {}, NOW).is_none()
+        }
+        for (from, to) in [("BedrockFox", "OtherPlayer"), ("\"version\":1", "\"version\":1,\"version\":1"), ("\"org_id\":\"org-id\"", "\"org_id\":null"), (",\"org_id\":\"org-id\"", ""), ("\"endpoint_org_id\":\"org-id\"", "\"endpoint_org_id\":null"), ("\"endpoint_org_id\":\"org-id\"", "\"endpoint_org_id\":\"no\",\"endpoint_org_id\":\"org-id\"")] {
+            s = good.clone()
+            let q = s.profile ?? Claimed {}
+            for x in mut q.properties { x.value = x.value.replace(from, to) }
+            s.profile = .Some(q)
+            assert check(s, mut Seen {}, NOW).is_none()
+        }
+        for drop in [0u64, 1] {
+            s = good.clone()
+            let q = s.profile ?? Claimed {}
+            let _ = q.properties.remove(drop)?
+            s.profile = .Some(q)
+            assert (try signed_identity(s)).is_err()
+        }
+        assert signed_identity(Session { id: "java" })?.is_none()
+    }
+}
+
+test "published keys are read" {
+    let current = "EvLQyZOnKxAUFaKqU2AhyOLXzPL6cHBNZjqwiLPxQy4="
+    let head = "{\"issuer\":\"minekube-connect\",\"algorithm\":\"Ed25519\",\"current_public_key\":\"$current\""
+    let (keys, age) = read_keys("$head,\"previous_public_keys\":[\"$current\"],\"cache_max_age_seconds\":10}")?
+    assert keys.len() == 2 && age == 10
+    let (one, longest) = read_keys("$head,\"cache_max_age_seconds\":9999}")?
+    assert one.len() == 1 && longest == 300
+    for bad in ["{\"issuer\":\"other\",\"algorithm\":\"Ed25519\"}", "{\"issuer\":\"minekube-connect\",\"algorithm\":\"RSA\"}", "$head,\"previous_public_keys\":[\"bad\"]}", "x"] {
+        assert (try read_keys(bad)).is_err()
+    }
+}
+
+test "what was seen is refused until it expires" {
+    let s = Seen {}
+    assert s.use("a", 1, 10, 2) is .First && s.use("a", 9, 20, 2) is .Again && s.use("b", 1, 10, 2) is .First
+    assert s.use("c", 1, 10, 2) is .Full && s.use("a", 10, 20, 2) is .First
+}

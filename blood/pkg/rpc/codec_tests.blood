@@ -1,0 +1,8 @@
+namespace gate.rpc
+
+test "64-bit numbers are text in JSON and whole on the wire" {
+    let out = std.bytes.Bytes.new()
+    encode([Field { number: 1, name: "xuid", kind: .Long }], std.json.Value.parse(r#"{"xuid":"2535428197086765"}"#)?, mut out)
+    // 8 bytes of 7 bits each hold it.
+    assert out.view_of() == [8u8, 0xad, 0xec, 0xa9, 0x88, 0xd6, 0xbe, 0xc0, 0x04]
+}

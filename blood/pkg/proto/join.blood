@@ -1,0 +1,138 @@
+/// What a server switch before 1.20.2 needs: a respawn built from the new server's join packet.
+namespace gate.proto.join
+
+priv const MAX_NBT_DEPTH: u64 = 512
+priv const MAX_LEVELS: i32 = 4096
+
+/// Skips one NBT value with its root tag. Before 1.20.2 the root also has a name.
+pub fn skip_nbt(mut r: gate.proto.wire.Reader, protocol: i32) fails { gate.proto.wire.Error } {
+    let kind = r.u8()?
+    if kind == 0 { return }
+    if protocol < gate.proto.ids.V1_20_2 { r.skip(r.u16()?.to_u64())? }
+    skip_tag(mut r, kind, 0)?
+}
+
+priv fn length(mut r: gate.proto.wire.Reader) -> u64 fails { gate.proto.wire.Error } {
+    let n = r.i32()?
+    if n < 0 { fail .BadLength }
+    n.to_u64()
+}
+
+priv fn skip_tag(mut r: gate.proto.wire.Reader, kind: u8, depth: u64) fails { gate.proto.wire.Error } {
+    if depth > MAX_NBT_DEPTH { fail .BadLength }
+    match kind {
+        0 => {},
+        1 => r.skip(1)?,
+        2 => r.skip(2)?,
+        3 | 5 => r.skip(4)?,
+        4 | 6 => r.skip(8)?,
+        7 => r.skip(length(mut r)?)?,
+        8 => r.skip(r.u16()?.to_u64())?,
+        9 => {
+            let of = r.u8()?
+            let n = length(mut r)?
+            // Every other element takes at least a byte, so a lying count runs out of data.
+            if of == 0 && n > 0 { fail .BadLength }
+            for _ in 0..n { skip_tag(mut r, of, depth + 1)? }
+        },
+        10 => {
+            while true {
+                let inner = r.u8()?
+                if inner == 0 { break }
+                r.skip(r.u16()?.to_u64())?
+                skip_tag(mut r, inner, depth + 1)?
+            }
+        },
+        11 => r.skip(length(mut r)? * 4)?,
+        12 => r.skip(length(mut r)? * 8)?,
+        _ => fail .BadLength,
+    }
+}
+
+pub struct Switch {
+    /// The join packet's data, changed where the client would otherwise not reload the world.
+    pub join: Vec<u8>,
+    pub respawn: std.bytes.Bytes,
+}
+
+priv fn put_dimension(mut out: std.bytes.Bytes, d: i32) { out.push_u32_be(d.to_u32()) }
+
+/// Builds both packets from the data of a join packet. Only for versions before 1.20.2: later
+/// ones switch through the configuration state.
+pub fn switch_from(data: [u8], protocol: i32) -> Switch fails { gate.proto.wire.Error } {
+    if protocol < gate.proto.ids.V1_16 { legacy(data, protocol)? } else { modern(data, protocol)? }
+}
+
+priv fn legacy(data: [u8], protocol: i32) -> Switch fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(data)
+    let join: Vec<u8> = data.to_vec()
+    let _ = r.i32()?
+    let gamemode = r.u8()? & 0xf7
+    let wide = protocol >= gate.proto.ids.V1_9_1
+    let at = r.position()
+    let dimension: i32 = if wide { r.i32()? } else { r.i8()? }
+    let difficulty: u8 = if protocol <= gate.proto.ids.V1_13_2 { r.u8()? } else { 0 }
+    let seed: i64 = if protocol >= gate.proto.ids.V1_15 { r.i64()? } else { 0 }
+    let _ = r.u8()?
+    let level_type = r.str(16)?
+
+    // The client only loads a new world when the dimension changes, so join another one first.
+    let other: u8 = if dimension == 0 { 0xff } else { 0 }
+    for i in 0..(if wide { 4u64 } else { 1 }) { join[at + i] = other }
+
+    let out = std.bytes.Bytes.new()
+    put_dimension(mut out, dimension)
+    if protocol <= gate.proto.ids.V1_13_2 { out.push_byte(difficulty) }
+    if protocol >= gate.proto.ids.V1_15 { out.push_u64_be(seed.to_u64()) }
+    out.push_byte(gamemode)
+    gate.proto.wire.put_str(mut out, level_type)
+    Switch { join: move join, respawn: move out }
+}
+
+priv fn modern(data: [u8], protocol: i32) -> Switch fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(data)
+    let _ = r.i32()?
+    let split = protocol >= gate.proto.ids.V1_16_2
+    if split { let _ = r.bool()? }
+    let gamemode = r.u8()?
+    if !split { gamemode = gamemode & 0xf7 }
+    let previous = r.u8()?
+    let levels = r.varint()?
+    if levels < 0 || levels > MAX_LEVELS { fail .BadLength }
+    for _ in 0..levels { let _ = r.str(gate.proto.wire.MAX_STRING)? }
+    skip_nbt(mut r, protocol)?
+
+    let out = std.bytes.Bytes.new()
+    // The dimension (as NBT or an identifier) and the level name are the same bytes in both packets.
+    let from = r.position()
+    if split && protocol < gate.proto.ids.V1_19 { skip_nbt(mut r, protocol)? } else { let _ = r.str(gate.proto.wire.MAX_STRING)? }
+    let _ = r.str(gate.proto.wire.MAX_STRING)?
+    // The world seed follows in both.
+    let _ = r.i64()?
+    out.push_bytes(data[from..r.position()])
+
+    if split { let _ = r.varint()? } else { let _ = r.u8()? }
+    let _ = r.varint()?
+    if protocol >= gate.proto.ids.V1_18 { let _ = r.varint()? }
+    let _ = r.bool()?
+    let _ = r.bool()?
+    let debug = r.bool()?
+    let flat = r.bool()?
+
+    out.push_byte(gamemode)
+    out.push_byte(previous)
+    gate.proto.wire.put_bool(mut out, debug)
+    gate.proto.wire.put_bool(mut out, flat)
+    // Nothing of the old player's attributes or metadata is kept.
+    out.push_byte(0)
+    if protocol >= gate.proto.ids.V1_19 {
+        let death = r.position()
+        if r.bool()? {
+            let _ = r.str(gate.proto.wire.MAX_STRING)?
+            let _ = r.i64()?
+        }
+        if protocol >= gate.proto.ids.V1_20 { let _ = r.varint()? }
+        out.push_bytes(data[death..r.position()])
+    }
+    Switch { join: data.to_vec(), respawn: move out }
+}

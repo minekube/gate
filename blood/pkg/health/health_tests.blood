@@ -1,0 +1,16 @@
+namespace gate.health
+
+priv fn status(path: str, request: str) -> str needs { gate.rpc.Methods } {
+    let q = std.json.Value.parse(request) catch { _ => return "bad request" }
+    gate.rpc.Methods.call(path, q, gate.rpc.Caller {}) catch { e => e.message.clone() }
+}
+
+test "only the server as a whole is known" {
+    provide { Health } {
+        assert status(CHECK, "{}") == "{\"status\":\"SERVING\"}"
+        assert status(CHECK, "{\"service\":\"x\"}") == "unknown service"
+        assert status(WATCH, "{}") == "{\"status\":\"SERVING\"}"
+        assert status(WATCH, "{\"service\":\"x\"}") == "{\"status\":\"SERVICE_UNKNOWN\"}"
+        assert status(LIST, "{}") == "{\"statuses\":{\"\":{\"status\":\"SERVING\"}}}"
+    }
+}

@@ -1,0 +1,67 @@
+/// What the config takes from outside its text: icon files and secrets.
+namespace gate.config
+
+priv const URL: str = "data:image/"
+priv const MAX_ICON: u64 = 16777216
+priv const PNG: [u8; 8] = [0x89, 'P', 'N', 'G', 13, 10, 26, 10]
+priv const ICON_SIZE: u32 = 64
+
+/// Secrets kept out of the config file. They win over those in it. `connect` is the token of the
+/// Connect endpoint.
+pub struct Secrets { pub velocity: str = "", pub bungee_guard: str = "", pub connect: Option<str> = .None }
+
+/// The text of the config file at `path`. Gate reads YAML and JSON, and goes by the ending.
+pub fn read(path: str) -> str needs { std.sys.Fs } fails { BadConfig } {
+    let json = path.ends_with(".json")
+    if !json && !path.ends_with(".yml") && !path.ends_with(".yaml") { fail BadConfig { why: "unsupported config file format, use .yml, .yaml or .json" } }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail BadConfig { why: if kind == .NotFound { "no such file or directory" } else { "$kind" } },
+        std.Malformed { .. } => fail BadConfig { why: "not UTF-8 text" },
+    }
+    if json { let _ = std.json.Value.parse(text) catch { _ => fail BadConfig { why: "no valid JSON" } } }
+    text
+}
+
+/// `parse`, with `secrets` and with the icon files the text names in place of their paths.
+pub fn load(text: str, secrets: Secrets) -> Settings needs { std.sys.Fs } fails { BadConfig } {
+    let s = parse(text)?
+    let secret = match s.proxy.forwarding { .Velocity => secrets.velocity.clone(), .BungeeGuard => secrets.bungee_guard.clone(), _ => "" }
+    if !secret.is_empty() { s.proxy.forwarding_secret = secret }
+    // Lite does not forward, so it needs none.
+    if s.proxy.routes.is_empty() && (s.proxy.forwarding == .Velocity || s.proxy.forwarding == .BungeeGuard) && s.proxy.forwarding_secret.is_empty() {
+        fail invalid(["java: Forwarding mode ${if s.proxy.forwarding == .Velocity { "velocity" } else { "bungeeguard" }} needs a secret"], s.warnings)
+    }
+    if s.bedrock is .Some(b) { s.warnings.append_cloned(key_file(b, !s.proxy.floodgate_servers.is_empty(), s.warnings)?) }
+    s.proxy.favicon = icon(s.proxy.favicon)?
+    for i in 0..s.proxy.routes.len() {
+        if s.proxy.routes[i].fallback is .Some(f) {
+            let status = f.clone()
+            status.favicon = icon(status.favicon)?
+            s.proxy.routes[i].fallback = .Some(status)
+        }
+    }
+    s
+}
+
+/// The icon as the data URL that clients take. Like Gate, it reads PNG and JPEG files and makes
+/// those above 64x64 smaller.
+priv fn icon(value: str) -> str needs { std.sys.Fs } fails { BadConfig } {
+    if value.is_empty() || value.starts_with(URL) { return value.clone() }
+    let raw: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(value, MAX_ICON)
+    let .Some(file) = raw else { fail BadConfig { why: "favicon: cannot read the file $value" } }
+    let bytes = file.view_of()
+    let is_png = bytes.starts_with(PNG)
+    if !is_png && !bytes.starts_with([0xff, 0xd8]) { fail BadConfig { why: "favicon: $value is neither a PNG nor a JPEG file" } }
+    let picture = image.decode(bytes, image.Caps {}) catch { e => fail BadConfig { why: "favicon: cannot decode $value: $e" } }
+    let large = picture.w > ICON_SIZE || picture.h > ICON_SIZE
+    if is_png && !large { return data_url(bytes) }
+    let png = small_png(picture, large) catch { e => fail BadConfig { why: "favicon: cannot convert $value: $e" } }
+    data_url(png)
+}
+
+priv fn small_png(picture: image.Image, large: bool) -> Vec<u8> fails { image.Error } {
+    if !large { return image.png_encode(picture)? }
+    image.png_encode(image.resample(picture, ICON_SIZE, ICON_SIZE, .Nearest)?)?
+}
+
+priv fn data_url(png: [u8]) -> str { "data:image/png;base64,${std.enc.base64_str(png, std.enc.Base64.Standard)}" }

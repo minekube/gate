@@ -1,0 +1,33 @@
+namespace gate.proxy
+
+priv fn shown(h: Header) -> str {
+    match h {
+        .Partial => "partial",
+        .Absent => "absent",
+        .Invalid => "invalid",
+        .Present { size, address, port } => "$size $address $port",
+    }
+}
+
+test "PROXY headers are read in both versions" {
+    let v1 = b"PROXY TCP4 203.0.113.7 10.0.0.1 56324 25565\r\nrest"
+    assert shown(read_header(v1)) == "45 203.0.113.7 56324"
+    for i in 1..45u64 { assert shown(read_header(v1[0..i])) == "partial" }
+    assert shown(read_header(b"PROXY UNKNOWN\r\n")) == "15  0"
+    assert shown(read_header(b"PROXY TCP4 nonsense\r\n")) == "invalid"
+    assert shown(read_header([16u8, 0, 47])) == "absent"
+    let out = std.bytes.Bytes.new()
+    put_header(mut out, std.sys.SocketAddr.parse("203.0.113.7:4000")?, std.sys.SocketAddr.parse("10.0.0.1:25565")?)
+    assert out.len() == 28 && shown(read_header(out.view_of())) == "28 203.0.113.7 4000"
+    for i in 1..28u64 { assert shown(read_header(out.view_range(0, i))) == "partial" }
+    out.clear()
+    put_header(mut out, std.sys.SocketAddr.parse("203.0.113.7:4000")?, std.sys.SocketAddr.parse("[2001:db8::1]:25565")?)
+    assert out.len() == 52
+}
+
+test "trusted networks" {
+    let nets: Vec<str> = []
+    for n in TRUSTED_PROXIES { nets.push(n.clone()) }
+    for yes in ["127.0.0.1", "10.1.2.3", "172.31.0.1", "192.168.1.1", "::1", "fdaa::1"] { assert in_networks(yes, nets) }
+    for no in ["8.8.8.8", "172.32.0.1", "2001:db8::1", "", "x"] { assert !in_networks(no, nets) }
+}

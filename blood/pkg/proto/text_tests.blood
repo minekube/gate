@@ -1,0 +1,20 @@
+namespace gate.proto.text
+
+test "components of any version are read" {
+    let t = ink.text("a").color(ink.RED).append(ink.text("b").bold())
+    for p in [47i32, 340, 764, 765, 770, 779] {
+        let b = std.bytes.Bytes.new()
+        t.encode(mut b, p)
+        b.push_byte(9)
+        let r = gate.proto.wire.Reader.new(b.view_of())
+        assert read(mut r, p)? == t
+        assert r.left() == 1
+    }
+}
+
+test "what is no component is shown as it came" {
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_str(mut b, "Server closed")
+    let r = gate.proto.wire.Reader.new(b.view_of())
+    assert read_json(mut r)? == ink.text("Server closed")
+}

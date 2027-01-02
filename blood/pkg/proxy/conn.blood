@@ -1,0 +1,164 @@
+/// One Minecraft connection's codec state and buffers, without its socket.
+namespace gate.proxy
+
+priv const READ_BYTES: u64 = 65536
+/// Reading from one side stops while the other still has this much to send.
+priv const HIGH_WATER: u64 = 1048576
+
+struct Conn {
+    rx: gate.proto.frame.Decoder,
+    tx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    sent: u64 = 0,
+    protocol: i32 = gate.proto.ids.MIN,
+    /// What arrives belongs to `state`. While the other side is still on its way there, what leaves
+    /// belongs to `sends`.
+    state: gate.proto.ids.State = gate.proto.ids.State.Handshake,
+    sends: gate.proto.ids.State = gate.proto.ids.State.Handshake,
+    /// Which packets arrive here: a client sends server bound ones.
+    side: gate.proto.ids.Side,
+    kinds: gate.proto.ids.Table,
+    threshold: i32 = -1,
+    /// The compression level, or `-1` for the usual one.
+    level: i32 = -1,
+    /// Decrypts what arrives and encrypts what leaves. Empty until encryption is on.
+    ciphers: Vec<gate.crypto.Cfb8> = [],
+    /// Set once nothing more should be read. The socket closes when `tx` is out.
+    closing: bool = false,
+    /// Nothing is read for now.
+    held: bool = false,
+    /// Lite: bytes pass through unread. `eof` is set once this side sent its last.
+    raw: bool = false,
+    eof: bool = false,
+    /// This side was told that no more is coming.
+    shut: bool = false,
+    /// Bytes received ever.
+    got: u64 = 0,
+    /// Bytes sent ever, how many that were at the last look, and since when no more followed, or `0`.
+    out: u64 = 0,
+    mark: u64 = 0,
+    stuck_since: u64 = 0,
+}
+
+@derive(Copy)
+enum Io { Done, Blocked, Closed }
+
+fn Conn.new(side: gate.proto.ids.Side, protocol: i32, state: gate.proto.ids.State) -> Conn {
+    let max = if side == .ServerBound { gate.proto.frame.MAX_FROM_CLIENT } else { gate.proto.frame.MAX_FROM_SERVER }
+    Conn { rx: gate.proto.frame.Decoder.new(max), side, protocol, state, sends: state, kinds: gate.proto.ids.Table.new(state, side, protocol) }
+}
+
+fn Conn.enter(mut c: Conn, state: gate.proto.ids.State) {
+    c.state = state
+    c.sends = state
+    c.kinds = gate.proto.ids.Table.new(state, c.side, c.protocol)
+}
+
+fn Conn.queued(c: Conn) -> u64 { c.tx.len() - c.sent }
+
+/// Reads once from the socket into the decoder.
+fn Conn.fill(mut c: Conn, fd: std.os.Fd, mut scratch: std.bytes.Bytes) -> Io needs { std.sys.Net, gate.crypto.Sys } {
+    scratch.clear()
+    match (try std.sys.Net.recv_upto(fd, mut scratch, READ_BYTES)) {
+        .Ok(n) => {
+            if n == 0 {
+                c.eof = true
+                return if c.raw { Io.Done } else { Io.Closed }
+            }
+            c.got += n
+            if c.raw { return Io.Done }
+            if !c.ciphers.is_empty() { c.ciphers[0].apply(mut scratch.slice_mut(0, n)) }
+            c.rx.feed(scratch.view_of())
+            Io.Done
+        },
+        .Err(e) => if e.kind is std.sys.IoKind.WouldBlock || e.is_interrupted() { Io.Blocked } else { Io.Closed },
+    }
+}
+
+/// The next packet, or `.None` until more arrives.
+fn Conn.next(mut c: Conn) -> Option<Vec<u8>> fails { gate.proto.frame.Error } {
+    c.rx.threshold = c.threshold
+    c.rx.next()?
+}
+
+fn Conn.flush(mut c: Conn, fd: std.os.Fd) -> Io needs { std.sys.Net } {
+    while c.sent < c.tx.len() {
+        match (try std.sys.Net.send_from(fd, c.tx, c.sent)) {
+            .Ok(n) => {
+                c.sent += n
+                c.out += n
+            },
+            .Err(e) => {
+                if !(e.kind is std.sys.IoKind.WouldBlock || e.is_interrupted()) { return Io.Closed }
+                // A slow reader may never empty the buffer, so what is sent leaves it early.
+                if c.sent >= c.queued() {
+                    c.tx.consume(c.sent)
+                    c.sent = 0
+                }
+                return Io.Blocked
+            },
+        }
+    }
+    c.forget()
+    Io.Done
+}
+
+/// Empties the send buffer. A burst's memory is not kept.
+fn Conn.forget(mut c: Conn) {
+    if c.tx.cap() > 4 * READ_BYTES { c.tx = std.bytes.Bytes.new() } else { c.tx.clear() }
+    c.sent = 0
+}
+
+/// Whether nothing of what is queued went out for `limit_ms`. Asked about once a second.
+fn Conn.stuck(mut c: Conn, limit_ms: u64, now: u64) -> bool {
+    if c.queued() == 0 || c.out != c.mark {
+        c.mark = c.out
+        c.stuck_since = 0
+        return false
+    }
+    if c.stuck_since == 0 { c.stuck_since = now }
+    now - c.stuck_since >= limit_ms * MS
+}
+
+/// Queues one packet, given as id and data.
+fn Conn.write(mut c: Conn, packet: [u8]) needs { gate.crypto.Sys } {
+    let from = c.tx.len()
+    gate.proto.frame.encode(mut c.tx, packet, c.threshold, if c.level < 0 { 6 } else { c.level.to_u8() })
+    let to = c.tx.len()
+    if !c.ciphers.is_empty() { c.ciphers[1].apply(mut c.tx.slice_mut(from, to)) }
+}
+
+/// Queues the packet that was just read from `from`, without compressing it again unless a level is set.
+fn Conn.relay(mut c: Conn, packet: [u8], from: Conn) needs { gate.crypto.Sys } {
+    if c.level < 0 && c.threshold >= 0 && packet.len() >= c.threshold.to_u64() && from.rx.compressed() is .Some(frame) {
+        let at = c.tx.len()
+        c.tx.push_bytes(frame)
+        let end = c.tx.len()
+        if !c.ciphers.is_empty() { c.ciphers[1].apply(mut c.tx.slice_mut(at, end)) }
+    } else {
+        c.write(packet)
+    }
+}
+
+/// Queues a packet of `kind`. Does nothing when this version has no such packet.
+fn Conn.send(mut c: Conn, kind: gate.proto.ids.Kind, body: std.bytes.Bytes) needs { gate.crypto.Sys } {
+    let out = if c.side == .ServerBound { gate.proto.ids.Side.ClientBound } else { gate.proto.ids.Side.ServerBound }
+    if gate.proto.ids.id_of(c.sends, out, c.protocol, kind) is .Some(id) {
+        let p = std.bytes.Bytes.new()
+        gate.proto.wire.put_varint(mut p, id)
+        p.push_bytes(body.view_of())
+        c.write(p.view_of())
+    }
+}
+
+/// Sends the client a disconnect screen and closes once it is out.
+fn Conn.disconnect(mut c: Conn, reason: ink.Text) needs { gate.crypto.Sys } {
+    if c.closing { return }
+    let b = std.bytes.Bytes.new()
+    // The login packet stays JSON on every version.
+    let version = if c.state == .Login { gate.proto.ids.MIN } else { c.protocol }
+    if c.state != .Handshake && c.state != .Status && !c.raw {
+        reason.encode(mut b, version)
+        c.send(.Disconnect, b)
+    }
+    c.closing = true
+}

@@ -1,0 +1,115 @@
+/// The command tree a server shows its players since 1.13. `vein` reads and writes whole trees, and this
+/// changes one without reading the types of its arguments.
+namespace gate.proto.commands
+
+priv const ROOT: u8 = 0
+priv const LITERAL: u8 = 1
+priv const TYPE: u8 = 3
+priv const REDIRECT: u8 = 8
+/// How CrossStitch marks an argument type that only mods know: as type -256, by name before 1.19.
+priv const WRAPPED: [u8; 5] = [0x80, 0xfe, 0xff, 0xff, 0x0f]
+priv const WRAPPED_NAME: str = "\u{18}crossstitch:mod_argument"
+
+/// The names of the commands in the tree `body`, as far as `add` can tell.
+pub fn names(body: [u8]) -> Vec<str> fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(body)
+    let count = r.varint()?
+    if count < 1 || r.u8()? & (TYPE | REDIRECT) != ROOT { fail .BadLength }
+    let children = numbers(mut r)?
+    let out: Vec<str> = []
+    for i in 1..count {
+        let .Some(name) = literal(mut r)? else { break }
+        if children.contains(i) { out.push(name.clone()) }
+    }
+    out
+}
+
+/// The name of the next node, or `.None` when it is an argument, whose length depends on its type.
+priv fn literal(mut r: gate.proto.wire.Reader) -> Option<str> fails { gate.proto.wire.Error } {
+    let flags = r.u8()?
+    if flags & TYPE != LITERAL { return .None }
+    let _ = numbers(mut r)?
+    if flags & REDIRECT != 0 { let _ = r.varint()? }
+    .Some(r.str(gate.proto.wire.MAX_STRING)?)
+}
+
+/// The tree in `body` with the commands of `tree` added that `may` allows. They replace the server's
+/// commands of the same name. Those in `hidden` are left out.
+///
+/// The rest of the tree is copied as it is, so argument types nobody here knows stay intact. That
+/// works because servers write the root first and its children right after it.
+pub fn add<C>(body: [u8], protocol: i32, tree: vein.Tree<C>, may: str -> bool, hidden: Vec<str>) -> std.bytes.Bytes fails { gate.proto.wire.Error } {
+    // The last byte is the number of the root node.
+    if body.is_empty() || body[body.len() - 1] != 0 { fail .BadLength }
+    let r = gate.proto.wire.Reader.new(body)
+    let count = r.varint()?
+    if count < 1 || r.u8()? & (TYPE | REDIRECT) != ROOT { fail .BadLength }
+    let children = numbers(mut r)?
+    let rest = r.position()
+    let nodes = std.bytes.Bytes.new()
+    let own = tree.encode_nodes(mut nodes, protocol, count.to_u64(), may)
+    for i in 1..count {
+        let .Some(name) = literal(mut r)? else { break }
+        let replaced = if tree.child(0, name) is .Some(n) { vein.usable(tree, n, may) } else { false }
+        if replaced || hidden.contains(name) { children.retain { child => child != i } }
+    }
+    for n in own.children { children.push(n.to_i32()) }
+    let out = std.bytes.Bytes.new()
+    gate.proto.wire.put_len(mut out, own.next)
+    out.push_byte(ROOT)
+    gate.proto.wire.put_len(mut out, children.len())
+    for child in children { gate.proto.wire.put_varint(mut out, child) }
+    out.push_bytes(body[rest..body.len() - 1])
+    out.push_bytes(nodes.view_of())
+    out.push_byte(0)
+    out
+}
+
+/// The tree in `body` with the argument types that a server wrapped for the proxy as the client
+/// knows them, or `.None` when there are none. No name or number in a tree looks like the mark.
+pub fn unwrap(body: [u8], protocol: i32) -> Option<Vec<u8>> fails { gate.proto.wire.Error } {
+    let named = protocol < gate.proto.ids.V1_19
+    let mark = if named { std.bytes.of_str(WRAPPED_NAME) } else { WRAPPED.to_vec() }
+    let out = std.bytes.Bytes.new()
+    let r = gate.proto.wire.Reader.new(body)
+    while r.left() > 0 {
+        let from = r.position()
+        let at = std.bytes.find(body, from, body.len(), mark.view_of())
+        if at == body.len() {
+            if from == 0 { return .None }
+            break
+        }
+        out.push_bytes(body[from..at])
+        r.skip(at - from + mark.len())?
+        if named { gate.proto.wire.put_str(mut out, r.str(gate.proto.wire.MAX_STRING)?) } else { gate.proto.wire.put_varint(mut out, r.varint()?) }
+        out.push_bytes(r.bytes(r.left())?.view_of())
+    }
+    out.push_bytes(r.rest().view_of())
+    .Some((move out).into_vec())
+}
+
+priv fn numbers(mut r: gate.proto.wire.Reader) -> Vec<i32> fails { gate.proto.wire.Error } {
+    let n = r.varint()?
+    if n < 0 || n.to_u64() > r.left() { fail .BadLength }
+    let out: Vec<i32> = []
+    for _ in 0..n { out.push(r.varint()?) }
+    out
+}
+
+/// Before 1.13: the words a server offered.
+pub fn words(body: [u8]) -> Vec<str> fails { gate.proto.wire.Error } {
+    let r = gate.proto.wire.Reader.new(body)
+    let n = r.varint()?
+    if n < 0 || n.to_u64() > r.left() { fail .BadLength }
+    let out: Vec<str> = []
+    for _ in 0..n { out.push(r.str(gate.proto.wire.MAX_STRING)?) }
+    out
+}
+
+/// Before 1.13: offers `words` in place of the last one typed.
+pub fn offer(words: Vec<str>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    gate.proto.wire.put_len(mut out, words.len())
+    for w in words { gate.proto.wire.put_str(mut out, w) }
+    out
+}

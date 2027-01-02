@@ -1,0 +1,45 @@
+/// Many clients may ping at once. Only the first asks the server, and the others get its answer.
+namespace gate.proxy
+
+enum Lookup {
+    /// `.None` when the server gave no answer.
+    Known { answer: Option<str> },
+    /// The session has to find out and call `Hub.remember`.
+    Yours,
+    /// Somebody else is finding out. `Mail.LookAgain` follows.
+    Wait,
+}
+
+fn Shared.look_up(mut s: Shared, key: str, now: u64, by: Address) -> Lookup {
+    if s.balance.recall(key, now) is .Some(answer) { return .Known { answer: answer.clone() } }
+    if s.flights.get_cloned(key) is .Some(waiting) {
+        let all = waiting.clone()
+        all.push(by)
+        s.flights.insert(key.clone(), move all)
+        return .Wait
+    }
+    s.flights.insert(key.clone(), [])
+    .Yours
+}
+
+/// The session that was finding out has, or left. If nothing is known now, another one takes over.
+fn Shared.landed(mut s: Shared, key: str) {
+    let waiting = s.flights.get_cloned(key) ?? []
+    s.flights.remove(key)
+    for to in waiting { s.post(to, Mail.LookAgain) }
+}
+
+/// What is known about `key`. `.Wait` also when the session has to find out itself: then it dials.
+fn Session.look_up(mut s: Session, key: str) -> Lookup needs { Hub, std.sys.Clock } {
+    let found = Hub.look_up(key, std.sys.Clock.now(), s.at)
+    if found is .Yours { s.flight = key.clone() }
+    s.waiting = found is .Wait
+    found
+}
+
+fn Session.learned(mut s: Session, answer: Option<str>, ttl: u64) needs { Hub, std.sys.Clock } {
+    if s.flight.is_empty() { return }
+    let now = std.sys.Clock.now()
+    Hub.remember(s.flight, answer, now + ttl, now)
+    s.flight = ""
+}

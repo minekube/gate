@@ -1,0 +1,171 @@
+namespace ink
+
+/// How `§` codes are written and read.
+@derive(Eq, Show)
+pub struct Codes {
+    /// What starts a code. Config files often use `&`.
+    pub mark: str = "§",
+    /// Writes colors without a name as `§#rrggbb`. Otherwise the nearest named one is used.
+    pub hex: bool = false,
+    /// Writes them as `§x§r§r§g§g§b§b`, which servers based on Bukkit read.
+    pub hex_x: bool = false,
+}
+
+priv const CODE_MARKS: str = "0123456789abcdef"
+
+priv fn decoration_code(d: Decoration) -> str {
+    match d { .Obfuscated => "k", .Bold => "l", .Strikethrough => "m", .Underlined => "n", .Italic => "o" }
+}
+
+/// Reads `§` codes: colors, decorations, `§#rrggbb` and `§x§r§r§g§g§b§b`. A color ends the
+/// decorations before it.
+pub fn from_codes(s: str) -> Text { from_codes_as(s, .{}) }
+
+pub fn from_codes_as(s: str, how: Codes) -> Text {
+    let m = how.mark.len()
+    let out = empty()
+    let style = Style {}
+    let from = 0u64
+    let at = 0u64
+    while m > 0 {
+        let mark = s.find_from(how.mark, at) catch { _ => break }
+        let next = style.clone()
+        let end = read_code(s, mark, how.mark, mut next)
+        if end == mark {
+            at = mark + m
+            continue
+        }
+        if mark > from { out.children.push(text(s[from..mark]).restyle(move style)) }
+        style = move next
+        from = end
+        at = end
+        if at > s.len() { break }
+    }
+    if from < s.len() { out.children.push(text(s[from..s.len()]).restyle(move style)) }
+    if out.children.is_empty() { return move out }
+    if out.children.len() == 1 || out.children[0].style.is_empty() {
+        // The first part carries the others, as it gives them no style.
+        let rest = move out.children
+        let first = rest[0].clone()
+        rest.drop_front(1)
+        first.children = move rest
+        return move first
+    }
+    move out
+}
+
+/// Applies the code at `at` and returns where it ends, which is `at` if there is none.
+priv fn read_code(s: str, at: u64, mark: str, mut style: Style) -> u64 {
+    let i = at + mark.len()
+    if i >= s.len() { return at }
+    let b = s.byte(i)
+    if b == '#' && i + 7 <= s.len() && s.is_char_boundary(i + 7) {
+        let .Some(c) = of_hex(s[i..i + 7]) else { return at }
+        style = Style { color: .Some(c) }
+        return i + 7
+    }
+    let c = b | 0x20
+    if c == 'x' {
+        let digits = "#"
+        let p = i + 1
+        for _ in 0..6u64 {
+            if !std.text.matches_at(s, p, mark) || p + mark.len() >= s.len() { return at }
+            p += mark.len()
+            if hex_digit(s.byte(p)).is_none() { return at }
+            digits.push(s[p..p + 1])
+            p += 1
+        }
+        let .Some(c) = of_hex(digits) else { return at }
+        style = Style { color: .Some(c) }
+        return p
+    }
+    if hex_digit(b) is .Some(n) {
+        style = Style { color: .Some(COLORS[n.to_u64()]) }
+        return i + 1
+    }
+    match c {
+        'k' => style.decorate(.Obfuscated, .Some(true)),
+        'l' => style.decorate(.Bold, .Some(true)),
+        'm' => style.decorate(.Strikethrough, .Some(true)),
+        'n' => style.decorate(.Underlined, .Some(true)),
+        'o' => style.decorate(.Italic, .Some(true)),
+        'r' => { style = Style {} },
+        _ => return at,
+    }
+    i + 1
+}
+
+/// Reads JSON, or else `§` and `&` codes, as config files hold texts.
+pub fn parse(s: str) -> Text {
+    let trimmed = s.trim()
+    if trimmed.starts_with("{") || trimmed.starts_with("[") {
+        if (try from_json(trimmed)) is .Ok(t) { return t.clone() }
+    }
+    from_codes(codes_of(s))
+}
+
+/// An `&` counts only where a code follows, and then means the same as `§`.
+priv fn codes_of(s: str) -> str {
+    let out = ""
+    let from = 0u64
+    let i = 0u64
+    while i < s.len() {
+        let style = Style {}
+        if s.byte(i) == '&' && read_code(s, i, "&", mut style) != i {
+            out.push(s[from..i])
+            out.push("§")
+            from = i + 1
+        }
+        i += 1
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// The text with `§` codes. What they have no code for is lost: events, fonts and the like.
+pub fn Text.to_codes(t: Text) -> str { t.to_codes_as(.{}) }
+
+pub fn Text.to_codes_as(t: Text, how: Codes) -> str {
+    let out = ""
+    let color: Option<Color> = .None
+    let on: [bool; 5] = [false; 5]
+    t.each(Style {}) { c, style =>
+        let s = c.plain()
+        if !s.is_empty() {
+            let gone = style.color != color
+            for i in 0..5u64 { if on[i] && style.decoration(DECORATIONS[i]) != .Some(true) { gone = true } }
+            if gone {
+                // A color ends all decorations, and a reset the color, too.
+                out.push(how.mark)
+                out.push(if style.color is .Some(c) { color_code(c, how) } else { "r" })
+                color = style.color
+                on = [false; 5]
+            }
+            for i in 0..5u64 {
+                if !on[i] && style.decoration(DECORATIONS[i]) == .Some(true) {
+                    out.push(how.mark)
+                    out.push(decoration_code(DECORATIONS[i]))
+                    on[i] = true
+                }
+            }
+            out.push(s)
+        }
+    }
+    out
+}
+
+priv fn color_code(c: Color, how: Codes) -> str {
+    if c.index() is .Some(i) { return CODE_MARKS[i..i + 1].clone() }
+    if how.hex_x {
+        let out = "x"
+        let hex = std.text.ascii_lower_str(c.hex())
+        for i in 1..7u64 {
+            out.push(how.mark)
+            out.push(hex[i..i + 1])
+        }
+        return out
+    }
+    if how.hex { return std.text.ascii_lower_str(c.hex()) }
+    let i = c.nearest().index() ?? 15
+    CODE_MARKS[i..i + 1].clone()
+}

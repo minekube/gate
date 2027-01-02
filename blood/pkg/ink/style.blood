@@ -1,0 +1,96 @@
+namespace ink
+
+@derive(Copy, Eq, Show, Hash)
+pub enum Decoration { Bold, Italic, Underlined, Strikethrough, Obfuscated }
+
+pub const DECORATIONS: [Decoration; 5] = [.Obfuscated, .Bold, .Strikethrough, .Underlined, .Italic]
+
+pub fn Decoration.name(d: Decoration) -> str {
+    match d {
+        .Bold => "bold",
+        .Italic => "italic",
+        .Underlined => "underlined",
+        .Strikethrough => "strikethrough",
+        .Obfuscated => "obfuscated",
+    }
+}
+
+/// How a text looks and what it does. Whatever is not set comes from the text around it.
+@derive(Eq, Show)
+pub struct Style {
+    pub color: Option<Color> = .None,
+    pub shadow: Option<Shadow> = .None,
+    pub bold: Option<bool> = .None,
+    pub italic: Option<bool> = .None,
+    pub underlined: Option<bool> = .None,
+    pub strikethrough: Option<bool> = .None,
+    pub obfuscated: Option<bool> = .None,
+    pub font: Option<str> = .None,
+    /// Put into the chat box by a click with shift held.
+    pub insertion: Option<str> = .None,
+    pub click: Option<Click> = .None,
+    pub hover: Option<Hover> = .None,
+}
+
+pub fn Style.is_empty(s: Style) -> bool {
+    s.color.is_none() && s.shadow.is_none() && s.font.is_none() && s.insertion.is_none() && s.click.is_none() && s.hover.is_none()
+        && s.bold.is_none() && s.italic.is_none() && s.underlined.is_none() && s.strikethrough.is_none() && s.obfuscated.is_none()
+}
+
+pub fn Style.decoration(s: Style, d: Decoration) -> Option<bool> {
+    match d {
+        .Bold => s.bold,
+        .Italic => s.italic,
+        .Underlined => s.underlined,
+        .Strikethrough => s.strikethrough,
+        .Obfuscated => s.obfuscated,
+    }
+}
+
+/// Turns a decoration on or off, or leaves it to the text around with `.None`.
+pub fn Style.decorate(mut s: Style, d: Decoration, on: Option<bool>) {
+    match d {
+        .Bold => { s.bold = on },
+        .Italic => { s.italic = on },
+        .Underlined => { s.underlined = on },
+        .Strikethrough => { s.strikethrough = on },
+        .Obfuscated => { s.obfuscated = on },
+    }
+}
+
+/// The style with everything `over` sets in place of its own.
+pub fn Style.merge(s: Style, over: Style) -> Style { over.or(s) }
+
+/// The style, with what it does not set taken from `under`.
+pub fn Style.or(s: Style, under: Style) -> Style {
+    Style {
+        color: if s.color.is_some() { s.color } else { under.color },
+        shadow: if s.shadow.is_some() { s.shadow } else { under.shadow },
+        bold: if s.bold.is_some() { s.bold } else { under.bold },
+        italic: if s.italic.is_some() { s.italic } else { under.italic },
+        underlined: if s.underlined.is_some() { s.underlined } else { under.underlined },
+        strikethrough: if s.strikethrough.is_some() { s.strikethrough } else { under.strikethrough },
+        obfuscated: if s.obfuscated.is_some() { s.obfuscated } else { under.obfuscated },
+        font: if s.font.is_some() { s.font.clone() } else { under.font.clone() },
+        insertion: if s.insertion.is_some() { s.insertion.clone() } else { under.insertion.clone() },
+        click: if s.click.is_some() { s.click.clone() } else { under.click.clone() },
+        hover: if s.hover.is_some() { s.hover.clone() } else { under.hover.clone() },
+    }
+}
+
+/// The style without what `from` sets to the same.
+pub fn Style.unmerge(s: Style, from: Style) -> Style {
+    Style {
+        color: if s.color == from.color { .None } else { s.color },
+        shadow: if s.shadow == from.shadow { .None } else { s.shadow },
+        bold: if s.bold == from.bold { .None } else { s.bold },
+        italic: if s.italic == from.italic { .None } else { s.italic },
+        underlined: if s.underlined == from.underlined { .None } else { s.underlined },
+        strikethrough: if s.strikethrough == from.strikethrough { .None } else { s.strikethrough },
+        obfuscated: if s.obfuscated == from.obfuscated { .None } else { s.obfuscated },
+        font: if s.font == from.font { .None } else { s.font.clone() },
+        insertion: if s.insertion == from.insertion { .None } else { s.insertion.clone() },
+        click: if s.click == from.click { .None } else { s.click.clone() },
+        hover: if s.hover == from.hover { .None } else { s.hover.clone() },
+    }
+}

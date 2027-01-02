@@ -1,0 +1,132 @@
+namespace gate.proxy
+
+priv fn named(name: str, server: str) -> Player {
+    Player { profile: Profile { id: gate.proto.wire.Uuid.offline(name), name: name.clone() }, protocol: 774, host: "", address: "", server: server.clone() }
+}
+
+priv fn proxy() -> Config {
+    Config { servers: [Server { name: "lobby", address: "a" }, Server { name: "games", address: "b" }] }
+}
+
+priv fn reply(c: Chat) -> str { if c is .Reply(message) { message.to_json() } else { "" } }
+
+layer Mine: Events {
+    fn commands() -> Vec<Command> { [Command { name: "hub", permission: "my.hub" }, Command { name: "glist" }] }
+    fn run(player: Player, command: str, args: str) -> Chat { Chat.Reply { message: ink.text("${player.profile.name} $command $args") } }
+    fn complete(_player: Player, _command: str, _args: str) -> Vec<str> { ["Fast", "slow"] }
+    fn permission(player: Player, node: str) -> Option<bool> { if player.profile.name == "Boss" && node == "my.hub" { .Some(true) } else { .None } }
+}
+
+test "a player's own list replaces the default and denials win" {
+    let who = named("Notch", "").profile
+    let p = Permissions { default: ["a.*"] }
+    assert p.allow(who, "a.b") && !p.allow(who, "a") && !p.allow(who, "ab.c")
+    p.players.push(Grant { player: "notch", nodes: ["b"] })
+    assert !p.allow(who, "a.b") && p.allow(who, "b")
+    p.players.push(Grant { player: who.id.dashed(), nodes: ["*"] })
+    assert p.allow(who, "a.b")
+    p.deny.push(Grant { player: "NOTCH", nodes: ["a.b"] })
+    assert !p.allow(who, "a.b") && p.allow(who, "a.c")
+}
+
+test "built-in commands answer, and refuse without permission" {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, gate.proxy.Events.Default, std.Log.Null } {
+        let c = proxy()
+        let me = named("Me", "lobby")
+        let _ = Hub.enter(me.profile.id, "Me", at(2))
+        let _ = Hub.enter(id(2), "You", at(1))
+        Hub.moved(me.profile.id, "lobby")
+        Hub.moved(id(2), "games")
+        assert reply(run_command(c, me, "server")).contains("click_event")
+        assert run_command(c, me, " server games ") is .Connect(_)
+        assert reply(run_command(c, me, "server nope")).contains("doesn't exist")
+        assert reply(run_command(c, me, "glist")).contains("players online")
+        assert reply(run_command(c, me, "glist games")).contains("You")
+        assert run_command(c, me, "help") is .Forward && run_command(c, me, "servers") is .Forward
+
+        assert reply(run_command(c, me, "send you")).contains("Usage")
+        assert reply(run_command(c, me, "send nobody games")).contains("nobody")
+        assert run_command(c, me, "send you lobby") is .Drop
+        assert Hub.collect(1).len() == 1 && Hub.collect(0).len() == 0
+        assert run_command(c, me, "send all lobby") is .Drop
+        assert Hub.collect(0).len() == 1 && Hub.collect(1).len() == 1
+        assert run_command(c, me, "send current games") is .Drop
+        assert Hub.collect(0).len() == 1 && Hub.collect(1).len() == 0
+
+        c.require_permissions = true
+        assert reply(run_command(c, me, "server")).contains("gate.command.server")
+        assert completions(c, me, "server ") is .None
+        c.permissions.default = ["gate.command.server"]
+        assert run_command(c, me, "server games") is .Connect(_)
+        c.builtin_commands = false
+        assert run_command(c, me, "server games") is .Forward
+    }
+}
+
+test "built-in commands complete each argument" {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, gate.proxy.Events.Default, std.Log.Null } {
+        let c = proxy()
+        let me = named("Me", "lobby")
+        let _ = Hub.enter(me.profile.id, "Me", at(1))
+        assert completions(c, me, "server ") == .Some(["games", "lobby"].to_vec())
+        assert completions(c, me, "server LO") == .Some(["lobby"].to_vec())
+        assert completions(c, me, "server lobby x") == .Some([])
+        assert completions(c, me, "glist a") == .Some(["all"].to_vec())
+        assert completions(c, me, "send ") == .Some(["Me", "all", "current"].to_vec())
+        assert completions(c, me, "send Me g") == .Some(["games"].to_vec())
+        assert completions(c, me, "serve") is .None && completions(c, me, "help x") is .None
+    }
+}
+
+test "an author's commands come first and ask for their permission" {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, Mine, std.Log.Null } {
+        let c = proxy()
+        let me = named("Me", "")
+        assert reply(run_command(c, me, "glist  a b ")).contains("Me glist a b")
+        assert reply(run_command(c, me, "hub")).contains("my.hub")
+        assert reply(run_command(c, named("Boss", ""), "hub now")).contains("Boss hub now")
+        assert completions(c, named("Boss", ""), "hub f") == .Some(["Fast"].to_vec())
+        assert completions(c, me, "hub f") is .None
+        assert run_command(c, me, "server lobby") is .Connect(_)
+        assert known(c).len() == 4
+    }
+}
+
+layer Party: Events {
+    fn branches() -> Vec<vein.Branch<str>> {
+        [
+            vein.literal<str>("party")
+                .then(vein.literal<str>("invite").then(vein.argument<str>("who", vein.player()).runs("invite")))
+                .then(vein.literal<str>("size").needs("party.size").then(vein.argument<str>("n", vein.int_in(2, 8)).runs("size")))
+                .then(vein.literal<str>("join").then(vein.argument<str>("code", .Word).suggests(.Ask).runs("join"))),
+            vein.literal<str>("admin").needs("party.admin").runs("admin"),
+        ]
+    }
+    fn execute(player: Player, c: vein.Found<str>) -> Chat { Chat.Reply { message: ink.text("${player.profile.name} ${c.runs} ${c.args.int("n") ?? 0} ${c.args.text("code") ?? ""}") } }
+    fn suggest(_player: Player, a: vein.Ask) -> Vec<vein.Hint> { if a.name == "code" { [vein.Hint { text: "red", tip: .Some(ink.text("Steve's")) }, vein.hint("blue")] } else { [] } }
+    fn permission(player: Player, node: str) -> Option<bool> { .Some(player.profile.name == "Boss" || node == "party.join") }
+}
+
+priv fn names(h: Option<vein.Hints>) -> Vec<str> { if h is .Some(x) { [w.text.clone() for w in x.list] } else { [] } }
+
+test "commands with typed arguments" {
+    provide { std.sys.Net.Live, gate.proxy.Players.Live, Party, std.Log.Null } {
+        let c = proxy()
+        let me = named("Me", "")
+        let boss = named("Boss", "")
+        let _ = Hub.enter(me.profile.id, "Me", at(1))
+        assert reply(run_command(c, me, "party invite Steve")).contains("Me invite")
+        assert reply(run_command(c, boss, "party size 4")).contains("Boss size 4")
+        assert reply(run_command(c, boss, "party size 9")).contains("argument.integer.big")
+        // What a player may not use does not exist for them, but a whole command says what it takes.
+        assert reply(run_command(c, me, "party size 4")).contains("command.unknown.argument")
+        assert reply(run_command(c, me, "admin")).contains("party.admin")
+        assert run_command(c, me, "partys") is .Forward
+        assert names(hints(c, me, "party ")) == ["invite", "join"]
+        assert names(hints(c, boss, "party s")) == ["size"]
+        assert names(hints(c, me, "party join ")) == ["blue", "red"]
+        assert names(hints(c, me, "party invite M")) == ["Me"]
+        assert hints(c, me, "par") is .None && hints(c, me, "other x") is .None
+        assert hints(c, me, "server lob") == .Some(vein.Hints { from: 7, to: 10, list: [vein.hint("lobby")] })
+    }
+}

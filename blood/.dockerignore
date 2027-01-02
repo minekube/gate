@@ -1,0 +1,7 @@
+.git
+**/.blood
+**/node_modules
+tests/paper
+tests/e2e/run
+/gate
+/lobby

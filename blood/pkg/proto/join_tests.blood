@@ -1,0 +1,49 @@
+namespace gate.proto.join
+
+test "1.12 joins another dimension, then respawns into the right one" {
+    let j = std.bytes.Bytes.new()
+    j.push_u32_be(42)
+    j.push_byte(9)
+    j.push_u32_be(0)
+    j.push_byte(2)
+    j.push_byte(100)
+    gate.proto.wire.put_str(mut j, "flat")
+    j.push_byte(0)
+    let s = switch_from(j.view_of(), 340)?
+    assert std.enc.hex_str(s.join.view_of()[5..9]) == "ffffffff"
+    assert s.join.len() == j.len()
+    assert std.enc.hex_str(s.respawn.view_of()) == "00000000020104666c6174"
+}
+
+test "1.19.4 copies dimension, seed and death position" {
+    let j = std.bytes.Bytes.new()
+    j.push_u32_be(1)
+    j.push_byte(0)
+    j.push_byte(1)
+    j.push_byte(255)
+    gate.proto.wire.put_len(mut j, 1)
+    gate.proto.wire.put_str(mut j, "w")
+    // A registry with a list of two compounds, one holding a long array.
+    j.push_bytes(std.enc.hex_decode_vec("0a0000090001610a000000020c0001620000000100000000000000ff0001000163010000")?.view_of())
+    gate.proto.wire.put_str(mut j, "d")
+    gate.proto.wire.put_str(mut j, "w")
+    j.push_u64_be(5)
+    j.push_byte(20)
+    j.push_byte(10)
+    j.push_byte(10)
+    j.push_byte(0)
+    j.push_byte(1)
+    j.push_byte(0)
+    j.push_byte(1)
+    j.push_byte(1)
+    gate.proto.wire.put_str(mut j, "w")
+    j.push_u64_be(6)
+    let s = switch_from(j.view_of(), 762)?
+    assert s.join == j.view_of().to_vec()
+    assert std.enc.hex_str(s.respawn.view_of()) == "01640177000000000000000501ff0001000101770000000000000006"
+}
+
+test "a cut or lying registry is refused" {
+    let r = gate.proto.wire.Reader.new([10u8, 0, 0, 9, 0, 1, 'a', 1, 0x7f, 255, 255, 255])
+    assert (try skip_nbt(mut r, 762)).is_err()
+}

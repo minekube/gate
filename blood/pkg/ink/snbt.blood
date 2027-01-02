@@ -1,0 +1,546 @@
+namespace ink.nbt
+
+priv fn is_word(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '-' || b == '.' || b == '+'
+}
+
+/// The text form commands and data packs use, such as `{id:"stone",Count:1b}`.
+pub fn Tag.to_snbt(t: Tag) -> str {
+    let out = ""
+    put_snbt(mut out, t)
+    out
+}
+
+priv fn push_quoted(mut out: str, s: str) {
+    out.push("\"")
+    out.push(s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n"))
+    out.push("\"")
+}
+
+priv fn put_all<T>(mut out: str, open: str, vs: [T], each: (mut str, T) -> ()) {
+    out.push(open)
+    for i in 0..vs.len() {
+        if i > 0 { out.push(",") }
+        each(mut out, vs[i])
+    }
+    out.push("]")
+}
+
+priv fn put_snbt(mut out: str, t: Tag) {
+    match t {
+        .Bool(b) => out.push(if b { "1b" } else { "0b" }),
+        .Byte(v) => out.push("${v}b"),
+        .Short(v) => out.push("${v}s"),
+        .Int(v) => out.push("$v"),
+        .Long(v) => out.push("${v}L"),
+        .Float(v) => out.push("${v}f"),
+        .Double(v) => out.push("${v}d"),
+        .Str(s) => push_quoted(mut out, s),
+        .Bytes(vs) => put_all(mut out, "[B;", vs, { mut o, v => o.push("${v}B") }),
+        .Ints(vs) => put_all(mut out, "[I;", vs, { mut o, v => o.push("$v") }),
+        .Longs(vs) => put_all(mut out, "[L;", vs, { mut o, v => o.push("${v}L") }),
+        .List(vs) => put_all(mut out, "[", vs, { mut o, v => put_snbt(mut o, v) }),
+        .Compound(fields) => {
+            out.push("{")
+            for i in 0..fields.len() {
+                if i > 0 { out.push(",") }
+                let name = fields[i].name
+                if !name.is_empty() && std.text.skip_bytes(name, 0, is_word) == name.len() { out.push(name) } else { push_quoted(mut out, name) }
+                out.push(":")
+                put_snbt(mut out, fields[i].value)
+            }
+            out.push("}")
+        },
+    }
+}
+
+/// Reads a tag written as text, such as `{a:1b}`. What looks like a number but is none is a text.
+pub fn Tag.from_snbt(s: str) -> Tag fails { Error } {
+    let p = Chars { text: s.clone(), strict: false }
+    let tag = p.tag(0)?
+    p.space()
+    if p.at != s.len() { fail .BadText }
+    move tag
+}
+
+/// Reads one tag from the start of `s` the way commands do, and says how many bytes it took.
+pub fn Tag.scan_snbt(s: str) -> Decoded fails { BadSnbt } {
+    let p = Chars { text: s.clone(), strict: true }
+    let tag = p.tag(0) catch { _ => fail p.why.at(p.worst) }
+    Decoded { tag: move tag, used: p.at }
+}
+
+/// Why a text is no tag, and at which byte.
+@derive(Eq, Show)
+pub struct BadSnbt {
+    pub at: u64,
+    /// The key under which Minecraft's language files have this message.
+    pub key: str,
+    /// The message in English.
+    pub says: str,
+    pub with: Option<str> = .None,
+}
+
+priv enum Why {
+    Word,
+    /// One of two bytes, or only the first if the second is 0.
+    Literal(u8, u8),
+    Decimal,
+    Hex,
+    Binary,
+    Underscore,
+    Start,
+    LeadingZero,
+    Negative,
+    Infinite,
+    Number(str),
+    Elements,
+    Text,
+    Escape(u64),
+    Point(u32),
+    Name,
+    EmptyKey,
+    NoCall(str),
+    NoBool,
+    NoUuid,
+}
+
+priv fn Why.at(w: Why, at: u64) -> BadSnbt {
+    let (key, says, with): (str, str, str) = match w {
+        .Word => ("expected_unquoted_string", "Expected a valid unquoted string", ""),
+        .Literal(a, b) => {
+            let one = std.text.from_scalar(a.to_u32())
+            let both = if b == 0 { one } else { "$one|${std.text.from_scalar(b.to_u32())}" }
+            return BadSnbt { at, key: "argument.literal.incorrect", says: "Expected literal $both", with: .Some(both) }
+        },
+        .Decimal => ("expected_decimal_numeral", "Expected a decimal number", ""),
+        .Hex => ("expected_hex_numeral", "Expected a hexadecimal number", ""),
+        .Binary => ("expected_binary_numeral", "Expected a binary number", ""),
+        .Underscore => ("undescore_not_allowed", "Underscore characters are not allowed at the start or end of a number", ""),
+        .Start => ("invalid_unquoted_start", "Unquoted strings can't start with digits 0-9, + or -", ""),
+        .LeadingZero => ("leading_zero_not_allowed", "Decimal numbers can't start with 0", ""),
+        .Negative => ("expected_non_negative_number", "Expected a non-negative number", ""),
+        .Infinite => ("infinity_not_allowed", "Non-finite numbers are not allowed", ""),
+        .Number(why) => ("number_parse_failure", "Failed to parse number '@'", why.clone()),
+        .Elements => ("invalid_array_element_type", "Invalid array element type", ""),
+        .Text => ("invalid_string_contents", "Invalid string contents", ""),
+        .Escape(n) => ("expected_hex_escape", "Expected a character literal of length @", "$n"),
+        .Point(v) => ("invalid_codepoint", "Invalid Unicode character value '@'", "U+${std.text.fmt_hex_u64_upper(v.to_u64(), 8)}"),
+        .Name => ("invalid_character_name", "Invalid Unicode character name", ""),
+        .EmptyKey => ("empty_key", "Key cannot be empty", ""),
+        .NoCall(name) => ("no_such_operation", "No such operation '@'", name.clone()),
+        .NoBool => ("expected_number_or_boolean", "Expected a number or a boolean", ""),
+        .NoUuid => ("expected_string_uuid", "Expected a string representing a valid UUID", ""),
+    }
+    BadSnbt { at, key: "snbt.parser.$key", says: says.replace("@", with), with: if with.is_empty() { .None } else { .Some(with) } }
+}
+
+/// The reader tries one form after the other. If none fits, what stopped the one that came
+/// furthest is the reason.
+priv struct Chars { text: str, at: u64 = 0, strict: bool, worst: u64 = 0, why: Why = .Word, missed: bool = false }
+
+priv fn Chars.miss(mut p: Chars, at: u64, move why: Why) {
+    if p.missed && at <= p.worst { return }
+    p.missed = true
+    p.worst = at
+    p.why = move why
+}
+
+priv fn Chars.peek(p: Chars, by: u64) -> u8 { if p.at + by < p.text.len() { p.text.byte(p.at + by) } else { 0 } }
+
+priv fn Chars.space(mut p: Chars) {
+    while p.peek(0) == ' ' || p.peek(0) == '\n' || p.peek(0) == '\t' || p.peek(0) == '\r' { p.at += 1 }
+}
+
+/// Takes `a` or `b` after any spaces.
+priv fn Chars.take(mut p: Chars, a: u8, b: u8) -> bool {
+    p.space()
+    let found = p.peek(0)
+    if found != 0 && (found == a || found == b) {
+        p.at += 1
+        return true
+    }
+    p.miss(p.at, .Literal(a, b))
+    false
+}
+
+priv fn Chars.word(mut p: Chars) -> str {
+    let from = p.at
+    while p.at < p.text.len() && is_word(p.text.byte(p.at)) { p.at += 1 }
+    if p.at == from { p.miss(from, .Word) }
+    p.text[from..p.at].clone()
+}
+
+priv fn Chars.quoted(mut p: Chars) -> str fails { Error } {
+    let quote = p.peek(0)
+    p.at += 1
+    let out = ""
+    // The first half of a character that `\u` writes in two.
+    let half = 0u32
+    while p.at < p.text.len() {
+        let b = p.text.byte(p.at)
+        let code = 0u32
+        if b == '\\' { code = p.escape()? }
+        if half != 0 && code >= 0xdc00 && code < 0xe000 {
+            std.text.push_scalar(mut out, 0x10000 + ((half - 0xd800) << 10) + (code - 0xdc00))
+            half = 0
+            continue
+        }
+        if half != 0 { std.text.push_scalar(mut out, 0xfffd) }
+        half = if code >= 0xd800 && code < 0xdc00 { code } else { 0 }
+        if b == '\\' {
+            if code >= 0xdc00 && code < 0xe000 { code = 0xfffd }
+            if half == 0 { std.text.push_scalar(mut out, code) }
+            continue
+        }
+        if b == quote {
+            p.at += 1
+            return move out
+        }
+        let end = p.at + 1
+        while end < p.text.len() && p.text.byte(end) != quote && p.text.byte(end) != '\\' { end += 1 }
+        out.push(p.text[p.at..end])
+        p.at = end
+    }
+    p.miss(p.at, .Text)
+    fail .BadText
+}
+
+/// The character a backslash and what follows stand for.
+priv fn Chars.escape(mut p: Chars) -> u32 fails { Error } {
+    p.at += 1
+    p.space()
+    let e = p.peek(0)
+    p.at += 1
+    match e {
+        'n' => 10,
+        't' => 9,
+        'r' => 13,
+        'b' => 8,
+        'f' => 12,
+        's' => 32,
+        'x' => p.hex(2)?,
+        'u' => p.hex(4)?,
+        'U' => p.hex(8)?,
+        '\\' | '"' | '\'' => e.to_u32(),
+        'N' => {
+            // The names of all characters would be longer than everything else here.
+            if p.take('{', 0) {
+                while p.at < p.text.len() && p.peek(0) != '}' { p.at += 1 }
+                if p.take('}', 0) { p.miss(p.at, .Name) }
+            }
+            fail .BadText
+        },
+        _ => {
+            p.miss(p.at - 1, .Literal('b', 0))
+            fail .BadText
+        },
+    }
+}
+
+priv fn Chars.hex(mut p: Chars, n: u64) -> u32 fails { Error } {
+    let v = 0u64
+    for i in 0..n {
+        let d = hex_digit(p.peek(i)) ?? {
+            p.miss(p.at, .Escape(n))
+            fail .BadText
+        }
+        v = (v << 4) | d.to_u64()
+    }
+    p.at += n
+    if v > 0x10ffff {
+        p.miss(p.at, .Point(v.to_u32()))
+        fail .BadText
+    }
+    v.to_u32()
+}
+
+priv fn Chars.tag(mut p: Chars, depth: u64) -> Tag fails { Error } {
+    if depth > MAX_DEPTH { fail .TooDeep }
+    p.space()
+    let b = p.peek(0)
+    match b {
+        '{' => p.compound(depth)?,
+        '[' => {
+            p.at += 1
+            let from = p.at
+            if p.numbers()? is .Some(t) { return move t }
+            p.at = from
+            .List(p.items(']', depth)?)
+        },
+        '"' | '\'' => .Str(p.quoted()?),
+        _ => {
+            if p.strict && is_numeric(b) { if p.number()? is .Some(n) { return move n } }
+            p.bare(depth)?
+        },
+    }
+}
+
+priv fn Chars.compound(mut p: Chars, depth: u64) -> Tag fails { Error } {
+    p.at += 1
+    let out: Vec<Field> = []
+    while true {
+        p.space()
+        let b = p.peek(0)
+        if b == '}' {
+            p.at += 1
+            break
+        }
+        let bare = b != '"' && b != '\''
+        if bare { p.miss(p.at, .Literal('"', 0)) }
+        let name = if bare { p.word() } else { p.quoted()? }
+        if (bare && name.is_empty()) || !p.take(':', 0) { fail .BadText }
+        let value = p.tag(depth + 1)?
+        if p.strict && name.is_empty() {
+            p.miss(p.at, .EmptyKey)
+            fail .BadText
+        }
+        // The last one of a name counts.
+        out.retain { f => f.name != name }
+        out.push(Field { name: move name, value: move value })
+        if p.take(',', 0) { continue }
+        if p.take('}', 0) { break }
+        fail .BadText
+    }
+    .Compound(move out)
+}
+
+/// Everything up to `end`.
+priv fn Chars.items(mut p: Chars, end: u8, depth: u64) -> Vec<Tag> fails { Error } {
+    let out: Vec<Tag> = []
+    while true {
+        p.space()
+        if p.peek(0) == end {
+            p.at += 1
+            break
+        }
+        out.push(p.tag(depth + 1)?)
+        if p.take(',', 0) { continue }
+        if p.take(end, 0) { break }
+        fail .BadText
+    }
+    move out
+}
+
+/// What stands between `[B;`, `[L;` or `[I;` and the closing bracket.
+priv fn Chars.numbers(mut p: Chars) -> Option<Tag> fails { Error } {
+    let of: u8 = if p.take('B', 0) { 'B' } else if p.take('L', 0) { 'L' } else if p.take('I', 0) { 'I' } else { return .None }
+    if !p.take(';', 0) { return .None }
+    let all: Vec<i64> = []
+    let fits = true
+    while true {
+        p.space()
+        if p.peek(0) == ']' {
+            p.at += 1
+            break
+        }
+        let w = p.whole() ?? { fail .BadText }
+        let kind = if w.kind == 0 { if of == 'B' { 'b' } else if of == 'I' { 'i' } else { 'l' } } else { w.kind }
+        fits = fits && (of == 'L' || kind == 'b' || (of == 'I' && kind != 'l'))
+        let t = p.value(Whole { kind, ..w }) ?? { fail .BadText }
+        all.push(t.as_i64() ?? 0)
+        if p.take(',', 0) { continue }
+        if p.take(']', 0) { break }
+        fail .BadText
+    }
+    if !fits {
+        p.miss(p.at, .Elements)
+        fail .BadText
+    }
+    .Some(match of {
+        'B' => .Bytes(all.map { v => v.to_i8() }),
+        'I' => .Ints(all.map { v => v.to_i32() }),
+        _ => .Longs(move all),
+    })
+}
+
+/// A word without quotes: a flag, a text, or one of the two functions SNBT knows since 1.21.5.
+priv fn Chars.bare(mut p: Chars, depth: u64) -> Tag fails { Error } {
+    let from = p.at
+    let word = p.word()
+    if word.is_empty() { fail .BadText }
+    let end = p.at
+    if p.strict || word == "bool" || word == "uuid" {
+        if p.take('(', 0) { return p.call(word, depth)? }
+        p.at = end
+    }
+    let low = std.text.ascii_lower_str(word)
+    if low == "true" { return .Bool(true) }
+    if low == "false" { return .Bool(false) }
+    if is_numeric(word.byte(0)) {
+        if p.strict {
+            p.miss(from, .Start)
+            fail .BadText
+        }
+        let alone = Chars { text: word.clone(), strict: true }
+        if (try alone.number()) is .Ok(.Some(n)) { if alone.at == word.len() { return move n } }
+    }
+    .Str(move word)
+}
+
+priv fn Chars.call(mut p: Chars, name: str, depth: u64) -> Tag fails { Error } {
+    let args = p.items(')', depth)?
+    if args.len() == 1 && name == "bool" {
+        if args[0].as_bool() is .Some(b) { return .Bool(b) }
+        p.miss(p.at, .NoBool)
+        fail .BadText
+    }
+    if args.len() == 1 && name == "uuid" {
+        if args[0] is .Str(s) { if (try ink.Uuid.parse_loose(s)) is .Ok(id) { return .Ints(id.ints()) } }
+        p.miss(p.at, .NoUuid)
+        fail .BadText
+    }
+    p.miss(p.at, if is_numeric(name.byte(0)) { .Start } else { .NoCall("$name/${args.len()}") })
+    fail .BadText
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Whether only numbers can start with this.
+priv fn is_numeric(b: u8) -> bool { is_digit(b) || b == '+' || b == '-' || b == '.' }
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if is_digit(b) { return .Some(b - '0') }
+    let l = b | 0x20
+    if l >= 'a' && l <= 'f' { return .Some(l - 'a' + 10) }
+    .None
+}
+
+/// Digits with `_` between them, which come back without.
+priv fn Chars.digits(mut p: Chars, radix: u8) -> Option<str> {
+    let before = p.at
+    p.space()
+    let from = p.at
+    while p.peek(0) == '_' || (hex_digit(p.peek(0)) ?? 99) < radix { p.at += 1 }
+    let run = p.text[from..p.at].clone()
+    if !run.is_empty() && !run.starts_with("_") && !run.ends_with("_") { return .Some(run.replace("_", "")) }
+    p.at = before
+    p.miss(from, if !run.is_empty() { .Underscore } else if radix == 16 { .Hex } else if radix == 2 { .Binary } else { .Decimal })
+    .None
+}
+
+priv fn Chars.number(mut p: Chars) -> Option<Tag> fails { Error } {
+    let from = p.at
+    if p.fraction() is .Some(t) { return .Some(move t) }
+    p.at = from
+    if p.whole() is .Some(w) { return .Some(p.value(w) ?? { fail .BadText }) }
+    p.at = from
+    .None
+}
+
+priv fn Chars.minus(mut p: Chars) -> bool { !p.take('+', 0) && p.take('-', 0) }
+
+priv fn Chars.exponent(mut p: Chars) -> str {
+    let from = p.at
+    if p.take('e', 'E') {
+        let minus = p.minus()
+        if p.digits(10) is .Some(d) { return "e${if minus { "-" } else { "" }}$d" }
+    }
+    p.at = from
+    ""
+}
+
+/// A number with a point, an exponent, or an `f` or `d` at its end.
+priv fn Chars.fraction(mut p: Chars) -> Option<Tag> {
+    let text = if p.minus() { "-" } else { "" }
+    let first = p.digits(10)
+    text.push(first ?? "0")
+    let plain = false
+    let at = p.at
+    if p.take('.', 0) {
+        let rest = p.digits(10)
+        if first is .None { if rest is .None { return .None } }
+        text.push(".${rest ?? "0"}")
+        text.push(p.exponent())
+    } else {
+        if first is .None { return .None }
+        p.at = at
+        let e = p.exponent()
+        plain = e.is_empty()
+        text.push(e)
+    }
+    let end = p.at
+    let short = p.take('f', 'F')
+    if !short && !p.take('d', 'D') {
+        if plain { return .None }
+        p.at = end
+    }
+    let v = std.num.parse_f64(text) catch { _ => return .None }
+    if !std.f64.is_finite(v) || (short && !std.f64.is_finite(v.to_f32().to_f64())) {
+        p.miss(p.at, .Infinite)
+        return .None
+    }
+    .Some(if short { Tag.Float(v.to_f32()) } else { Tag.Double(v) })
+}
+
+priv struct Whole { minus: bool, radix: u8, digits: str, signed: bool, kind: u8 }
+
+/// A whole number with an optional radix, sign letter and type letter.
+priv fn Chars.whole(mut p: Chars) -> Option<Whole> {
+    let minus = p.minus()
+    let radix: u8 = 10
+    let digits = "0"
+    p.space()
+    if p.peek(0) == '0' {
+        p.at += 1
+        let from = p.at
+        if p.take('x', 'X') {
+            radix = 16
+            digits = p.digits(16)?
+        } else if p.take('b', 'B') {
+            if p.digits(2) is .Some(d) {
+                radix = 2
+                digits = d
+            } else { p.at = from }
+        } else if p.digits(10) is .Some(_) {
+            p.miss(p.at, .LeadingZero)
+            return .None
+        } else { p.at = from }
+    } else { digits = p.digits(10)? }
+    let from = p.at
+    let kind: u8 = 0
+    let signed = radix == 10
+    if p.take('u', 'U') {
+        kind = p.kind()
+        if kind != 0 { signed = false }
+    } else if p.take('s', 'S') {
+        kind = p.kind()
+        if kind != 0 { signed = true }
+    }
+    if kind == 0 {
+        p.at = from
+        kind = p.kind()
+        if kind == 0 { p.at = from }
+    }
+    .Some(Whole { minus, radix, digits, signed, kind })
+}
+
+priv fn Chars.kind(mut p: Chars) -> u8 {
+    if p.take('b', 'B') { 'b' } else if p.take('s', 'S') { 's' } else if p.take('i', 'I') { 'i' } else if p.take('l', 'L') { 'l' } else { 0 }
+}
+
+priv fn Chars.value(mut p: Chars, w: Whole) -> Option<Tag> {
+    if w.minus && !w.signed {
+        p.miss(p.at, .Negative)
+        return .None
+    }
+    let bits: u64 = if w.kind == 'b' { 8 } else if w.kind == 's' { 16 } else if w.kind == 'l' { 64 } else { 32 }
+    let v = (try std.num.parse_u64_radix(w.digits, w.radix)).ok()
+    let top = 1u64 << (bits - 1)
+    let ok = if v is .Some(n) { if w.signed { n < top || (n == top && w.minus) } else { bits == 64 || n < top * 2 } } else { false }
+    if !ok {
+        let said = "${if w.minus { "-" } else { "" }}${w.digits}"
+        p.miss(p.at, .Number(if bits < 32 && !w.signed { "out of range: $said" } else if bits < 32 { "Value out of range. Value:\"$said\" Radix:${w.radix}" } else { "For input string: \"$said\"" }))
+        return .None
+    }
+    let n = if w.minus { neg(v ?? 0) } else { (v ?? 0).to_i64() }
+    .Some(match w.kind {
+        'b' => Tag.Byte(n.to_i8()),
+        's' => Tag.Short(n.to_i16()),
+        'l' => Tag.Long(n),
+        _ => Tag.Int(n.to_i32()),
+    })
+}
+
+@overflow(wrap)
+priv fn neg(v: u64) -> i64 { (0u64 - v).to_i64() }

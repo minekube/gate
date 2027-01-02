@@ -1,0 +1,12 @@
+/// Commands for Minecraft: trees of literals and typed arguments, parsing with errors that point
+/// at the mistake, completion, usage texts, every argument type of every version since 1.13, and
+/// the packets that show a tree to players. Pure code with no host access.
+Package {
+    name: "vein"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "ink" }
+    ]
+}

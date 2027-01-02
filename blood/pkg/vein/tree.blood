@@ -1,0 +1,304 @@
+/// Commands as a tree of words and arguments.
+///
+///     let tree = vein.Tree.new<Act>()
+///     tree.add(vein.literal("party").then(vein.literal("invite").then(vein.argument("who", vein.player()).runs(.Invite))))
+///
+/// `Act` is whatever stands for a command that runs.
+namespace vein
+
+@derive(Eq, Show)
+pub enum Kind {
+    Root,
+    /// A word that is written as it is.
+    Literal,
+    Argument(Type),
+}
+
+/// Where a client gets its suggestions for an argument.
+@derive(Eq, Show)
+pub enum Provider {
+    /// The server.
+    Ask,
+    Sounds,
+    Summonable,
+    PostEffects,
+    /// These words, which the client knows by itself since 26.4.
+    Words(Vec<str>),
+    /// One that only mods have.
+    Named(str),
+}
+
+pub struct Node<C> {
+    pub name: str = "",
+    pub kind: Kind = .Root,
+    /// The numbers of the nodes that may follow.
+    pub children: Vec<u64> = [],
+    /// What runs if the line ends here.
+    pub runs: Option<C> = .None,
+    /// The permission it takes.
+    pub needs: Option<str> = .None,
+    /// Goes on with the children of this node.
+    pub redirect: Option<u64> = .None,
+    /// What changes the one who runs the command on the way through a redirect.
+    pub via: Option<C> = .None,
+    /// The command then runs for several.
+    pub forks: bool = false,
+    pub suggests: Option<Provider> = .None,
+    /// Clients ask before they run it from a click.
+    pub restricted: bool = false,
+}
+
+/// All commands. The first node is the root.
+pub struct Tree<C> { pub nodes: Vec<Node<C>> }
+
+pub fn Tree.new<C>() -> Tree<C> { Tree { nodes: [Node {}] } }
+
+/// A command, or a part of one, that is still being put together. Its own node is the first.
+pub struct Branch<C> {
+    nodes: Vec<Node<C>>,
+    /// Where nodes redirect to, by path.
+    links: Vec<(u64, str)> = [],
+}
+
+/// There is no such command to redirect to.
+@derive(Eq, Show)
+pub struct NoPath { pub path: str }
+
+pub fn literal<C>(name: str) -> Branch<C> { Branch { nodes: [Node { name: name.clone(), kind: .Literal }] } }
+pub fn argument<C>(name: str, move of: Type) -> Branch<C> { Branch { nodes: [Node { name: name.clone(), kind: .Argument(of) }] } }
+
+/// What may follow.
+pub fn Branch.then<C>(move b: Branch<C>, move next: Branch<C>) -> Branch<C> {
+    let Branch { nodes: own, links } = b
+    let Branch { nodes: more, links: later } = next
+    let n = own.len()
+    let nodes: Vec<Node<C>> = []
+    for node in move own {
+        if nodes.is_empty() { node.children.push(n) }
+        nodes.push(node)
+    }
+    for node in move more {
+        for i in 0..node.children.len() { node.children[i] += n }
+        nodes.push(node)
+    }
+    for (from, path) in later { links.push((from + n, path.clone())) }
+    Branch { nodes, links }
+}
+
+/// What runs if the line ends here.
+pub fn Branch.runs<C>(move b: Branch<C>, move run: C) -> Branch<C> {
+    b.nodes[0].runs = .Some(run)
+    move b
+}
+
+/// Only those with the permission `name` see it.
+pub fn Branch.needs<C>(move b: Branch<C>, name: str) -> Branch<C> {
+    b.nodes[0].needs = .Some(name.clone())
+    move b
+}
+
+/// Goes on with what follows `path`, such as `execute`, or with all commands if it is empty.
+pub fn Branch.redirect<C>(move b: Branch<C>, path: str) -> Branch<C> {
+    b.links.push((0, path.clone()))
+    move b
+}
+
+/// What happens on the way through a redirect, such as running as somebody else.
+pub fn Branch.via<C>(move b: Branch<C>, move via: C) -> Branch<C> {
+    b.nodes[0].via = .Some(via)
+    move b
+}
+
+/// The redirect makes the command run for several, and one that fails does not stop the others.
+pub fn Branch.forks<C>(move b: Branch<C>) -> Branch<C> {
+    b.nodes[0].forks = true
+    move b
+}
+
+pub fn Branch.suggests<C>(move b: Branch<C>, move from: Provider) -> Branch<C> {
+    b.nodes[0].suggests = .Some(from)
+    move b
+}
+
+/// Clients ask before they run it from a click.
+pub fn Branch.restricted<C>(move b: Branch<C>) -> Branch<C> {
+    b.nodes[0].restricted = true
+    move b
+}
+
+/// Adds a command. What is already there under the same names stays, and gets what is new.
+pub fn Tree.add<C>(mut t: Tree<C>, move b: Branch<C>) -> u64 fails { NoPath } { t.add_to(0, b)? }
+
+/// Adds a branch to the node `at`.
+pub fn Tree.add_to<C>(mut t: Tree<C>, at: u64, move b: Branch<C>) -> u64 fails { NoPath } {
+    let Branch { nodes, links } = b
+    // Where the nodes go, and whether they are new. A node always comes after the one it follows.
+    let parent: Vec<u64> = []
+    for _ in nodes { parent.push(0) }
+    for i in 0..nodes.len() { for c in nodes[i].children { parent[c] = i } }
+    let to: Vec<u64> = []
+    let fresh: Vec<bool> = []
+    for node in move nodes {
+        let i = to.len()
+        let p = if i == 0 { at } else { to[parent[i]] }
+        let old = t.child(p, node.name)
+        fresh.push(old.is_none())
+        if old is .Some(o) {
+            if node.runs.is_some() { t.nodes[o].runs = node.runs }
+            to.push(o)
+            continue
+        }
+        node.children = []
+        let n = t.nodes.len()
+        t.nodes.push(node)
+        t.nodes[p].children.push(n)
+        to.push(n)
+    }
+    for (from, path) in links {
+        if fresh[from] { t.nodes[to[from]].redirect = .Some(t.find(path) ?? fail NoPath { path: path.clone() }) }
+    }
+    to[0]
+}
+
+pub fn Tree.child<C>(t: Tree<C>, at: u64, name: str) -> Option<u64> {
+    for c in t.nodes[at].children { if t.nodes[c].name == name { return .Some(c) } }
+    .None
+}
+
+/// The node at a path of names with spaces between, such as `party invite`.
+pub fn Tree.find<C>(t: Tree<C>, path: str) -> Option<u64> {
+    let at = 0u64
+    for name in path.split(" ") { if !name.is_empty() { at = t.child(at, name)? } }
+    .Some(at)
+}
+
+/// The names that lead to a node, or nothing if none do.
+pub fn Tree.path<C>(t: Tree<C>, node: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let _ = t.way(0, node, mut out)
+    move out
+}
+
+priv fn Tree.way<C>(t: Tree<C>, at: u64, node: u64, mut out: Vec<str>) -> bool {
+    if at == node { return true }
+    for c in t.nodes[at].children {
+        out.push(t.nodes[c].name.clone())
+        if t.way(c, node, mut out) { return true }
+        let _ = (try out.pop()).ok()
+    }
+    false
+}
+
+/// Another name for a command that is already there.
+pub fn Tree.alias<C: std.Clone>(mut t: Tree<C>, name: str, path: str) -> u64 fails { NoPath } {
+    let to = t.find(path) ?? fail NoPath { path: path.clone() }
+    let n = t.add(literal<C>(name))?
+    t.nodes[n].redirect = .Some(to)
+    t.nodes[n].runs = t.nodes[to].runs.clone()
+    t.nodes[n].needs = t.nodes[to].needs.clone()
+    n
+}
+
+/// Takes a command away.
+pub fn Tree.remove<C>(mut t: Tree<C>, name: str) {
+    let nodes = t.nodes[0].children.clone()
+    t.nodes[0].children = []
+    for c in nodes { if t.nodes[c].name != name { t.nodes[0].children.push(c) } }
+}
+
+/// Adds all commands of another tree. What both have gets what follows in either.
+pub fn Tree.merge<C: std.Clone>(mut t: Tree<C>, move other: Tree<C>) {
+    // Where the nodes of the other went.
+    let to: Vec<Option<u64>> = []
+    for _ in other.nodes { to.push(.None) }
+    to[0] = .Some(0)
+    let fresh: Vec<u64> = []
+    let open: Vec<u64> = [0]
+    let i = 0u64
+    while i < open.len() {
+        let from = open[i]
+        i += 1
+        let at = to[from] ?? 0
+        for c in other.nodes[from].children {
+            if to[c].is_some() { continue }
+            let old = t.child(at, other.nodes[c].name)
+            if old is .Some(o) {
+                if other.nodes[c].runs.is_some() { t.nodes[o].runs = other.nodes[c].runs.clone() }
+                to[c] = .Some(o)
+            } else {
+                let n = t.nodes.len()
+                t.nodes.push(other.nodes[c].bare())
+                t.nodes[at].children.push(n)
+                to[c] = .Some(n)
+                fresh.push(c)
+            }
+            open.push(c)
+        }
+        // Some nodes only follow a redirect.
+        if other.nodes[from].redirect is .Some(r) { if to[r].is_none() {
+            to[r] = .Some(t.nodes.len())
+            t.nodes.push(other.nodes[r].bare())
+            fresh.push(r)
+            open.push(r)
+        } }
+    }
+    for f in fresh { if other.nodes[f].redirect is .Some(r) { t.nodes[to[f] ?? 0].redirect = to[r] } }
+}
+
+/// The node without what follows it.
+priv fn Node.bare<C: std.Clone>(n: Node<C>) -> Node<C> {
+    Node {
+        name: n.name.clone(), kind: n.kind.clone(), runs: n.runs.clone(), needs: n.needs.clone(), via: n.via.clone(), forks: n.forks,
+        suggests: n.suggests.clone(), restricted: n.restricted,
+    }
+}
+
+/// Two branches of a node that take the same input.
+@derive(Eq, Show)
+pub struct Clash {
+    pub at: u64,
+    pub child: u64,
+    pub sibling: u64,
+    /// Examples for the first that the second takes as well.
+    pub inputs: Vec<str>,
+}
+
+/// Where the tree is ambiguous.
+pub fn Tree.ambiguities<C>(t: Tree<C>) -> Vec<Clash> {
+    let out: Vec<Clash> = []
+    t.clashes(0, mut out)
+    move out
+}
+
+priv fn Tree.clashes<C>(t: Tree<C>, at: u64, mut out: Vec<Clash>) {
+    for child in t.nodes[at].children {
+        for sibling in t.nodes[at].children {
+            if child == sibling { continue }
+            let inputs: Vec<str> = []
+            for e in t.nodes[child].examples() { if t.nodes[sibling].takes(e) && !inputs.contains(e) { inputs.push(e.clone()) } }
+            if !inputs.is_empty() { out.push(Clash { at, child, sibling, inputs }) }
+        }
+        t.clashes(child, mut out)
+    }
+}
+
+pub fn Node.examples<C>(n: Node<C>) -> Vec<str> {
+    let none: Vec<str> = []
+    match n.kind {
+        .Root => move none,
+        .Literal => [n.name.clone()].to_vec(),
+        .Argument(of) => of.examples(),
+    }
+}
+
+/// Whether the node takes the start of `line`.
+pub fn Node.takes<C>(n: Node<C>, line: str) -> bool {
+    match n.kind {
+        .Root => false,
+        .Literal => line.starts_with(n.name) && (line.len() == n.name.len() || line.byte(n.name.len()) == ' '),
+        .Argument(of) => {
+            let s = Scanner.new(line)
+            (try of.read(mut s)).is_ok() && (!s.more() || s.peek() == ' ')
+        },
+    }
+}

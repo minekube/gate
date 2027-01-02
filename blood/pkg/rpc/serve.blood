@@ -1,0 +1,288 @@
+/// The listener: one task for every connection, and in HTTP/2 one for every call.
+namespace gate.rpc
+
+/// More connections wait until others are gone.
+priv const MAX_CONNECTIONS: u64 = 256
+/// So many of them may hold open streams, which leaves the others for calls.
+priv const MAX_WATCHING: u64 = 128
+priv const MAX_BODY: u64 = 1048576
+priv const IDLE: std.time.Duration = std.time.seconds(30)
+priv const SLOW: std.time.Duration = std.time.seconds(10)
+/// What every HTTP/2 connection starts with.
+priv const PREFACE: str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+/// Answers the provided `Methods` on `bind`, such as `localhost:8080`, until the task is cancelled.
+pub fn serve(bind: str) needs { Methods, std.sys.Net, std.Log, std.tasks.Tasks } fails { std.sys.IoError } {
+    let local = if bind.starts_with("localhost:") { "127.0.0.1${bind[9..bind.len()]}" } else if bind.starts_with(":") { "[::]$bind" } else { bind.clone() }
+    let addr = std.sys.SocketAddr.parse(local) catch { _ => fail std.sys.io(.Invalid, bind) }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { v6_only: if addr.is_v6() { .Some(false) } else { .None } })?
+    defer std.sys.Net.close_quiet(move listener)
+    std.Log.info("answering RPC requests on ${addr.with_port(std.sys.Net.local_port(listener)?).text()}")
+    let methods = Methods.list()
+    // A task cannot take a connection along, so each finds its own here.
+    let accepted = std.sync.Channel.new<std.os.Fd>(0)
+    let watching = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move watching) }
+    defer std.sync.Channel.close_drain(move accepted) { move fd => std.sys.Net.close_quiet(move fd) }
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        while !std.tasks.scope_cancelled() {
+            reap(mut tasks)
+            if tasks.len() >= MAX_CONNECTIONS {
+                let _ = try std.tasks.sleep(std.time.millis(100))
+                continue
+            }
+            let fd: std.os.Fd = match (try std.sys.Net.accept(listener)) {
+                .Ok(fd) => move fd,
+                .Err(e) => {
+                    // macOS says this when the client is gone again.
+                    if e.kind is .Invalid { continue }
+                    if !std.tasks.scope_cancelled() { std.Log.error("cannot accept RPC clients: $e") }
+                    let _ = try std.tasks.sleep(std.time.seconds(1))
+                    continue
+                },
+            }
+            match accepted.try_send(move fd) {
+                .Ok(_) => {},
+                .Err(.Full { item }) | .Err(.Closed { item }) => std.sys.Net.close_quiet(move item),
+            }
+            tasks.push_linear(fork { serve_one(accepted, methods, watching) })
+        }
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => std.tasks.Task.join_ok(move t) }
+    }
+}
+
+priv fn serve_one(accepted: std.sync.Channel<std.os.Fd>, methods: Vec<Method>, watching: std.sync.Mutex<u64>) needs { Methods, std.sys.Net, std.tasks.Tasks } {
+    let fd: std.os.Fd = accepted.recv() catch { _ => return }
+    // A connection that fails concerns nobody else.
+    let _ = try converse(fd, methods, watching)
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Counts a connection that is to hold a stream open. Answers whether there is room for it.
+priv fn may_watch(watching: std.sync.Mutex<u64>) -> bool {
+    watching.with { mut n =>
+        if n >= MAX_WATCHING { return false }
+        n += 1
+        true
+    }
+}
+
+/// Forgets the tasks that are done.
+priv fn reap(mut tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
+    let i = 0u64
+    while i < tasks.len() {
+        if std.tasks.Task.is_finished(tasks[i]) { std.tasks.Task.join_ok(tasks.swap_remove(i) catch { _ => return }) } else { i += 1 }
+    }
+}
+
+/// The client hung up, or took too long.
+priv struct Gone {}
+
+/// Adds what the client sends next to `rx`.
+priv fn read(fd: std.os.Fd, mut rx: std.bytes.Bytes) needs { std.sys.Net, std.tasks.Tasks } fails { Gone } {
+    let more = with_timeout(IDLE) {
+        let b = std.bytes.Bytes.new()
+        let _ = try std.sys.Net.recv(fd, mut b)
+        b
+    } catch { _ => fail Gone {} }
+    if more.is_empty() { fail Gone {} }
+    rx.push_bytes(more.view_of())
+}
+
+/// The same, however long it takes.
+priv fn read_more(fd: std.os.Fd, mut rx: std.bytes.Bytes) needs { std.sys.Net } fails { Gone } {
+    let had = rx.len()
+    let _ = try std.sys.Net.recv(fd, mut rx)
+    if rx.len() == had { fail Gone {} }
+}
+
+/// Sends all of `tx` and empties it.
+priv fn write(fd: std.os.Fd, mut tx: std.bytes.Bytes) needs { std.sys.Net, std.tasks.Tasks } fails { Gone } {
+    if tx.is_empty() { return }
+    let sent = with_timeout(SLOW) { !(try std.sys.Net.send(fd, tx.view_of())).is_err() } catch { _ => false }
+    if !sent { fail Gone {} }
+    tx.clear()
+}
+
+priv fn converse(fd: std.os.Fd, methods: Vec<Method>, watching: std.sync.Mutex<u64>) needs { Methods, std.sys.Net, std.tasks.Tasks } fails { Gone } {
+    let rx = std.bytes.Bytes.new()
+    read(fd, mut rx)?
+    let preface: [u8] = PREFACE
+    while rx.len() < preface.len() && preface.starts_with(rx.view_of()) { read(fd, mut rx)? }
+    if rx.view_of().starts_with(preface) { http2(fd, mut rx, methods, watching)? } else { http1(fd, mut rx, methods, watching)? }
+}
+
+priv fn http1(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>, watching: std.sync.Mutex<u64>) needs { Methods, std.sys.Net, std.tasks.Tasks } fails { Gone } {
+    let tx = std.bytes.Bytes.new()
+    loop {
+        let scan = 0u64
+        let step = http.next_head(rx.view_of(), mut scan)
+        while step is .More {
+            read(fd, mut rx)?
+            step = http.next_head(rx.view_of(), mut scan)
+        }
+        let status = 0u16
+        let keep = false
+        if step is .Refused { status: why, .. } { status = why }
+        if step is .Whole { head, end } {
+            if head.expect_continue {
+                tx.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+                write(fd, mut tx)?
+            }
+            let body = std.bytes.Bytes.new()
+            let used = end
+            if head.chunked {
+                let d = http.ChunkedDecoder.new()
+                while status == 0 && !d.is_done() {
+                    if used == rx.len() { read(fd, mut rx)? }
+                    used += d.feed_bounded(rx.view_range(used, rx.len()), mut body, MAX_BODY) catch {
+                        http.BodyTooLarge { .. } => { status = 413; 0 },
+                        http.BadReply { .. } => { status = 400; 0 },
+                    }
+                }
+            } else if head.content_length > MAX_BODY {
+                status = 413
+            } else {
+                while rx.len() < end + head.content_length { read(fd, mut rx)? }
+                used = end + head.content_length
+                body.push_bytes(rx.view_range(end, used))
+            }
+            if status == 0 {
+                keep = head.keep_alive
+                let ask = Ask { post: head.method is .Post, path: http.path(rx.view_of(), head).clone(), headers: [], body: move body }
+                for name in HEADERS {
+                    let span = http.header(rx.view_of(), head, name) catch { _ => continue }
+                    if (try std.bytes.to_str(rx.view_span(span))) is .Ok(value) { ask.headers.push(http.H2Field.new(name, value)) }
+                }
+                let a = answer(methods, ask)
+                rx.consume(used)
+                if a.open && !may_watch(watching) {
+                    status = 503
+                } else {
+                    put_http1(a, keep, mut tx)
+                    if a.open {
+                        let _: Result<(), Gone> = try {
+                            write(fd, mut tx)?
+                            loop { read_more(fd, mut rx)? }
+                        }
+                        watching.with { mut n => n -= 1 }
+                        return
+                    }
+                }
+            }
+        }
+        if status != 0 {
+            keep = false
+            put_http1(Answer { status }, false, mut tx)
+        }
+        write(fd, mut tx)?
+        if !keep { return }
+    }
+}
+
+/// The headers that matter here.
+priv const HEADERS: [str; 9] = ["content-type", "content-encoding", "accept-encoding", "connect-protocol-version", "connect-timeout-ms", "grpc-encoding", "grpc-accept-encoding", "grpc-timeout", "traceparent"]
+
+priv fn put_http1(a: Answer, keep: bool, mut tx: std.bytes.Bytes) {
+    tx.push_str("HTTP/1.1 ${a.status} ${http.reason(a.status)}\r\n")
+    for h in a.headers { push_line(mut tx, h) }
+    if !keep { tx.push_str("connection: close\r\n") }
+    if a.trailers.is_empty() && !a.open {
+        tx.push_str("content-length: ${a.body.len()}\r\n\r\n")
+        tx.push_bytes(a.body.view_of())
+        return
+    }
+    tx.push_str("transfer-encoding: chunked\r\n")
+    for t in a.trailers { push_line(mut tx, http.H2Field.new("trailer", std.bytes.to_str(t.name.view_of()) ?? "")) }
+    tx.push_str("\r\n")
+    if !a.body.is_empty() {
+        tx.push_str("${std.text.fmt_hex_u64(a.body.len(), 1)}\r\n")
+        tx.push_bytes(a.body.view_of())
+        tx.push_str("\r\n")
+    }
+    if a.open { return }
+    tx.push_str("0\r\n")
+    for t in a.trailers { push_line(mut tx, t) }
+    tx.push_str("\r\n")
+}
+
+/// One HTTP/2 connection, which its calls share.
+priv struct Session { c: http.H2Conn, tx: std.bytes.Bytes, streams: Vec<u32> = [], watches: bool = false }
+
+priv fn http2(fd: std.os.Fd, mut rx: std.bytes.Bytes, methods: Vec<Method>, watching: std.sync.Mutex<u64>) needs { Methods, std.sys.Net, std.tasks.Tasks } fails { Gone } {
+    let tx = std.bytes.Bytes.new()
+    let c = http.H2Conn.open(.Server, http.H2Config { max_body: MAX_BODY, max_send_body: 16 * MAX_BODY, max_send_buffered: 16 * MAX_BODY }, mut tx)
+    let shared = std.sync.Mutex.new(Session { c: move c, tx: move tx })
+    let asked = std.sync.Channel.new<(u32, Ask)>(0)
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        loop {
+            let (calls, failed) = shared.with { mut s => receive(fd, mut rx, mut s, asked) }
+            for _ in 0..calls { tasks.push_linear(fork { answer_one(fd, shared, asked, methods, watching) }) }
+            reap(mut tasks)
+            if failed { break }
+            let idle = tasks.is_empty() && shared.with { mut s => s.streams.is_empty() }
+            if (if idle { try read(fd, mut rx) } else { try read_more(fd, mut rx) }).is_err() { break }
+        }
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => std.tasks.Task.join_ok(move t) }
+    }
+    std.sync.Channel.release(move asked)
+    let s = std.sync.Mutex.into_inner(move shared)
+    if s.watches { watching.with { mut n => n -= 1 } }
+    s.c.drain(mut s.tx)
+    write(fd, mut s.tx)?
+}
+
+priv fn answer_one(fd: std.os.Fd, shared: std.sync.Mutex<Session>, asked: std.sync.Channel<(u32, Ask)>, methods: Vec<Method>, watching: std.sync.Mutex<u64>) needs { Methods, std.sys.Net, std.tasks.Tasks } {
+    let (stream, ask) = asked.recv() catch { _ => return }
+    let a = answer(methods, ask)
+    shared.with { mut s =>
+        if a.open && !s.watches { s.watches = may_watch(watching) }
+        respond(mut s, stream, if a.open && !s.watches { Answer { status: 503 } } else { a })
+        // The reader notices when the client is gone.
+        let _ = try write(fd, mut s.tx)
+    }
+}
+
+/// Takes in what has been read. Answers the number of new calls, and whether the connection is of no
+/// more use.
+priv fn receive(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut s: Session, asked: std.sync.Channel<(u32, Ask)>) -> (u64, bool) needs { std.sys.Net, std.tasks.Tasks } {
+    let at = 0u64
+    let calls = 0u64
+    let failed = false
+    loop {
+        match (try s.c.receive(rx.view_of(), mut at, mut s.tx)) {
+            .Ok(.Some(.Message { stream, message })) => {
+                let target = http.h2_text(message.headers, ":path") ?? ""
+                let path = target[0..target.find("?") ?? target.len()].clone()
+                let post = (http.h2_text(message.headers, ":method") ?? "") == "POST"
+                calls += 1
+                let _ = asked.try_send((stream, Ask { post, path, headers: message.headers.clone(), body: std.bytes.Bytes.from_vec(message.body.clone()) }))
+            },
+            .Ok(.Some(.Reset { stream, .. })) => s.streams.retain { x => x != stream },
+            .Ok(.Some(_)) => {},
+            .Ok(.None) => break,
+            // The error of one stream, which has been reset, or of the connection.
+            .Err(e) => if e.stream == 0 {
+                failed = true
+                break
+            },
+        }
+    }
+    rx.consume(at)
+    (calls, failed || (try write(fd, mut s.tx)).is_err())
+}
+
+/// Queues an answer. A stream that is gone by now needs none.
+priv fn respond(mut s: Session, stream: u32, a: Answer) {
+    let headers: Vec<http.H2Field> = [http.H2Field.new(":status", "${a.status}")]
+    for h in a.headers { headers.push(h.clone()) }
+    if a.open {
+        s.streams.push(stream)
+        let _ = try s.c.respond_head(stream, headers, false, mut s.tx)
+        let _ = try s.c.respond_data(stream, a.body.view_of(), false, mut s.tx)
+    } else {
+        let _ = try s.c.respond(stream, http.H2Message { headers: move headers, body: a.body.view_of().to_vec(), trailers: a.trailers.clone() }, mut s.tx)
+    }
+}

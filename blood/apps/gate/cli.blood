@@ -1,0 +1,269 @@
+/// The command line: options, their environment variables, and `gate config`.
+namespace gate.cli
+
+/// The version of this program.
+pub const VERSION: str = "0.1.0"
+
+pub const USAGE: str = "NAME:
+   gate - Gate is an extensible Minecraft proxy.
+
+USAGE:
+   gate [global options] [CONFIG]
+   gate config [command options]
+
+COMMANDS:
+   config   Output default configuration file
+   help, h  Shows a list of commands or help for one command
+
+GLOBAL OPTIONS:
+   --config value, -c value     config file (default: ./config.yml) Supports: yaml, json [$$GATE_CONFIG]
+   --debug, -d                  Enable debug mode and highest log verbosity (default: false) [$$GATE_DEBUG]
+   --verbosity value, -v value  The higher the verbosity the more logs are shown (default: 0) [$$GATE_VERBOSITY]
+   --version, -V                Show version information (default: false)
+   --no-auto-reload             Disable automatic config file reloading (default: false) [$$GATE_NO_AUTO_RELOAD]
+   --init-config                Generate ./config.yml from the minimal (all-default) template on start when no config file was found; an existing config file is never touched (default: false) [$$GATE_INIT_CONFIG]
+   --help, -h                   show help
+
+$$GATE_VELOCITY_SECRET and $$GATE_BUNGEEGUARD_SECRET replace the secrets in the config.
+"
+
+pub const CONFIG_USAGE: str = "NAME:
+   gate config - Output default configuration file
+
+USAGE:
+   gate config [command options]
+
+DESCRIPTION:
+   Output the default configuration file to stdout or a file.
+   You can redirect to a file or use the --write flag:
+
+     gate config > config.yml
+     gate config --write              # Writes to config.yml
+
+   An existing config.yml is never overwritten by --write: add --force to replace it
+   on purpose. Shell redirection is not protected by that check.
+
+   Available config types:
+     - full (default): Full configuration with all options
+     - minimal: Empty/minimal configuration (uses all defaults)
+     - simple: Minimal configuration example with servers
+     - lite: Lite mode configuration example
+     - bedrock: Bedrock cross-play configuration example
+
+OPTIONS:
+   --type value, -t value  Config type: full, minimal, simple, lite, or bedrock (default: \"full\")
+   --write, -w             Write config to config.yml instead of stdout (default: false)
+   --force                 Overwrite an existing config.yml (without it, an existing file is left untouched) (default: false)
+   --help, -h              show help
+"
+
+/// Options that make no sense, and the help to show with it.
+pub struct Misuse { pub why: str, pub help: str }
+
+/// What to do besides running the proxy.
+pub enum Command { Run, Help { text: str }, Version, Config { kind: str, write: bool, force: bool } }
+
+pub struct Options {
+    pub command: Command = Command.Run,
+    /// The config file somebody named. It must exist, unless `init` makes it.
+    pub config: Option<str> = .None,
+    pub debug: bool = false,
+    pub verbosity: Option<i64> = .None,
+    pub no_reload: bool = false,
+    pub init: bool = false,
+}
+
+priv enum Kind { Switch, Text, Number }
+priv struct Flag { name: str, short: str = "", kind: Kind = Kind.Switch, env: str = "" }
+
+priv fn global_flags() -> Vec<Flag> {
+    [
+        Flag { name: "config", short: "c", kind: .Text, env: "GATE_CONFIG" },
+        Flag { name: "debug", short: "d", env: "GATE_DEBUG" },
+        Flag { name: "verbosity", short: "v", kind: .Number, env: "GATE_VERBOSITY" },
+        Flag { name: "version", short: "V" },
+        Flag { name: "no-auto-reload", env: "GATE_NO_AUTO_RELOAD" },
+        Flag { name: "init-config", env: "GATE_INIT_CONFIG" },
+        Flag { name: "help", short: "h" },
+    ]
+}
+
+priv fn config_flags() -> Vec<Flag> {
+    [Flag { name: "type", short: "t", kind: .Text }, Flag { name: "write", short: "w" }, Flag { name: "force" }, Flag { name: "help", short: "h" }]
+}
+
+/// The options given so far, by name. The last one wins.
+priv struct Given { values: Map<str, str> }
+
+priv fn Given.on(g: Given, name: str) -> bool { g.values.get_cloned(name) == .Some("true") }
+
+pub fn Options.read() -> Options needs { std.sys.Env } fails { Misuse } {
+    let args: Vec<str> = []
+    while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a) }
+    let flags = global_flags()
+    let g = Given { values: Map.new() }
+    for f in flags {
+        if f.env.is_empty() { continue }
+        let .Some(v) = std.sys.Env.var_non_empty(f.env) else { continue }
+        let .Some(value) = f.value(v) else {
+            let want = if f.kind is .Number { "int" } else { "bool" }
+            fail Misuse { why: "could not parse \"$v\" as $want value from environment variable \"${f.env}\" for flag ${f.name}", help: USAGE }
+        }
+        g.values.insert(f.name.clone(), value)
+    }
+    let i = 0u64
+    let path: Option<str> = .None
+    while i < args.len() {
+        i = g.take(flags, args, i, USAGE)?
+        if i >= args.len() { break }
+        match args[i] {
+            "config" => return config_command(args, i + 1)?,
+            "help" | "h" => {
+                let about = i + 1 < args.len() && args[i + 1] == "config"
+                return Options { command: .Help { text: if about { CONFIG_USAGE } else { USAGE } } }
+            },
+            _ => path = .Some(args[i].clone()),
+        }
+        i += 1
+    }
+    let verbosity: Option<i64> = if g.values.get_cloned("verbosity") is .Some(v) { try std.num.parse_i64(v) } else { .None }
+    Options {
+        command: if g.on("help") { .Help { text: USAGE } } else if g.on("version") { .Version } else { .Run },
+        config: if path.is_some() { path } else { g.values.get_cloned("config") },
+        debug: g.on("debug"),
+        verbosity,
+        no_reload: g.on("no-auto-reload"),
+        init: g.on("init-config"),
+    }
+}
+
+priv fn config_command(args: Vec<str>, from: u64) -> Options fails { Misuse } {
+    let g = Given { values: Map.new() }
+    let _ = g.take(config_flags(), args, from, CONFIG_USAGE)?
+    if g.on("help") { return Options { command: .Help { text: CONFIG_USAGE } } }
+    Options { command: .Config { kind: g.values.get_cloned("type") ?? "full", write: g.on("write"), force: g.on("force") } }
+}
+
+/// Reads options from `args[i]` on and returns the place of the first word that is none.
+priv fn Given.take(mut g: Given, flags: Vec<Flag>, args: Vec<str>, from: u64, help: str) -> u64 fails { Misuse } {
+    let i = from
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--" { return i + 1 }
+        if arg.len() < 2 || !arg.starts_with("-") { return i }
+        let start: u64 = if arg.starts_with("--") { 2 } else { 1 }
+        let equals = arg.find("=") ?? arg.len()
+        let name = arg[start..equals]
+        i += 1
+        let known = false
+        for f in flags {
+            if name != f.name && (name != f.short || f.short.is_empty()) { continue }
+            known = true
+            let next = equals == arg.len() && !(f.kind is .Switch)
+            if next && i >= args.len() { fail Misuse { why: "flag needs an argument: -$name", help: help.clone() } }
+            let raw: str = if next { args[i].clone() } else if equals < arg.len() { arg[equals + 1..arg.len()].clone() } else { "true" }
+            if next { i += 1 }
+            let .Some(value) = f.value(raw) else {
+                fail Misuse { why: if f.kind is .Switch { "invalid boolean value \"$raw\" for -$name: parse error" } else { "invalid value \"$raw\" for flag -$name: parse error" }, help: help.clone() }
+            }
+            g.values.insert(f.name.clone(), value)
+        }
+        if !known { fail Misuse { why: "flag provided but not defined: -$name", help: help.clone() } }
+    }
+    i
+}
+
+/// `raw` in one spelling, or `.None` when the option does not take it.
+priv fn Flag.value(f: Flag, raw: str) -> Option<str> {
+    match f.kind {
+        .Text => .Some(raw.clone()),
+        .Number => {
+            let n: Option<i64> = try std.num.parse_i64(raw)
+            if n.is_some() { .Some(raw.clone()) } else { .None }
+        },
+        .Switch => match raw {
+            "1" | "t" | "T" | "TRUE" | "true" | "True" => .Some("true"),
+            "0" | "f" | "F" | "FALSE" | "false" | "False" => .Some("false"),
+            _ => .None,
+        },
+    }
+}
+
+// Templates
+
+pub shareable extern service Templates {
+    priv fn copy(name: [u8], mut out: [u8]) -> u64 = "gate_template"
+}
+
+/// The config called `kind`, or `.None` when there is none.
+pub fn template(kind: str) -> Option<str> needs { Templates } {
+    let name = std.bytes.of_str(kind)
+    let none: Vec<u8> = []
+    let size = Templates.copy(name.view_of(), mut none.slice_mut(0, 0))
+    if size == 0 { return .None }
+    let out = std.Vec.zeroed_u8(size)
+    let _ = Templates.copy(name.view_of(), mut out.slice_mut(0, size))
+    try std.text.from_utf8(out)
+}
+
+/// `gate config`. Returns the exit code.
+pub fn write_template(kind: str, write: bool, force: bool) -> u8 needs { Templates, std.sys.Fs, std.sys.Stdio } {
+    let .Some(text) = template(kind) else {
+        std.sys.Stdio.eprintln("unknown config type: $kind (valid types: full, minimal, simple, lite, bedrock)")
+        return 1
+    }
+    if !write { return if (try std.sys.Stdio.write_out(text)).is_ok() { 0 } else { 1 } }
+    match (try write_file("config.yml", text, force)) {
+        .Ok(_) => {
+            let _ = try std.sys.Stdio.write_out("Configuration written to config.yml\n")
+            0
+        },
+        .Err(e) => {
+            std.sys.Stdio.eprintln(if e.kind == .Exists { "config.yml already exists, refusing to overwrite it (pass --force to replace it)" } else { "error writing config to \"config.yml\": ${e.kind}" })
+            1
+        },
+    }
+}
+
+/// Writes a file that must not exist yet, unless `replace` is set.
+priv fn write_file(path: str, text: str, replace: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, if replace { .Truncate } else { .CreateNew })?
+    // Half a config must not stay behind.
+    errdefer { if !replace { let _ = try std.sys.Fs.remove(path) } }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+// The config file
+
+/// The names Gate looks for in the working directory, best first. It reads only YAML and JSON, so
+/// one of the others stops the start instead of being skipped.
+priv const ENDINGS: [str; 12] = ["json", "toml", "yaml", "yml", "properties", "props", "prop", "hcl", "tfvars", "dotenv", "env", "ini"]
+
+pub fn find_config() -> Option<str> needs { std.sys.Fs } {
+    for e in ENDINGS {
+        let path = "config.$e"
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        if (try std.sys.Fs.stat(path)) is .Ok(s) { if s.kind != .Dir { return .Some(path) } }
+    }
+    .None
+}
+
+/// What `--init-config` did.
+pub enum Init { Nothing, Written { path: str }, Failed { why: str } }
+
+/// Makes the config file from the minimal template when there is none.
+pub fn init_config(named: Option<str>) -> Init needs { Templates, std.sys.Fs } {
+    if named.is_none() && find_config().is_some() { return .Nothing }
+    let path: str = if named is .Some(p) { p.clone() } else { "config.yml" }
+    let text = template("minimal") ?? ""
+    match (std.path.extension(path) ?? "").lower() {
+        "yml" | "yaml" | "" => {},
+        "json" => text = "${gate.config.merged(text, "{}") ?? "{}"}\n",
+        e => return .Failed { why: "cannot generate $path: unsupported config file extension \".$e\" (use .yml, .yaml or .json)" },
+    }
+    match (try write_file(path, text, false)) {
+        .Ok(_) => .Written { path },
+        .Err(e) => if e.kind == .Exists { .Nothing } else { .Failed { why: "cannot write $path: ${e.kind}" } },
+    }
+}

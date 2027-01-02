@@ -1,0 +1,140 @@
+namespace ink
+
+/// What the tags stand for that are not part of MiniMessage.
+priv fn own() -> Vec<Named> {
+    [
+        tag("name", .Plain("Bob <red>")),
+        tag("parsed", .Parsed("<blue>deep <name>")),
+        tag("comp", .Text(text("C").color(GOLD).append(text("d")))),
+        tag("sty", .Style(Style { color: .Some(AQUA), bold: .Some(true) })),
+        tag("num", .Number(1234567.8915)),
+        tag("cho", .Choice(2.0)),
+        tag("yes", .Switch(true)),
+        tag("date", .Time(std.time.DateTime { date: std.time.Date { year: 2027, month: 1, day: 2 }, time: std.time.TimeOfDay { hour: 3, minute: 4, second: 5, nano: 678000000 } })),
+        tag("list", .Join([text("a"), text("b").color(RED), text("c")].to_vec())),
+    ].to_vec()
+}
+
+/// MiniMessage, the component it makes, and how that is written again.
+priv const CASES: [(str, str, str); 75] = [
+    (r#"plain"#, r#""plain""#, r#"plain"#),
+    (r#"<red>Hello <bold>there</bold>!"#, r#"{"color":"red","extra":[{"bold":true,"text":"there"},"!"],"text":"Hello "}"#, r#"<red>Hello <bold>there</bold>!"#),
+    (r#"<red>one <blue>two</red> three</blue>"#, r#"{"extra":[{"color":"red","extra":[{"color":"blue","text":"two"}],"text":"one "}," three</blue>"],"text":""}"#, r#"<red>one <blue>two</blue></red> three\</blue>"#),
+    (r#"<#ff00aa>hex <#FFAA00>two"#, r##"{"color":"#FF00AA","extra":[{"color":"gold","text":"two"}],"text":"hex "}"##, r#"<#FF00AA>hex <gold>two"#),
+    (r#"<c:green>c<color:#123456>d"#, r##"{"color":"green","extra":[{"color":"#123456","text":"d"}],"text":"c"}"##, r#"<green>c<#123456>d"#),
+    (r#"<grey>a<dark_grey>b"#, r#"{"color":"gray","extra":[{"color":"dark_gray","text":"b"}],"text":"a"}"#, r#"<gray>a<dark_gray>b"#),
+    (r#"<b>1</b><i>2</i><em>3</em><u>4</u><st>5</st><obf>6</obf>"#, r#"{"extra":[{"bold":true,"text":"1"},{"italic":true,"text":"23"},{"underlined":true,"text":"4"},{"strikethrough":true,"text":"5"},{"obfuscated":true,"text":"6"}],"text":""}"#, r#"<bold>1</bold><italic>23</italic><underlined>4</underlined><strikethrough>5</strikethrough><obfuscated>6"#),
+    (r#"<!italic>no<italic:false>no</italic:false>"#, r#"{"italic":false,"text":"nono"}"#, r#"<!italic>nono"#),
+    (r#"<bold>a<!bold>b"#, r#"{"bold":true,"extra":[{"bold":false,"text":"b"}],"text":"a"}"#, r#"<bold>a<!bold>b"#),
+    (r#"<nope>stays</nope> <a b> <> < > <"#, r#""<nope>stays</nope> <a b> <> < > <""#, r#"\<nope>stays\</nope> \<a b> \<> \< > \<"#),
+    (r#"\<red>not a tag \\<red>tag"#, r#"{"extra":[{"color":"red","text":"tag"}],"text":"<red>not a tag \\"}"#, r#"\<red>not a tag \\<red>tag"#),
+    (r#"a<br>b<newline>c"#, r#""a\nb\nc""#, "a\nb\nc"),
+    (r#"<br>"#, r#""\n""#, r#"<br>"#),
+    (r#"<font:uniform>a</font><font:a:b>c"#, r#"{"extra":[{"font":"minecraft:uniform","text":"a"},{"font":"a:b","text":"c"}],"text":""}"#, r#"<font:uniform>a</font><font:a:b>c"#),
+    (r#"<insert:x>a"#, r#"{"insertion":"x","text":"a"}"#, r#"<insert:x>a"#),
+    (r#"<key:key.jump>"#, r#"{"keybind":"key.jump"}"#, r#"<key:key.jump>"#),
+    (r#"<lang:block.minecraft.stone>"#, r#"{"translate":"block.minecraft.stone"}"#, r#"<lang:block.minecraft.stone>"#),
+    (r#"<lang:a.b:'<red>x':y> z"#, r#"{"extra":[" z"],"translate":"a.b","with":[{"color":"red","text":"x"},"y"]}"#, r#"<lang:a.b:'<red>x':'y'> z"#),
+    (r#"<lang_or:a.b:'fall':z>"#, r#"{"translate":"a.b","fallback":"fall","with":["z"]}"#, r#"<lang_or:a.b:fall:'z'>"#),
+    (r#"<sel:@a>"#, r#"{"selector":"@a"}"#, r#"<sel:@a>"#),
+    (r#"<selector:@p:', '>"#, r#"{"selector":"@p","separator":", "}"#, r#"<sel:@p:', '>"#),
+    (r#"<score:@s:points>"#, r#"{"score":{"name":"@s","objective":"points"}}"#, r#"<score:@s:points>"#),
+    (r#"<nbt:block:'1 2 3':x>"#, r#"{"nbt":"x","interpret":false,"plain":false,"block":"1 2 3"}"#, r#"<nbt:block:'1 2 3':x>"#),
+    (r#"<nbt:entity:@s:x:', ':interpret>"#, r#"{"nbt":"x","interpret":true,"plain":false,"separator":", ","entity":"@s"}"#, r#"<nbt:entity:@s:x:', ':interpret>"#),
+    (r#"<nbt:storage:a:b:interpret>"#, r#"{"nbt":"b","interpret":true,"plain":false,"storage":"minecraft:a"}"#, r#"<nbt:storage:'minecraft:a':b:interpret>"#),
+    (r#"<sprite:block/stone>"#, r#"{"sprite":"minecraft:block/stone"}"#, r#"<sprite:'minecraft:block/stone'>"#),
+    (r#"<sprite:'minecraft:items':item/porkchop>"#, r#"{"atlas":"minecraft:items","sprite":"minecraft:item/porkchop"}"#, r#"<sprite:'minecraft:items':'minecraft:item/porkchop'>"#),
+    (r#"<head:Notch>"#, r#"{"hat":true,"player":"Notch"}"#, r#"<head:Notch>"#),
+    (r#"<head:Notch:false>"#, r#"{"hat":false,"player":"Notch"}"#, r#"<head:Notch:false>"#),
+    (r#"<head:0000002a-0000-0000-0000-00000000000b>"#, r#"{"hat":true,"player":{"id":[42,0,0,11]}}"#, r#"<head:0000002a-0000-0000-0000-00000000000b>"#),
+    (r#"<head:entity/player/wide/steve>"#, r#"{"hat":true,"player":{"texture":"minecraft:entity/player/wide/steve"}}"#, r#"<head:entity/player/wide/steve>"#),
+    (r#"<shadow:red>a"#, r#"{"shadow_color":1073698133,"text":"a"}"#, r#"<shadow:red:0.24705882>a"#),
+    (r#"<shadow:red:0.5>a"#, r#"{"shadow_color":2147439957,"text":"a"}"#, r#"<shadow:red:0.49803922>a"#),
+    (r#"<shadow:#11223344>a"#, r#"{"shadow_color":1141973555,"text":"a"}"#, r#"<shadow:#11223344>a"#),
+    (r#"<!shadow>a"#, r#"{"shadow_color":0,"text":"a"}"#, r#"<!shadow>a"#),
+    (r#"<gradient>abc"#, r##"{"extra":[{"extra":[{"color":"white","text":"a"},{"color":"#808080","text":"b"},{"color":"black","text":"c"}],"text":""}],"text":""}"##, r#"<gradient>abc"#),
+    (r#"<gradient:red:blue>abc<bold>de</bold>f</gradient>g"#, r##"{"extra":[{"extra":[{"extra":[{"color":"red","text":"a"},{"color":"#DD5577","text":"b"},{"color":"#BB5599","text":"c"}],"text":""},{"bold":true,"extra":[{"color":"#9955BB","text":"d"},{"color":"#7755DD","text":"e"}],"text":""},{"color":"blue","text":"f"}],"text":""},"g"],"text":""}"##, r#"<gradient:red:blue>abc<bold>de</bold>f</gradient>g"#),
+    (r#"<gradient:red:#00ff00:blue>abcdef"#, r##"{"extra":[{"extra":[{"color":"red","text":"a"},{"color":"#999933","text":"b"},{"color":"#33DD11","text":"c"},{"color":"#11DD33","text":"d"},{"color":"#339999","text":"e"},{"color":"blue","text":"f"}],"text":""}],"text":""}"##, r#"<gradient:red:#00FF00:blue>abcdef"#),
+    (r#"<gradient:red:blue>a<green>b</green>c"#, r#"{"extra":[{"color":"red","text":"a"},{"color":"green","text":"b"},{"color":"blue","text":"c"}],"text":""}"#, r#"<gradient:red:blue>a<green>b</green>c"#),
+    (r#"<gradient:red:blue>a<lang:x>b"#, r##"{"extra":[{"color":"red","text":"a"},{"color":"#AA55AA","extra":[{"color":"blue","text":"b"}],"translate":"x"}],"text":""}"##, r#"<gradient:red:blue>a<lang:x>b"#),
+    (r#"<rainbow>abcdef"#, r##"{"extra":[{"extra":[{"color":"#FF0000","text":"a"},{"color":"#FFFF00","text":"b"},{"color":"#00FF00","text":"c"},{"color":"#00FFFF","text":"d"},{"color":"#0000FF","text":"e"},{"color":"#FF00FF","text":"f"}],"text":""}],"text":""}"##, r#"<rainbow>abcdef"#),
+    (r#"<rainbow:!>abcdef"#, r##"{"extra":[{"extra":[{"color":"#FF00FF","text":"a"},{"color":"#0000FF","text":"b"},{"color":"#00FFFF","text":"c"},{"color":"#00FF00","text":"d"},{"color":"#FFFF00","text":"e"},{"color":"#FF0000","text":"f"}],"text":""}],"text":""}"##, r#"<rainbow:!>abcdef"#),
+    (r#"<rainbow:3>abcdef"#, r##"{"extra":[{"extra":[{"color":"#32FF00","text":"a"},{"color":"#00FFCB","text":"b"},{"color":"#0033FF","text":"c"},{"color":"#CC00FF","text":"d"},{"color":"#FF0032","text":"e"},{"color":"#FFCB00","text":"f"}],"text":""}],"text":""}"##, r#"<rainbow:3>abcdef"#),
+    (r#"<rainbow:!7>😀ü"#, r##"{"extra":[{"extra":[{"color":"#CBFF00","text":"😀"},{"color":"#3200FF","text":"ü"}],"text":""}],"text":""}"##, r#"<rainbow:!7>😀ü"#),
+    (r#"<transition:red:blue:0.5>a"#, r##"{"color":"#AA55AA","text":"a"}"##, r#"<#AA55AA>a"#),
+    (r#"<transition:red:green:blue:-0.3>a"#, r##"{"color":"#99BB55","text":"a"}"##, r#"<#99BB55>a"#),
+    (r#"<click:run_command:/a b>a"#, r#"{"click_event":{"action":"run_command","command":"/a b"},"text":"a"}"#, r#"<click:run_command:'/a b'>a"#),
+    (r#"<click:open_url:'https://a.b'>a"#, r#"{"click_event":{"action":"open_url","url":"https://a.b"},"text":"a"}"#, r#"<click:open_url:'https://a.b'>a"#),
+    (r#"<click:change_page:3>a"#, r#"{"click_event":{"action":"change_page","page":3},"text":"a"}"#, r#"<click:change_page:'3'>a"#),
+    (r#"<click:copy_to_clipboard:x>a"#, r#"{"click_event":{"action":"copy_to_clipboard","value":"x"},"text":"a"}"#, r#"<click:copy_to_clipboard:'x'>a"#),
+    (r#"<click:suggest_command:"/a \"b">a"#, r#"{"click_event":{"action":"suggest_command","command":"/a \"b"},"text":"a"}"#, r#"<click:suggest_command:'/a "b'>a"#),
+    (r#"<click:open_url:'a b'>refused"#, r#""<click:open_url:'a b'>refused""#, r#"\<click:open_url:'a b'>refused"#),
+    (r#"<click:nope:x>refused"#, r#""<click:nope:x>refused""#, r#"\<click:nope:x>refused"#),
+    (r#"<hover:show_text:'<red>h <bold>i'>a"#, r#"{"hover_event":{"action":"show_text","value":{"color":"red","extra":[{"bold":true,"text":"i"}],"text":"h "}},"text":"a"}"#, r#"<hover:show_text:'<red>h <bold>i'>a"#),
+    (r#"<hover:show_item:stone>a"#, r#"{"hover_event":{"action":"show_item","id":"minecraft:stone","count":1},"text":"a"}"#, r#"<hover:show_item:stone>a"#),
+    (r#"<hover:show_item:minecraft:stone:3>a"#, r#""<hover:show_item:minecraft:stone:3>a""#, r#"\<hover:show_item:minecraft:stone:3>a"#),
+    (r#"<hover:show_entity:pig:0000002a-0000-0000-0000-00000000000b:'<gold>P'>a"#, r#"{"hover_event":{"action":"show_entity","id":"minecraft:pig","uuid":[42,0,0,11],"name":{"color":"gold","text":"P"}},"text":"a"}"#, r#"<hover:show_entity:pig:0000002a-0000-0000-0000-00000000000b:'<gold>P'>a"#),
+    (r#"<red>a<reset>b"#, r#"{"extra":[{"color":"red","text":"a"},"b"],"text":""}"#, r#"<red>a</red>b"#),
+    (r#"<red/>a<bold/>b"#, r#""ab""#, r#"ab"#),
+    (r#"<yellow><hover:show_text:"it's"><click:run_command:/x>x</click></hover> y"#, r#"{"color":"yellow","extra":[{"click_event":{"action":"run_command","command":"/x"},"hover_event":{"action":"show_text","value":"it's"},"text":"x"}," y"],"text":""}"#, r#"<yellow><click:run_command:'/x'><hover:show_text:"it's">x</hover></click> y"#),
+    (r#"<name>"#, r#""Bob <red>""#, r#"Bob \<red>"#),
+    (r#"<red><parsed>!"#, r#"{"color":"blue","text":"deep Bob <red>!"}"#, r#"<blue>deep Bob \<red>!"#),
+    (r#"<comp>!"#, r#"{"extra":[{"color":"gold","text":"Cd"},"!"],"text":""}"#, r#"<gold>Cd</gold>!"#),
+    (r#"<sty>a</sty>b"#, r#"{"extra":[{"bold":true,"color":"aqua","text":"a"},"b"],"text":""}"#, r#"<bold><aqua>a</aqua></bold>b"#),
+    (r#"<num>"#, r#""1,234,567.891""#, r#"1,234,567.891"#),
+    (r#"<num:de>"#, r#""1.234.567,891""#, r#"1.234.567,891"#),
+    (r#"<num:'#.00'>"#, r#""1234567.89""#, r#"1234567.89"#),
+    (r#"<num:fr:'#,##0.0'>"#, r#""1 234 567,9""#, r#"1 234 567,9"#),
+    (r#"<cho:'0#none|1#one|1<many'>"#, r#""many""#, r#"many"#),
+    (r#"<yes:'on':'<red>off'>"#, r#""on""#, r#"on"#),
+    (r#"<date:'yyyy-MM-dd HH:mm:ss.SSS EEEE d. MMM'>"#, r#""2027-01-02 03:04:05.678 Saturday 2. Jan""#, r#"2027-01-02 03:04:05.678 Saturday 2. Jan"#),
+    (r#"<list>"#, r#"{"extra":[{"color":"red","text":"b"},"c"],"text":"a"}"#, r#"a<red>b</red>c"#),
+    (r#"<list:', '>"#, r#"{"extra":[{"color":"red","text":"b"},", c"],"text":"a, "}"#, r#"a, <red>b</red>, c"#),
+    (r#"<list:', ':' and '>"#, r#"{"extra":[{"color":"red","text":"b"}," and c"],"text":"a, "}"#, r#"a, <red>b</red> and c"#),
+    (r#"<hover:show_text:'Hi <name>'><name:x>"#, r#"{"hover_event":{"action":"show_text","value":"Hi Bob <red>"},"text":"<name:x>"}"#, r#"<hover:show_text:'Hi Bob \\<red>'>\<name:x>"#),
+]
+
+test "MiniMessage makes the right components and is written back" {
+    for (said, json, again) in CASES {
+        let t = mini_with(said, tags: own())
+        assert t.to_json() == from_json(json)?.to_json()
+        assert t.to_mini() == again
+    }
+}
+
+test "MiniMessage takes anything" {
+    for s in ["", "<", ">", "</", "</>", "<red", "<red:", "<:>", "<'", "\\", "<hover:show_text:'<hover:show_text:<red>>'>", "§c", "<a:'b>c", "<red:\\>"] {
+        let t = mini(s)
+        assert mini(t.to_mini()).plain() == t.plain()
+    }
+    assert mini("<red").plain() == "<red"
+    assert mini(std.text.repeat("<b>", 2000)).plain().len() == (2000 - 128) * 3
+}
+
+test "strict MiniMessage refuses what is left open" {
+    assert strict_mini("<red>a</red>", .{})?.plain() == "a"
+    for s in ["<red>a", "<red><b>a</red></b>", "a<reset>b", "§ca"] { assert (try strict_mini(s, .{})).is_err() }
+    for (said, _, _) in CASES {
+        let t = mini_with(said, tags: own())
+        assert strict_mini(t.to_strict_mini(), .{})?.to_json() == mini(t.to_mini()).to_json()
+    }
+}
+
+test "only some tags" {
+    assert mini_with("<red>a<click:run_command:/x>b", allowed: .NoEvents).plain() == "a<click:run_command:/x>b"
+    assert mini_with("<red>a<b>b", allowed: .Only([Standard.Bold])).plain() == "<red>ab"
+    assert mini_with("<red>a<br>", allowed: .Looks) == text("a\n").color(RED)
+}
+
+test "tags come from a function" {
+    let t = mini_by("<up:hi> <down:HI>", .{}) { name, args =>
+        if name == "up" { Option.Some(Tag.Plain(std.text.ascii_upper_str(args[0]))) } else { Option.None }
+    }
+    assert t.plain() == "HI <down:HI>"
+}
+
+test "tags are shown or taken out" {
+    assert escape_mini("<red>a</red> <nope>") == "\\<red>a\\</red> <nope>"
+    assert mini(escape_mini("<red>a</red>")).plain() == "<red>a</red>"
+    assert strip_mini("<red>a</red> <nope><hover:show_text:'<b>x'>b") == "a <nope>b"
+}

@@ -1,0 +1,232 @@
+namespace ink
+
+/// How numbers look without a pattern.
+pub const NUMBER: str = "#,##0.###"
+
+/// The signs for thousands and fractions in a language such as `de` or `de-CH`.
+priv fn signs(lang: str) -> (str, str) {
+    let low = std.text.ascii_lower_str(lang).replace("_", "-")
+    if low == "de-ch" || low == "de-li" || low == "it-ch" { return ("’", ".") }
+    if low == "de-at" || low == "pt-pt" { return ("\u{a0}", ",") }
+    if low.starts_with("es-") && "es-mx es-us es-pr es-gt es-hn es-ni es-pa es-pe es-sv es-do".contains(low) { return (",", ".") }
+    let name: str = if (try low.find("-")) is .Ok(i) { low[0..i].clone() } else { low }
+    match name {
+        "de" | "es" | "it" | "nl" | "pt" | "id" | "tr" | "da" | "el" | "hr" | "sl" | "ro" | "vi" | "ca" | "is" => (".", ","),
+        "fr" => ("\u{202f}", ","),
+        "ru" | "uk" | "pl" | "cs" | "sk" | "sv" | "nb" | "no" | "nn" | "fi" | "hu" | "bg" | "lt" | "lv" | "et" | "be" => ("\u{a0}", ","),
+        _ => (",", "."),
+    }
+}
+
+/// Writes a number by a pattern such as `#,##0.00`, in which `0` is a digit that always shows and
+/// `#` one that shows if there is something to show. Text in `'` stays as it is. `.None` if the
+/// pattern makes no sense.
+pub fn write_number(v: f64, pattern: str, lang: str) -> Option<str> {
+    if std.f64.is_nan(v) { return .Some("NaN") }
+    let negative = v < 0.0
+    let halves = split_pattern(pattern)
+    let p = Pattern.parse(halves[0])?
+    if halves.len() > 1 {
+        // Of the second pattern, only what stands around the digits counts.
+        let below = Pattern.parse(halves[1])?
+        if negative { p = Pattern { digits: p.digits.clone(), ..below } }
+    }
+    let size = std.f64.abs(v) * p.times
+    let body = if std.f64.is_finite(size) { p.write(size, signs(lang)) } else { "∞" }
+    let zero = true
+    for i in 0..body.len() { if body.byte(i) >= '1' { zero = false } }
+    .Some("${if negative && !zero && halves.len() < 2 { "-" } else { "" }}${p.before}$body${p.after}")
+}
+
+priv fn split_pattern(s: str) -> Vec<str> {
+    let quoted = false
+    for i in 0..s.len() {
+        if s.byte(i) == '\'' { quoted = !quoted }
+        if s.byte(i) == ';' && !quoted { return [s[0..i].clone(), s[i + 1..s.len()].clone()].to_vec() }
+    }
+    [s.clone()].to_vec()
+}
+
+priv struct Pattern { before: str = "", digits: str = "", after: str = "", times: f64 = 1.0 }
+
+priv fn Pattern.parse(s: str) -> Option<Pattern> {
+    let p = Pattern {}
+    let quoted = false
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        let end = i + 1
+        while end < s.len() && !s.is_char_boundary(end) { end += 1 }
+        let c = s[i..end]
+        i = end
+        if b == '\'' {
+            if i < s.len() && s.byte(i) == '\'' {
+                if p.digits.is_empty() { p.before.push("'") } else { p.after.push("'") }
+                i += 1
+            } else {
+                quoted = !quoted
+            }
+            continue
+        }
+        if !quoted && p.after.is_empty() && (b == '#' || b == '0' || b == ',' || b == '.') {
+            p.digits.push(c)
+            continue
+        }
+        if !quoted && (b == '#' || b == '0' || b == ',' || b == '.') { return .None }
+        if !quoted && b == '%' { p.times = 100.0 }
+        if !quoted && c == "‰" { p.times = 1000.0 }
+        if p.digits.is_empty() { p.before.push(c) } else { p.after.push(c) }
+    }
+    if p.digits.is_empty() { p.digits = "#" }
+    if quoted || !p.is_even() { return .None }
+    .Some(move p)
+}
+
+/// Whether the `#` stand outside the `0`, and there is one point with no comma after it.
+priv fn Pattern.is_even(p: Pattern) -> bool {
+    let point = p.digits.find(".") catch { _ => p.digits.len() }
+    let whole = p.digits[0..point].clone().replace(",", "")
+    let rest = if point < p.digits.len() { p.digits[point + 1..p.digits.len()] } else { "" }
+    !rest.contains(".") && !rest.contains(",") && !p.digits.contains(",,") && !p.digits[0..point].ends_with(",") && !whole.contains("0#") && !rest.contains("#0")
+}
+
+priv fn Pattern.write(p: Pattern, v: f64, marks: (str, str)) -> str {
+    let point = p.digits.find(".") catch { _ => p.digits.len() }
+    let whole = p.digits[0..point]
+    let rest = if point < p.digits.len() { p.digits[point + 1..p.digits.len()] } else { "" }
+    let group: u64 = if (try std.text.rfind(whole, ",")) is .Ok(at) { whole.len() - at - 1 } else { 0 }
+    let least = std.text.count(whole, "0")
+    let most = std.num.min(rest.len(), 15)
+    let always = std.num.min(std.text.count(rest, "0"), 15)
+    let (front, back) = fixed(v, most)
+    if front == "0" && least == 0 && !(back.is_empty() || back == std.text.repeat("0", back.len())) { front = "" }
+    while front.len() < least { front = "0$front" }
+    while back.len() > always && back.ends_with("0") { back = back[0..back.len() - 1].clone() }
+    let out = ""
+    for i in 0..front.len() {
+        if group > 0 && i > 0 && (front.len() - i) % group == 0 { out.push(marks.0) }
+        out.push(front[i..i + 1])
+    }
+    if !back.is_empty() || p.digits.ends_with(".") { out.push(marks.1) }
+    out.push(back)
+    out
+}
+
+/// The digits before and after the point, rounded to `n` of the latter, halves to even.
+priv fn fixed(v: f64, n: u64) -> (str, str) {
+    let scale: f64 = 1.0
+    for _ in 0..n { scale = scale * 10.0 }
+    let scaled = std.f64.round_ties_even(v * scale)
+    if v * scale - std.f64.floor(v * scale) == 0.5 {
+        // The product was rounded itself. What it lost says on which side of the half it was.
+        let lost = std.f64.fma(v, scale, -(v * scale))
+        if lost != 0.0 { scaled = if lost > 0.0 { std.f64.ceil(v * scale) } else { std.f64.floor(v * scale) } }
+    }
+    if scaled >= 9007199254740992.0 {
+        // No fraction is left at this size, and more digits than these mean nothing.
+        let size = v
+        let zeros = 0u64
+        while size >= 1e17 {
+            size = size / 10.0
+            zeros += 1
+        }
+        return ("${size.to_u64()}${std.text.repeat("0", zeros)}", std.text.repeat("0", n))
+    }
+    let all = "${scaled.to_u64()}"
+    while all.len() <= n { all = "0$all" }
+    (all[0..all.len() - n].clone(), all[all.len() - n..all.len()].clone())
+}
+
+/// Picks a text by number from a list such as `0#none|1#one|1<many`. `#` means from this number
+/// on, and `<` above it.
+pub fn choose(v: f64, pattern: str) -> Option<str> {
+    let chosen: Option<str> = .None
+    for part in pattern.split("|") {
+        let at = std.text.find_byte_from(part, 0, { b => b == '#' || b == '<' }) ?? (part.find("≤") catch { _ => return .None })
+        let limit = number_of(part[0..at].trim())?
+        let above = part.byte(at) == '<'
+        let from = if part.byte(at) < 128 { at + 1 } else { at + 3 }
+        if chosen.is_none() || v > limit || (v == limit && !above) { chosen = .Some(part[from..part.len()].clone()) }
+    }
+    chosen
+}
+
+/// Writes a time by a pattern such as `yyyy-MM-dd HH:mm:ss` or `EEEE, d. MMMM`. Text in `'` stays
+/// as it is. `.None` if a letter is unknown.
+pub fn write_time(at: std.time.DateTime, pattern: str) -> Option<str> {
+    let out = ""
+    let i = 0u64
+    while i < pattern.len() {
+        let b = pattern.byte(i)
+        if b == '\'' {
+            if i + 1 < pattern.len() && pattern.byte(i + 1) == '\'' {
+                out.push("'")
+                i += 2
+                continue
+            }
+            i += 1
+            while i < pattern.len() {
+                let end = pattern.find_from("'", i) catch { _ => return .None }
+                out.push(pattern[i..end])
+                i = end + 1
+                if i >= pattern.len() || pattern.byte(i) != '\'' { break }
+                out.push("'")
+                i += 1
+            }
+            continue
+        }
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) {
+            let end = i + 1
+            while end < pattern.len() && !pattern.is_char_boundary(end) { end += 1 }
+            out.push(pattern[i..end])
+            i = end
+            continue
+        }
+        let end = i
+        while end < pattern.len() && pattern.byte(end) == b { end += 1 }
+        out.push(time_part(at, b, end - i)?)
+        i = end
+    }
+    .Some(out)
+}
+
+priv fn pad(v: u64, n: u64) -> str {
+    let s = "$v"
+    while s.len() < n { s = "0$s" }
+    s
+}
+
+priv fn time_part(at: std.time.DateTime, letter: u8, n: u64) -> Option<str> {
+    let d = at.date
+    let t = at.time
+    let hour: u8 = t.hour
+    let month: u8 = d.month
+    let first = std.time.days_from_civil(std.time.Date { month: 1, day: 1, ..d })
+    let days = std.time.days_from_civil(d)
+    // 1970 began on a Thursday. Monday is 0.
+    let weekday = (((days + 3) % 7 + 7) % 7).to_u64()
+    let year = if d.year > 0 { d.year.to_u64() } else { (1 - d.year).to_u64() }
+    .Some(match letter {
+        'y' | 'u' => if n == 2 { pad(year % 100, 2) } else { pad(year, n) },
+        'M' | 'L' => if n >= 4 { std.time.month_long(d.month) } else if n == 3 { std.time.month_short(d.month) } else { pad(month.to_u64(), n) },
+        'd' => pad(d.day.to_u64(), n),
+        'D' => pad((days - first).to_u64() + 1, n),
+        'E' => {
+            let name = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][weekday]
+            if n >= 4 { name.clone() } else { name[0..3].clone() }
+        },
+        'e' => pad((weekday + 1) % 7 + 1, n),
+        'a' => if hour < 12 { "AM" } else { "PM" },
+        'H' => pad(hour.to_u64(), n),
+        'k' => pad(if hour == 0 { 24 } else { hour.to_u64() }, n),
+        'K' => pad(hour.to_u64() % 12, n),
+        'h' => pad((hour.to_u64() + 11) % 12 + 1, n),
+        'm' => pad(t.minute.to_u64(), n),
+        's' => pad(t.second.to_u64(), n),
+        'S' => pad(t.nano.to_u64(), 9)[0..std.num.min(n, 9)].clone(),
+        'n' => pad(t.nano.to_u64(), n),
+        'G' => if d.year > 0 { "AD" } else { "BC" },
+        'Q' => pad((month.to_u64() + 2) / 3, n),
+        _ => return .None,
+    })
+}

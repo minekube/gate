@@ -1,0 +1,85 @@
+namespace gate.proto.commands
+
+/// Root, `/stop`, `/server <x>` with an argument type no version has, and an alias of it.
+priv fn tree(root_first: bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([5, 0, 3, 1, 2, 3, 5, 0, 4])
+    b.push_str("stop")
+    b.push_bytes([5, 1, 4, 6])
+    b.push_str("server")
+    b.push_bytes([9, 0, 2, 5])
+    b.push_str("alias")
+    b.push_bytes([6, 0, 1])
+    b.push_str("x")
+    b.push_bytes([0xff, 0x7f, 1, 2, 3])
+    b.push_byte(if root_first { 0 } else { 1 })
+    (move b).into_vec()
+}
+
+priv fn line(name: str, args: [str]) -> vein.Branch<u8> {
+    let b = vein.literal<u8>(name).runs(1)
+    for i in 0..args.len() {
+        let next = vein.argument<u8>(args[args.len() - 1 - i], if i == 0 { .Greedy } else { .Phrase }).suggests(.Ask).runs(1)
+        b = if i == 0 { next } else { (move next).then(b) }
+    }
+    if args.is_empty() { move b } else { vein.literal<u8>(name).runs(1).then(b) }
+}
+
+priv fn own(move list: Vec<vein.Branch<u8>>) -> vein.Tree<u8> {
+    let t = vein.Tree.new<u8>()
+    for b in move list { let _ = (try t.add(b)).ok() }
+    move t
+}
+
+test "commands join the tree and unknown argument types stay as they are" {
+    let old = tree(true)
+    let new = add(old.view_of(), 774, own([line("server", ["name"]), line("glist", [])]), vein.all, [])?
+    let raw = new.view_of()
+    // Three more nodes. The server's own /server is no longer reachable from the root.
+    assert std.enc.hex_str(raw[0..7]) == "08000401030506"
+    let kept = old.view_of()[6..old.len() - 1]
+    assert std.enc.hex_str(raw[7..7 + kept.len()]) == std.enc.hex_str(kept)
+    let ask = std.enc.hex_str(std.bytes.of_str("minecraft:ask_server"))
+    assert std.enc.hex_str(raw[7 + kept.len()..raw.len()]) == "05010706736572766572050005676c6973741600046e616d65050214${ask}00"
+}
+
+test "argument types wrapped for the proxy are unwrapped" {
+    // A node "x" of type 52 without properties, then one of type 51 with two bytes of them.
+    let new: Vec<u8> = [2, 0, 1, 'x', 0x80, 0xfe, 0xff, 0xff, 0x0f, 52, 0, 6, 0, 1, 'y', 0x80, 0xfe, 0xff, 0xff, 0x0f, 51, 2, 8, 9, 0]
+    let .Some(plain) = unwrap(new.view_of(), 763)? else { assert false; return }
+    assert std.enc.hex_str(plain.view_of()) == "02000178340600017933080900"
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_str(mut b, "crossstitch:mod_argument")
+    gate.proto.wire.put_str(mut b, "a:b")
+    b.push_bytes([1, 7, 0])
+    let .Some(named) = unwrap(b.view_of(), 754)? else { assert false; return }
+    assert std.enc.hex_str(named.view_of()) == "03613a620700"
+    assert unwrap(tree(true).view_of(), 763)?.is_none()
+    // Cut off in the middle.
+    assert (try unwrap(new.view_of()[0..9], 763)).is_err()
+    assert (try unwrap(new.view_of()[0..23], 763)).is_err()
+}
+
+test "a tree that is not understood fails" {
+    let none = own([line("glist", [])])
+    assert (try add(tree(false).view_of(), 774, none, vein.all, [])).is_err()
+    assert (try add([], 774, none, vein.all, [])).is_err()
+    assert (try add([2, 0, 0x7f, 0], 774, none, vein.all, [])).is_err()
+    assert (try add([9, 5, 0, 1, 'a', 0], 774, none, vein.all, [])).is_err()
+}
+
+test "text arguments follow the version" {
+    let empty: Vec<u8> = [1, 0, 0, 0]
+    let c = own([line("send", ["player", "server"])])
+    let old = add(empty.view_of(), 404, c, vein.all, [])?
+    assert old.view_of()[0] == 4
+    let new = add(empty.view_of(), 778, c, vein.all, [])?
+    assert std.enc.hex_str(new.view_of()) == "040001010501020473656e6416010306706c617965722a00160006736572766572140000"
+}
+
+test "offered words are read and written" {
+    let list = ["/seed", "/server"].to_vec()
+    let a = offer(list)
+    assert std.enc.hex_str(a.view_of()) == "02052f73656564072f736572766572"
+    assert words(a.view_of())? == list
+}

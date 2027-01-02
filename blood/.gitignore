@@ -1,0 +1,15 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/gate
+/lobby
+/lobby
+/tests/e2e/node_modules
+/tests/e2e/run
+/tests/paper
+/tests/bench/bench

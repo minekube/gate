@@ -1,0 +1,101 @@
+namespace vein
+
+/// Since 1.19 a type goes by number. These are the versions that changed the numbers.
+priv const ID_VERSIONS: [i32; 10] = [759, 761, 762, 765, 766, 770, 771, 776, 777, 778]
+
+priv struct Ids { name: str, ids: [i32; 10] }
+
+/// The numbers of each type in those versions, or -1 where it does not exist.
+priv const IDS: [Ids; 70] = [
+    Ids { name: "brigadier:bool", ids: [0, 0, 0, 0, 0, 0, 0, 0, 0, 4] },
+    Ids { name: "brigadier:float", ids: [1, 1, 1, 1, 1, 1, 1, 1, 1, 15] },
+    Ids { name: "brigadier:double", ids: [2, 2, 2, 2, 2, 2, 2, 2, 2, 11] },
+    Ids { name: "brigadier:integer", ids: [3, 3, 3, 3, 3, 3, 3, 3, 3, 24] },
+    Ids { name: "brigadier:long", ids: [4, 4, 4, 4, 4, 4, 4, 4, 4, 29] },
+    Ids { name: "brigadier:string", ids: [5, 5, 5, 5, 5, 5, 5, 5, 5, -1] },
+    Ids { name: "minecraft:entity", ids: [6, 6, 6, 6, 6, 6, 6, 6, 6, 12] },
+    Ids { name: "minecraft:game_profile", ids: [7, 7, 7, 7, 7, 7, 7, 7, 7, 18] },
+    Ids { name: "minecraft:block_pos", ids: [8, 8, 8, 8, 8, 8, 8, 8, 8, 1] },
+    Ids { name: "minecraft:column_pos", ids: [9, 9, 9, 9, 9, 9, 9, 9, 9, 5] },
+    Ids { name: "minecraft:vec3", ids: [10, 10, 10, 10, 10, 10, 10, 10, 10, 61] },
+    Ids { name: "minecraft:vec2", ids: [11, 11, 11, 11, 11, 11, 11, 11, 11, 60] },
+    Ids { name: "minecraft:block_state", ids: [12, 12, 12, 12, 12, 12, 12, 12, 12, 3] },
+    Ids { name: "minecraft:block_predicate", ids: [13, 13, 13, 13, 13, 13, 13, 13, 13, 2] },
+    Ids { name: "minecraft:item_stack", ids: [14, 14, 14, 14, 14, 14, 14, 14, 14, 28] },
+    Ids { name: "minecraft:item_predicate", ids: [15, 15, 15, 15, 15, 15, 15, 15, 15, 25] },
+    Ids { name: "minecraft:color", ids: [16, 16, 16, 16, 16, 16, 16, -1, -1, -1] },
+    Ids { name: "minecraft:hex_color", ids: [-1, -1, -1, -1, -1, -1, 17, 17, 17, 22] },
+    Ids { name: "minecraft:component", ids: [17, 17, 17, 17, 17, 17, 18, 18, 18, 6] },
+    Ids { name: "minecraft:style", ids: [-1, -1, -1, 18, 18, 18, 19, 19, 19, 51] },
+    Ids { name: "minecraft:message", ids: [18, 18, 18, 19, 19, 19, 20, 20, 20, 33] },
+    Ids { name: "minecraft:nbt_compound_tag", ids: [19, 19, 19, 20, 20, 20, 21, 21, 21, 34] },
+    Ids { name: "minecraft:nbt_tag", ids: [20, 20, 20, 21, 21, 21, 22, 22, 22, 36] },
+    Ids { name: "minecraft:nbt_path", ids: [21, 21, 21, 22, 22, 22, 23, 23, 23, 35] },
+    Ids { name: "minecraft:objective", ids: [22, 22, 22, 23, 23, 23, 24, 24, 24, 37] },
+    Ids { name: "minecraft:objective_criteria", ids: [23, 23, 23, 24, 24, 24, 25, 25, 25, 38] },
+    Ids { name: "minecraft:operation", ids: [24, 24, 24, 25, 25, 25, 26, 26, 26, 39] },
+    Ids { name: "minecraft:particle", ids: [25, 25, 25, 26, 26, 26, 27, 27, 27, 40] },
+    Ids { name: "minecraft:angle", ids: [26, 26, 26, 27, 27, 27, 28, 28, 28, 0] },
+    Ids { name: "minecraft:rotation", ids: [27, 27, 27, 28, 28, 28, 29, 29, 29, 47] },
+    Ids { name: "minecraft:scoreboard_slot", ids: [28, 28, 28, 29, 29, 29, 30, 30, 30, 49] },
+    Ids { name: "minecraft:score_holder", ids: [29, 29, 29, 30, 30, 30, 31, 31, 31, 48] },
+    Ids { name: "minecraft:swizzle", ids: [30, 30, 30, 31, 31, 31, 32, 32, 32, 53] },
+    Ids { name: "minecraft:team", ids: [31, 31, 31, 32, 32, 32, 33, 33, 33, 54] },
+    Ids { name: "minecraft:item_slot", ids: [32, 32, 32, 33, 33, 33, 34, 34, 34, 26] },
+    Ids { name: "minecraft:item_slots", ids: [-1, -1, -1, -1, 34, 34, 35, 35, 35, 27] },
+    Ids { name: "minecraft:resource_location", ids: [33, 33, 33, 34, 35, 35, 36, 36, 36, 44] },
+    Ids { name: "minecraft:mob_effect", ids: [34, -1, -1, -1, -1, -1, -1, -1, -1, -1] },
+    Ids { name: "minecraft:function", ids: [35, 34, 34, 35, 36, 36, 37, 37, 37, 17] },
+    Ids { name: "minecraft:entity_anchor", ids: [36, 35, 35, 36, 37, 37, 38, 38, 38, 13] },
+    Ids { name: "minecraft:int_range", ids: [37, 36, 36, 37, 38, 38, 39, 39, 39, 23] },
+    Ids { name: "minecraft:float_range", ids: [38, 37, 37, 38, 39, 39, 40, 40, 40, 16] },
+    Ids { name: "minecraft:item_enchantment", ids: [39, -1, -1, -1, -1, -1, -1, -1, -1, -1] },
+    Ids { name: "minecraft:entity_summon", ids: [40, -1, -1, -1, -1, -1, -1, -1, -1, -1] },
+    Ids { name: "minecraft:dimension", ids: [41, 38, 38, 39, 40, 40, 41, 41, 41, 10] },
+    Ids { name: "minecraft:gamemode", ids: [-1, 39, 39, 40, 41, 41, 42, 42, 42, 19] },
+    Ids { name: "minecraft:time", ids: [42, 40, 40, 41, 42, 42, 43, 43, 43, 58] },
+    Ids { name: "minecraft:resource_or_tag", ids: [43, 41, 41, 42, 43, 43, 44, 44, 44, 45] },
+    Ids { name: "minecraft:resource_or_tag_key", ids: [-1, 42, 42, 43, 44, 44, 45, 45, 45, -1] },
+    Ids { name: "minecraft:resource", ids: [44, 43, 43, 44, 45, 45, 46, 46, 46, 43] },
+    Ids { name: "minecraft:resource_key", ids: [-1, 44, 44, 45, 46, 46, 47, 47, 47, -1] },
+    Ids { name: "minecraft:resource_selector", ids: [-1, -1, -1, -1, -1, 47, 48, 48, 48, 46] },
+    Ids { name: "minecraft:template_mirror", ids: [45, 45, 45, 46, 47, 48, 49, 49, 49, 56] },
+    Ids { name: "minecraft:template_rotation", ids: [46, 46, 46, 47, 48, 49, 50, 50, 50, 57] },
+    Ids { name: "minecraft:heightmap", ids: [-1, -1, 47, 49, 49, 50, 51, 51, 51, 21] },
+    Ids { name: "minecraft:uuid", ids: [47, 47, 48, 48, 53, 54, 56, 56, 61, 59] },
+    Ids { name: "minecraft:loot_table", ids: [-1, -1, -1, -1, 50, 51, 52, 52, 52, 32] },
+    Ids { name: "minecraft:loot_predicate", ids: [-1, -1, -1, -1, 51, 52, 53, 53, 53, 31] },
+    Ids { name: "minecraft:loot_modifier", ids: [-1, -1, -1, -1, 52, 53, 54, 54, 54, 30] },
+    Ids { name: "minecraft:dialog", ids: [-1, -1, -1, -1, -1, -1, 55, 55, 58, 9] },
+    Ids { name: "minecraft:team_color", ids: [-1, -1, -1, -1, -1, -1, -1, 16, 16, 55] },
+    Ids { name: "minecraft:context_float_provider", ids: [-1, -1, -1, -1, -1, -1, -1, -1, 55, 7] },
+    Ids { name: "minecraft:context_int_provider", ids: [-1, -1, -1, -1, -1, -1, -1, -1, 56, 8] },
+    Ids { name: "minecraft:slot_source", ids: [-1, -1, -1, -1, -1, -1, -1, -1, 57, 50] },
+    Ids { name: "minecraft:feature", ids: [-1, -1, -1, -1, -1, -1, -1, -1, 59, 14] },
+    Ids { name: "minecraft:swing_animation", ids: [-1, -1, -1, -1, -1, -1, -1, -1, 60, 52] },
+    Ids { name: "minecraft:word", ids: [-1, -1, -1, -1, -1, -1, -1, -1, -1, 62] },
+    Ids { name: "minecraft:quoted_string", ids: [-1, -1, -1, -1, -1, -1, -1, -1, -1, 42] },
+    Ids { name: "minecraft:greedy_string", ids: [-1, -1, -1, -1, -1, -1, -1, -1, -1, 20] },
+    Ids { name: "minecraft:pattern", ids: [-1, -1, -1, -1, -1, -1, -1, -1, -1, 41] },
+]
+
+/// How CrossStitch marks a type that only mods know.
+priv const MODDED: i32 = -256
+priv const MODDED_NAME: str = "crossstitch:mod_argument"
+
+priv fn column(protocol: i32) -> u64 {
+    let c = 0u64
+    for i in 0..10u64 { if protocol >= ID_VERSIONS[i] { c = i } }
+    c
+}
+
+priv fn id_of(name: str, protocol: i32) -> i32 {
+    for t in IDS { if t.name == name { return t.ids[column(protocol)] } }
+    -1
+}
+
+priv fn name_of(id: i32, protocol: i32) -> Option<str> {
+    if id < 0 { return .None }
+    for t in IDS { if t.ids[column(protocol)] == id { return .Some(t.name.clone()) } }
+    .None
+}

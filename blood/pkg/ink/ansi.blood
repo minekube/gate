@@ -1,0 +1,85 @@
+namespace ink
+
+/// How many colors a terminal shows.
+@derive(Copy, Eq, Show)
+pub enum Ansi { Plain, Basic, Indexed, Full }
+
+/// What a terminal shows that set `TERM` and `COLORTERM` like this.
+pub fn Ansi.of(term: str, colorterm: str) -> Ansi {
+    if colorterm == "truecolor" || colorterm == "24bit" || term.ends_with("-direct") { return .Full }
+    if term.contains("256color") { return .Indexed }
+    if term.is_empty() || term == "dumb" { .Plain } else { .Basic }
+}
+
+/// The text with the codes terminals color it by.
+pub fn Text.to_ansi(t: Text, colors: Ansi) -> str {
+    if colors == .Plain { return t.plain() }
+    let out = ""
+    let last = ""
+    t.each(Style {}) { c, style =>
+        let s = c.plain()
+        if !s.is_empty() {
+            let codes = ansi_codes(style, colors)
+            if codes != last {
+                out.push(if codes.is_empty() { "\u{1b}[0m" } else if last.is_empty() { "\u{1b}[${codes}m" } else { "\u{1b}[0;${codes}m" })
+                last = move codes
+            }
+            out.push(s)
+        }
+    }
+    if !last.is_empty() { out.push("\u{1b}[0m") }
+    out
+}
+
+/// The terminal's number for each named color.
+priv const ANSI_NAMED: [u8; 16] = [30, 34, 32, 36, 31, 35, 33, 37, 90, 94, 92, 96, 91, 95, 93, 97]
+priv fn ansi_codes(s: Style, colors: Ansi) -> str {
+    let all: Vec<str> = []
+    if s.color is .Some(c) {
+        all.push(match colors {
+            .Full => "38;2;${c.red()};${c.green()};${c.blue()}",
+            .Indexed => "38;5;${ansi_index(c)}",
+            _ => "${ANSI_NAMED[c.nearest().index() ?? 15]}",
+        })
+    }
+    if s.bold == .Some(true) { all.push("1") }
+    if s.italic == .Some(true) { all.push("3") }
+    if s.underlined == .Some(true) { all.push("4") }
+    if s.obfuscated == .Some(true) { all.push("8") }
+    if s.strikethrough == .Some(true) { all.push("9") }
+    std.text.join(all, ";")
+}
+
+/// The number of the nearest of the 256 colors.
+priv fn ansi_index(c: Color) -> u64 {
+    let best = 0u64
+    let least = 766u64
+    for i in 0..256u64 {
+        let d = c.away(ansi_color(i))
+        if d < least {
+            best = i
+            least = d
+        }
+    }
+    best
+}
+
+/// 16 named colors, a cube of 6 steps each, and 24 grays.
+priv fn ansi_color(i: u64) -> Color {
+    if i < 16 {
+        let list = [BLACK, DARK_RED, DARK_GREEN, GOLD, DARK_BLUE, DARK_PURPLE, DARK_AQUA, GRAY, DARK_GRAY, RED, GREEN, YELLOW, BLUE, LIGHT_PURPLE, AQUA, WHITE]
+        return list[i]
+    }
+    let steps = [0u32, 95, 135, 175, 215, 255]
+    let n = i - 16
+    if i < 232 { return Color { rgb: steps[n / 36] << 16 | steps[n / 6 % 6] << 8 | steps[n % 6] } }
+    let gray = ((i - 232) * 10 + 8).to_u32()
+    Color { rgb: gray << 16 | gray << 8 | gray }
+}
+
+/// How far apart two colors are, in steps of red, green and blue.
+priv fn Color.away(a: Color, b: Color) -> u64 {
+    let d = 0u64
+    for (x, y) in [(a.red(), b.red()), (a.green(), b.green()), (a.blue(), b.blue())] { d += (if x > y { x - y } else { y - x }).to_u64() }
+    d
+}

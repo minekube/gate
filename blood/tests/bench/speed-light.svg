@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 312" width="880" height="312" role="img" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13">
+<title>gate-blood / Gate 0.88.5 / Velocity 4.4.2. Logins, per second, more is better: 1 core 1,056 / 275 / 396, 2 cores 4,465 / 1,200 / 1,633, 4 cores 10,190 / 2,786 / 3,906; Server switches, per second, more is better: 1 core 1,444 / 409 / 848, 2 cores 6,066 / 1,908 / 3,733, 4 cores 12,610 / 4,381 / 8,758; Chunk data, MB per second, more is better: 1 core 35 / 19 / 9.7, 2 cores 175 / 83 / 38, 4 cores 275 / 154 / 89</title>
+<rect x="0" y="4" width="11" height="11" rx="3" fill="#257de0"/>
+<text x="17" y="14" fill="#1f2328">gate-blood</text>
+<rect x="122" y="4" width="11" height="11" rx="3" fill="#f47230"/>
+<text x="139" y="14" fill="#1f2328">Gate 0.88.5</text>
+<rect x="244" y="4" width="11" height="11" rx="3" fill="#00b894"/>
+<text x="261" y="14" fill="#1f2328">Velocity 4.4.2</text>
+<text x="0" y="50" fill="#1f2328" font-size="16" font-weight="600">Logins</text>
+<text x="0" y="68" fill="#59636e" font-size="12">per second, more is better</text>
+<text x="0" y="94" fill="#59636e" font-size="12">1 core</text>
+<path d="M1 102h18.6q4 0 4 4v6q0 4 -4 4h-18.6z" fill="#257de0"/>
+<text x="30.6" y="113.5" fill="#1f2328" font-size="12" font-weight="600">1,056</text>
+<path d="M1 118h1.9q4 0 4 4v6q0 4 -4 4h-1.9z" fill="#f47230"/>
+<text x="13.9" y="129.5" fill="#1f2328" font-size="12">275</text>
+<path d="M1 134h4.5q4 0 4 4v6q0 4 -4 4h-4.5z" fill="#00b894"/>
+<text x="16.5" y="145.5" fill="#1f2328" font-size="12">396</text>
+<path d="M0.5 100v50" stroke="#d1d9e0"/>
+<text x="0" y="170" fill="#59636e" font-size="12">2 cores</text>
+<path d="M1 178h91.5q4 0 4 4v6q0 4 -4 4h-91.5z" fill="#257de0"/>
+<text x="103.5" y="189.5" fill="#1f2328" font-size="12" font-weight="600">4,465</text>
+<path d="M1 194h21.7q4 0 4 4v6q0 4 -4 4h-21.7z" fill="#f47230"/>
+<text x="33.7" y="205.5" fill="#1f2328" font-size="12">1,200</text>
+<path d="M1 210h30.9q4 0 4 4v6q0 4 -4 4h-30.9z" fill="#00b894"/>
+<text x="42.9" y="221.5" fill="#1f2328" font-size="12">1,633</text>
+<path d="M0.5 176v50" stroke="#d1d9e0"/>
+<text x="0" y="246" fill="#59636e" font-size="12">4 cores</text>
+<path d="M1 254h214.0q4 0 4 4v6q0 4 -4 4h-214.0z" fill="#257de0"/>
+<text x="226" y="265.5" fill="#1f2328" font-size="12" font-weight="600">10,190</text>
+<path d="M1 270h55.6q4 0 4 4v6q0 4 -4 4h-55.6z" fill="#f47230"/>
+<text x="67.6" y="281.5" fill="#1f2328" font-size="12">2,786</text>
+<path d="M1 286h79.6q4 0 4 4v6q0 4 -4 4h-79.6z" fill="#00b894"/>
+<text x="91.6" y="297.5" fill="#1f2328" font-size="12">3,906</text>
+<path d="M0.5 252v50" stroke="#d1d9e0"/>
+<text x="305" y="50" fill="#1f2328" font-size="16" font-weight="600">Server switches</text>
+<text x="305" y="68" fill="#59636e" font-size="12">per second, more is better</text>
+<text x="305" y="94" fill="#59636e" font-size="12">1 core</text>
+<path d="M306 102h21.0q4 0 4 4v6q0 4 -4 4h-21.0z" fill="#257de0"/>
+<text x="338" y="113.5" fill="#1f2328" font-size="12" font-weight="600">1,444</text>
+<path d="M306 118h3.1q4 0 4 4v6q0 4 -4 4h-3.1z" fill="#f47230"/>
+<text x="320.1" y="129.5" fill="#1f2328" font-size="12">409</text>
+<path d="M306 134h10.7q4 0 4 4v6q0 4 -4 4h-10.7z" fill="#00b894"/>
+<text x="327.7" y="145.5" fill="#1f2328" font-size="12">848</text>
+<path d="M305.5 100v50" stroke="#d1d9e0"/>
+<text x="305" y="170" fill="#59636e" font-size="12">2 cores</text>
+<path d="M306 178h100.9q4 0 4 4v6q0 4 -4 4h-100.9z" fill="#257de0"/>
+<text x="417.9" y="189.5" fill="#1f2328" font-size="12" font-weight="600">6,066</text>
+<path d="M306 194h29.0q4 0 4 4v6q0 4 -4 4h-29.0z" fill="#f47230"/>
+<text x="346" y="205.5" fill="#1f2328" font-size="12">1,908</text>
+<path d="M306 210h60.5q4 0 4 4v6q0 4 -4 4h-60.5z" fill="#00b894"/>
+<text x="377.5" y="221.5" fill="#1f2328" font-size="12">3,733</text>
+<path d="M305.5 176v50" stroke="#d1d9e0"/>
+<text x="305" y="246" fill="#59636e" font-size="12">4 cores</text>
+<path d="M306 254h214.0q4 0 4 4v6q0 4 -4 4h-214.0z" fill="#257de0"/>
+<text x="531" y="265.5" fill="#1f2328" font-size="12" font-weight="600">12,610</text>
+<path d="M306 270h71.7q4 0 4 4v6q0 4 -4 4h-71.7z" fill="#f47230"/>
+<text x="388.7" y="281.5" fill="#1f2328" font-size="12">4,381</text>
+<path d="M306 286h147.4q4 0 4 4v6q0 4 -4 4h-147.4z" fill="#00b894"/>
+<text x="464.4" y="297.5" fill="#1f2328" font-size="12">8,758</text>
+<path d="M305.5 252v50" stroke="#d1d9e0"/>
+<text x="610" y="50" fill="#1f2328" font-size="16" font-weight="600">Chunk data</text>
+<text x="610" y="68" fill="#59636e" font-size="12">MB per second, more is better</text>
+<text x="610" y="94" fill="#59636e" font-size="12">1 core</text>
+<path d="M611 102h23.7q4 0 4 4v6q0 4 -4 4h-23.7z" fill="#257de0"/>
+<text x="645.7" y="113.5" fill="#1f2328" font-size="12" font-weight="600">35</text>
+<path d="M611 118h10.8q4 0 4 4v6q0 4 -4 4h-10.8z" fill="#f47230"/>
+<text x="632.8" y="129.5" fill="#1f2328" font-size="12">19</text>
+<path d="M611 134h3.7q4 0 4 4v6q0 4 -4 4h-3.7z" fill="#00b894"/>
+<text x="625.7" y="145.5" fill="#1f2328" font-size="12">9.7</text>
+<path d="M610.5 100v50" stroke="#d1d9e0"/>
+<text x="610" y="170" fill="#59636e" font-size="12">2 cores</text>
+<path d="M611 178h134.7q4 0 4 4v6q0 4 -4 4h-134.7z" fill="#257de0"/>
+<text x="756.7" y="189.5" fill="#1f2328" font-size="12" font-weight="600">175</text>
+<path d="M611 194h61.8q4 0 4 4v6q0 4 -4 4h-61.8z" fill="#f47230"/>
+<text x="683.8" y="205.5" fill="#1f2328" font-size="12">83</text>
+<path d="M611 210h26.1q4 0 4 4v6q0 4 -4 4h-26.1z" fill="#00b894"/>
+<text x="648.1" y="221.5" fill="#1f2328" font-size="12">38</text>
+<path d="M610.5 176v50" stroke="#d1d9e0"/>
+<text x="610" y="246" fill="#59636e" font-size="12">4 cores</text>
+<path d="M611 254h214.0q4 0 4 4v6q0 4 -4 4h-214.0z" fill="#257de0"/>
+<text x="836" y="265.5" fill="#1f2328" font-size="12" font-weight="600">275</text>
+<path d="M611 270h118.1q4 0 4 4v6q0 4 -4 4h-118.1z" fill="#f47230"/>
+<text x="740.1" y="281.5" fill="#1f2328" font-size="12">154</text>
+<path d="M611 286h66.6q4 0 4 4v6q0 4 -4 4h-66.6z" fill="#00b894"/>
+<text x="688.6" y="297.5" fill="#1f2328" font-size="12">89</text>
+<path d="M610.5 252v50" stroke="#d1d9e0"/>
+</svg>

@@ -1,0 +1,22 @@
+/// Servers without an address. Somebody else has the way to them, such as `gate.connect`, whose
+/// servers come to the proxy and not the other way round.
+namespace gate.proxy
+
+/// A player for a server whose way is `Way.Called`. `conn` is a stream socket on which the player
+/// joins, as on a connection the server accepted. Closing it sends the player away.
+pub linear struct Call {
+    pub server: str,
+    pub player: Player,
+    pub conn: std.os.Fd,
+}
+
+/// The player's connection, for whoever serves it from now on.
+pub fn Call.take(move c: Call) -> std.os.Fd {
+    let Call { conn, .. } = move c
+    conn
+}
+
+pub fn Call.close(move c: Call) needs { std.sys.Net } {
+    let Call { conn, .. } = move c
+    std.sys.Net.close_quiet(move conn)
+}
