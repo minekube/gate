@@ -6,6 +6,8 @@ buf.build/gen/go/minekube/gate/connectrpc/go v1.20.0-20250516132630-2a0c7768e191
 buf.build/gen/go/minekube/gate/connectrpc/go v1.20.0-20250516132630-2a0c7768e191.1/go.mod h1:LvrXgxuOgq2aKAOIOhy0RPhne4JkAx7nxHTf0FOa87A=
 buf.build/gen/go/minekube/gate/connectrpc/go v1.21.0-20250516132630-2a0c7768e191.1 h1:KPVONDbvgOMxf3u1zI/qBIh5vLUzHKxQUJFrFlzAMgY=
 buf.build/gen/go/minekube/gate/connectrpc/go v1.21.0-20250516132630-2a0c7768e191.1/go.mod h1:FyaIgGmycBLPilUk2S8sYY8LtSS+SzM9y/uABuQB2OU=
+buf.build/gen/go/minekube/gate/connectrpc/go v1.21.1-20250516132630-2a0c7768e191.1 h1:aa541ixWHJ6OEGMFnzsaA4xxb3Z3rLKCyiB96sjT+uY=
+buf.build/gen/go/minekube/gate/connectrpc/go v1.21.1-20250516132630-2a0c7768e191.1/go.mod h1:9lbQ247hG/6lA296jNp/DpEH4aCxdYzpq3qxMb5oWVU=
 buf.build/gen/go/minekube/gate/protocolbuffers/go v1.36.4-20241120101512-f1a10b5029ce.1 h1:9RRIrPwloMUUazjKzNzO4LuRwtDXpD8nsdfuic4pN9o=
 buf.build/gen/go/minekube/gate/protocolbuffers/go v1.36.4-20241120101512-f1a10b5029ce.1/go.mod h1:j+b++y5YbvLdPCPTBhMar20pkbDZlv9Rocf5qkqej3I=
 buf.build/gen/go/minekube/gate/protocolbuffers/go v1.36.6-20241120101512-f1a10b5029ce.1 h1:DALaWCbIwHfr0jR9ssHAhyIrjqhrUBKJDhJoEj0tKkw=
