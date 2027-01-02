@@ -17,21 +17,28 @@ priv fn bare(version: str) -> str {
     if v.starts_with("v") { v[1..v.len()].clone() } else { v.clone() }
 }
 
-/// The path of the program: the one of the config, or an installed one if the config names this
+/// The path of the program: `own`, the one of the config, or an installed one if the config names this
 /// engine, or a download.
-priv fn vivianite(c: Config, here: gate.native.Here) -> str needs { http.Client, std.sys.Fs, std.Log } fails { gate.native.Missing } {
+priv fn vivianite(c: Config, own: str, here: gate.native.Here) -> str needs { http.Client, std.sys.Fs, std.Log } fails { gate.native.Missing } {
     let base = if c.mirror.is_empty() { RELEASES.clone() } else { c.mirror.clone() }
     while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
     let release = gate.native.Release { name: "vivianite", repo: "minekube/vivianite", suffix: "-musl", checksums: "SHA256SUMS", mirror: "$base/download" }
-    if !c.binary.is_empty() { return gate.native.find(c.binary, gate.native.Here {}, release, true)? }
+    if !own.is_empty() { return gate.native.find(own, gate.native.Here {}, release, true)? }
     let pin = bare(c.pin())
     if c.installed && pin.is_empty() && !here.path.is_empty() { return gate.native.find(here.path, gate.native.Here {}, release, true)? }
 
+    if !pin.is_empty() {
+        release.version = "v$pin"
+        if release.kept(here.cache) is .Some(path) {
+            std.Log.info("vivianite: using $pin from $path")
+            return path
+        }
+    }
     let note = std.path.join(here.cache, "gate/vivianite.json")
     let text: Option<str> = try std.sys.Fs.read_text(note)
     let old: Option<Kept> = if text is .Some(t) { try std.json.decode<Kept>(t) } else { .None }
     let kept = Kept {}
-    if old is .Some(k) { if (pin.is_empty() || pin == k.version) && (std.sys.Fs.exists(k.path) ?? false) { kept = k.clone() } }
+    if old is .Some(k) { if pin.is_empty() && (std.sys.Fs.exists(k.path) ?? false) { kept = k.clone() } }
     if c.offline {
         if kept.path.is_empty() { fail gate.native.Missing { why: "via.offline is set, but vivianite${if pin.is_empty() { "" } else { " $pin" }} is neither installed nor was it downloaded before; set via.binaryPath" } }
         std.Log.info("vivianite: using ${kept.version} from ${kept.path}")

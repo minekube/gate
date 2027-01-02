@@ -36,6 +36,7 @@ jobs:
       contents: read
     env:
       FILE: gate-blood_linux_${{ matrix.arch }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -50,6 +51,7 @@ jobs:
         run: |
           docker cp "$(docker create "gate-blood:${{ matrix.arch }}")":/usr/local/bin/gate "$FILE"
           "./$FILE" --version
+          if [ -n "$RELEASE_TAG" ]; then "./$FILE" --version | grep -Fx "gate version ${RELEASE_TAG#v}"; fi
           # Ubuntu 22.04 has glibc 2.35.
           newest=$(objdump -T "$FILE" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
           test "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -1)" = GLIBC_2.35
@@ -102,6 +104,9 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
+    env:
+      # Runs on any CPU, as the Dockerfile builds it for Linux.
+      BLOOD_CPU: generic
     steps:
       - run: git config --global core.autocrlf false
         working-directory: .

@@ -19,6 +19,8 @@ pub struct Program {
     /// Lets Linux end it before the proxy when the machine has no memory left: it can start again,
     /// and the proxy has all players.
     pub ends_first: bool = false,
+    /// Each line starts with its level. One without is from a crash. The last error says why it ended.
+    pub names_levels: bool = false,
     /// What to log once after a line that has all of the words.
     pub hint: Hint = Hint {},
 }
@@ -93,7 +95,7 @@ priv fn Program.once(p: Program, check: () -> bool, tell: (State) -> ()) -> str 
     let options = std.sys.SpawnOptions.piped()
     options.stderr = .MergeStdout
     let child = std.sys.spawn_io(c, options)?
-    let out = Lines { name: p.name.clone(), awaited: p.ready_lines.clone(), hint: p.hint.clone() }
+    let out = Lines { name: p.name.clone(), awaited: p.ready_lines.clone(), hint: p.hint.clone(), names_levels: p.names_levels }
     let started = std.sys.Clock.now()
     let ready = false
     let why: Option<str> = .None
@@ -125,15 +127,16 @@ priv fn Program.once(p: Program, check: () -> bool, tell: (State) -> ()) -> str 
     out.rest.push_str(end.stdout)
     out.rest.push_str("\n")
     out.log()
-    why ?? match end.status {
+    let how = why ?? match end.status {
         .Code(code) => "it ended with code $code",
         .Signal(number) => "it was ended by signal $number",
         .Unknown => "it ended",
     }
+    if out.reason.is_empty() { how } else { "$how: ${out.reason}" }
 }
 
 /// Output of a program, cut into lines.
-struct Lines { name: str, rest: std.bytes.Bytes = std.bytes.Bytes.new(), awaited: Vec<str> = [], hint: Hint = Hint {} }
+struct Lines { name: str, rest: std.bytes.Bytes = std.bytes.Bytes.new(), awaited: Vec<str> = [], hint: Hint = Hint {}, names_levels: bool = false, reason: str = "" }
 
 /// Logs the lines that are complete, and one that is far too long as if it were.
 fn Lines.log(mut l: Lines) needs { std.Log } {
@@ -161,7 +164,9 @@ priv fn Lines.put(mut l: Lines, end: u64) needs { std.Log } {
     if line.is_empty() { return }
     l.awaited.retain { a => !line.contains(a) }
     let text = "${l.name}: $line"
-    if line.contains("ERROR]") || line.starts_with("SEVERE:") || line.starts_with("ERROR ") {
+    let crash = l.names_levels && !["INFO ", "WARN ", "DEBUG ", "TRACE "].any({ n => line.starts_with(n) })
+    if crash && !line.starts_with("note: ") { l.reason = if line.starts_with("ERROR ") { line[6..line.len()].clone() } else { line.clone() } }
+    if crash || line.contains("ERROR]") || line.starts_with("SEVERE:") || line.starts_with("ERROR ") {
         std.Log.error(text)
     } else if line.contains("WARN]") || line.starts_with("WARNING:") || line.starts_with("WARN ") {
         std.Log.warn(text)

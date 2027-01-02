@@ -20,7 +20,7 @@ pub struct Config {
     /// Whether a Vivianite on `$$PATH` or in `$$VIVIANITE_BINARY` comes before a download.
     pub installed: bool = false,
     /// Where the engine listens for the proxy. Empty or port 0 picks a free port for each server.
-    /// Any other port allows only one server.
+    /// Any other port allows only one server in the config.
     pub bind: str = "",
     /// The program to run instead of a downloaded one.
     pub binary: str = "",
@@ -43,12 +43,16 @@ pub fn Config.pin(c: Config) -> str {
 }
 
 /// What the environment says. Read it in `main`.
-pub struct Place { vivianite: gate.native.Here, vialite: gate.native.Here, temp: str, ports: str, env: Vec<str> }
+pub struct Place { own: str, vivianite: gate.native.Here, vialite: gate.native.Here, temp: str, ports: str, env: Vec<str> }
 
-pub fn Place.look() -> Place needs { std.sys.Env, std.sys.Fs } {
+/// `config` may name a program without its folder, which is then looked up on `$$PATH`.
+pub fn Place.look(config: Option<Config>) -> Place needs { std.sys.Env, std.sys.Fs } {
     let env: Vec<str> = []
     for e in std.sys.Env.vars_bytes() { env.push("${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}") }
+    let own = if config is .Some(c) { c.binary.clone() } else { "" }
+    if !own.is_empty() && !own.contains("/") && !own.contains("\\") { own = std.sys.which(own, .BinaryOnly) ?? own.clone() }
     Place {
+        own,
         vivianite: gate.native.Here.look("vivianite"),
         vialite: gate.native.Here.look("vialite"),
         temp: std.sys.temp_dir(),
@@ -67,6 +71,8 @@ pub struct Via {
     forwarding: str,
     /// The environment for Vivianite.
     env: Vec<str>,
+    /// How often the program for the servers of the config may fail before it has run once.
+    first_starts: u64 = 3,
     /// The config to run the proxy with. It sends the servers through here.
     pub proxy: gate.proxy.Config,
 }
@@ -74,7 +80,7 @@ pub struct Via {
 /// Finds or downloads the program that is to stand in front of the servers of `proxy`.
 pub fn Via.prepare(config: Config, place: Place, proxy: gate.proxy.Config) -> Via needs { http.Client, std.sys.Fs, std.Log } fails { gate.native.Missing } {
     let .Some(ports) = range(place.ports) else { fail gate.native.Missing { why: "GATE_LOOPBACK_PORT_RANGE must be two ports such as 30000-31999, not \"${place.ports}\"" } }
-    let path = match config.engine { .Vivianite => vivianite(config, place.vivianite)?, .Vialite => vialite(config, place.vialite)? }
+    let path = match config.engine { .Vivianite => vivianite(config, place.own, place.vivianite)?, .Vialite => vialite(config, place.own, place.vialite)? }
     let changed = proxy.clone()
     for s in mut changed.servers { s.way = .Soon }
     changed.new_way = .Soon
@@ -82,9 +88,9 @@ pub fn Via.prepare(config: Config, place: Place, proxy: gate.proxy.Config) -> Vi
     Via { config: config.clone(), path, temp: place.temp.clone(), ports, forwarding: forwarding.clone(), env: reporting(place.env), proxy: move changed }
 }
 
-priv fn vialite(config: Config, here: gate.native.Here) -> str needs { http.Client, std.sys.Fs, std.Log } fails { gate.native.Missing } {
+priv fn vialite(config: Config, own: str, here: gate.native.Here) -> str needs { http.Client, std.sys.Fs, std.Log } fails { gate.native.Missing } {
     let release = gate.native.Release { name: "vialite", repo: "minekube/vialite", version: config.version.clone(), mirror: config.mirror.clone(), fallback: "v0.3.15" }
-    gate.native.find(config.binary, here, release, config.offline)?
+    gate.native.find(own, here, release, config.offline)?
 }
 
 /// Ports from `first-last`. Players cannot see them.
@@ -114,6 +120,11 @@ struct Board {
     hops: Vec<Hop> = [],
     /// Goes on from here to find a port, so that none is used again soon.
     port: u64 = 0,
+    /// How often the program for the servers of the config did not start, until it did.
+    failures: u64 = 0,
+    started: bool = false,
+    /// Why it never will.
+    broken: str = "",
 }
 
 fn Board.way(b: Board, s: gate.proxy.Server) -> Option<gate.proxy.Way> {
@@ -124,8 +135,9 @@ fn Board.way(b: Board, s: gate.proxy.Server) -> Option<gate.proxy.Way> {
 priv const POLL: std.time.Duration = std.time.millis(100)
 
 /// Runs the programs next to the proxy until the task is cancelled. Starts them again when they
-/// end. Meanwhile players cannot get to the servers behind them and are told so.
-pub fn Via.run(v: Via) needs { gate.proxy.Players, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } {
+/// end. Meanwhile players cannot get to the servers behind them and are told so. Fails if the one for
+/// the servers of the config does not even start.
+pub fn Via.run(v: Via) needs { gate.proxy.Players, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } fails { gate.native.Missing } {
     let start = std.rand.below(std.rand.Bound(1 + v.ports.1 - v.ports.0)) ?? 0
     let board = std.sync.Mutex.new<Board>(Board { port: start })
     defer { let _ = std.sync.Mutex.into_inner(move board) }
@@ -135,6 +147,11 @@ pub fn Via.run(v: Via) needs { gate.proxy.Players, std.sys.Process, std.sys.Fs, 
         if !v.proxy.servers.is_empty() { tasks.push_linear(fork { v.keep(0, board) }) }
         let next = 1u64
         while !std.tasks.scope_cancelled() {
+            let broken = board.with { mut b => b.broken.clone() }
+            if !broken.is_empty() {
+                Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => std.tasks.Task.cancel(move t) }
+                fail gate.native.Missing { why: "${v.config.engine.name()} did not start: $broken" }
+            }
             let servers = gate.proxy.Players.config().servers.clone()
             board.with { mut b => b.hops.retain { h => h.program == 0 || servers.any({ s => h.is(s) }) } }
             for i in 0..tasks.len() {
@@ -195,10 +212,17 @@ priv fn Via.keep(v: Via, id: u64, board: std.sync.Mutex<Board>) needs { std.sys.
             }
             // It has read the file. A proxy that is killed leaves none behind then.
             let _ = try std.sys.Fs.remove(file)
+            board.with { mut b => if id == 0 { b.started = true } }
             board.with { mut b => for h in mut b.hops { if h.program == id { h.way = .Through { address: h.bind.clone() } } } }
         },
         .Down(why) => {
             opened.store(0, .Relaxed)
+            board.with { mut b =>
+                if id == 0 && !b.started {
+                    b.failures += 1
+                    if b.failures >= v.first_starts { b.broken = why.clone() }
+                }
+            }
             board.with { mut b => for h in mut b.hops { if h.program == id { h.way = .Closed { why: "version translation is down, $why" } } } }
             v.write(id, board, file)
         },
@@ -216,6 +240,7 @@ fn Via.program(v: Via, id: u64, file: str, names: Vec<str>) -> gate.native.Progr
             p.ready_lines = names.map { n => "INFO backend \"$n\": $host:" }
             p.env = .Some(v.env.clone())
             p.ends_first = true
+            p.names_levels = true
             if id != 0 { p.memory_mb = v.config.dynamic_memory_mb }
             p.hint = gate.native.Hint { words: ["there is no way from", "to the server, which has 1.7"], text: "it translates to servers from 1.8 on; for older ones set via.engine to vialite" }
         },
@@ -253,7 +278,7 @@ priv fn Via.write(v: Via, id: u64, board: std.sync.Mutex<Board>, file: str) need
         let out: Vec<Backend> = []
         for i in 0..b.hops.len() {
             if b.hops[i].program != id { continue }
-            b.hops[i].bind = v.pick(mut b)
+            b.hops[i].bind = v.pick(id, mut b)
             let h = b.hops[i]
             out.push(Backend { name: h.name.clone(), address: h.address.clone(), bind: h.bind.clone(), version: "auto", detect: true, forwarding: v.forwarding.clone() })
         }
@@ -267,10 +292,10 @@ priv fn Via.write(v: Via, id: u64, board: std.sync.Mutex<Board>, file: str) need
     std.sys.Fs.write_atomic(file, std.bytes.of_str(text).view_of()) catch { e => std.Log.error("${v.config.engine.name()}: cannot write $file: $e") }
 }
 
-/// A free address to listen on.
-priv fn Via.pick(v: Via, mut b: Board) -> str needs { std.sys.Net } {
+/// A free address to listen on. The port of the config is only for the server of the config.
+fn Via.pick(v: Via, id: u64, mut b: Board) -> str needs { std.sys.Net } {
     let (host, port) = split(v.config.bind)
-    if port != 0 { return "$host:$port" }
+    if port != 0 && id == 0 { return "$host:$port" }
     let count = 1 + v.ports.1 - v.ports.0
     let at = v.ports.0
     for _ in 0..count {

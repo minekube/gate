@@ -182,7 +182,7 @@ config:
     # Never download anything, only use what is installed or was downloaded before.
     #offline: false
     # Where the engine listens for Gate. With port 0, each server gets a free one from 30000 to 31999,
-    # or from the environment variable GATE_LOOPBACK_PORT_RANGE. Another port allows only one server.
+    # or from the environment variable GATE_LOOPBACK_PORT_RANGE. Another port allows one server here.
     #bind: 127.0.0.1:0
     # How many servers that are registered by API may be translated at once. Each has a
     # process of its own, which needs about 6 MB with Vivianite while nobody plays.

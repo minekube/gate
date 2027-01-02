@@ -17,6 +17,16 @@ test "output is cut into lines" {
     assert std.text.from_utf8_lossy(l.rest.view_of()) == "thr"
 }
 
+test "a program that names its levels says why it ended" {
+    let l = Lines { name: "x", names_levels: true }
+    l.rest.push_str("INFO up\nERROR no port\nnote: run it again\n")
+    provide { std.Log.Null } { l.log() }
+    assert l.reason == "no port"
+    l.rest.push_str("thread 'main' panicked\n")
+    provide { std.Log.Null } { l.log() }
+    assert l.reason == "thread 'main' panicked"
+}
+
 priv const WINDOWS: bool = std.os.target() is .Windows
 
 /// Runs `script` for `ms` and answers what `Program.run` told.

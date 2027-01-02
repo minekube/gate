@@ -12,7 +12,7 @@ test "addresses to listen on" {
 }
 
 priv fn via(max: u64, servers: Vec<gate.proxy.Server>, path: str) -> Via {
-    Via { config: Config { engine: .Vialite, max_dynamic: max, dynamic_memory_mb: 64 }, path: path.clone(), temp: "/tmp", ports: (34900, 34999), forwarding: "velocity", env: [], proxy: gate.proxy.Config { servers: servers.clone() } }
+    Via { config: Config { engine: .Vialite, max_dynamic: max, dynamic_memory_mb: 64 }, path: path.clone(), temp: "/tmp", ports: (34900, 34999), forwarding: "velocity", env: [], first_starts: 1000, proxy: gate.proxy.Config { servers: servers.clone() } }
 }
 
 test "only programs for added servers have a memory limit" {
@@ -40,6 +40,25 @@ test "what Vivianite is run with" {
     assert v.program(0, "f", []).memory_mb == 0
 }
 
+test "the port of the config is only for its server" {
+    provide { std.sys.Net.Live } {
+        let v = via(0, [], "")
+        v.config.bind = "127.0.0.1:41050"
+        let b = Board {}
+        assert v.pick(0, mut b) == "127.0.0.1:41050" && v.pick(1, mut b) != "127.0.0.1:41050"
+    }
+}
+
+test "a program that never starts ends the translation" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, std.Log.Null, gate.proxy.Players.Live, std.tasks.PoolTasks } {
+        let v = via(0, [gate.proxy.Server { name: "a", address: "127.0.0.1:1", way: .Soon }], "/nowhere/vialite")
+        v.first_starts = 1
+        let ended: Result<(), gate.native.Missing> = try v.run()
+        assert ended == .Err(gate.native.Missing { why: "vialite did not start: it ended with code 127" })
+    }
+}
+
 test "Vivianite reports where the proxy does" {
     assert reporting(["A=b"]) == ["A=b", "OTEL_SDK_DISABLED=true"]
     // It only speaks HTTP.
@@ -60,7 +79,7 @@ test "servers without a program are closed, and a limit holds until one goes" {
         gate.proxy.Players.change { mut c => { c.servers = [first.clone(), gate.proxy.Server { name: "free", address: "127.0.0.1:4" }]; c.new_way = .Soon } }
         let v = via(1, [first], "/nowhere/vialite")
         scope {
-            let t = fork { v.run() }
+            let t = fork { let _ = try v.run() }
             let down = gate.proxy.Way.Closed { why: "version translation is down, it ended with code 127" }
             let limit = gate.proxy.Way.Closed { why: "the limit of 1 translated servers is reached" }
             assert becomes("a", down)

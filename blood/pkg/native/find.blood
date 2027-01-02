@@ -58,21 +58,37 @@ pub fn find(configured: str, here: Here, release: Release, offline: bool) -> str
     provide { http.Client.Redirects(http.RedirectConfig {}) } { download(release, here.cache)? }
 }
 
-priv fn download(r: Release, cache: str) -> str needs { http.Client, std.sys.Fs, std.Log } fails { Missing } {
-    if cache.is_empty() { fail Missing { why: "there is no cache folder for ${r.name}: neither $$XDG_CACHE_HOME nor $$HOME is set" } }
+/// The name of the file for this system.
+priv fn Release.file(r: Release) -> Option<str> {
     let arch = match std.os.host_arch_raw() {
         .Some(.X86_64) => "amd64",
         .Some(.Aarch64) => "arm64",
-        .None => "",
+        .None => return .None,
     }
+    match std.os.target() {
+        .Linux => .Some("${r.name}-linux-$arch${r.suffix}"),
+        .MacOs => .Some("${r.name}-darwin-$arch"),
+        .Windows => .Some("${r.name}-windows-$arch.exe"),
+        _ => .None,
+    }
+}
+
+/// The program of exactly this version, if it was downloaded before and is undamaged.
+pub fn Release.kept(r: Release, cache: str) -> Option<str> needs { std.sys.Fs } {
+    let file = r.file()?
+    let folder = "$cache/${r.name}/${r.version}"
+    let sums: Vec<std.sys.DirEntry> = std.sys.Fs.list(folder) ?? []
+    for sum in sums {
+        let path = "$folder/${sum.name}/$file"
+        if (try file_sum(path)) == .Ok(sum.name.clone()) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn download(r: Release, cache: str) -> str needs { http.Client, std.sys.Fs, std.Log } fails { Missing } {
+    if cache.is_empty() { fail Missing { why: "there is no cache folder for ${r.name}: neither $$XDG_CACHE_HOME nor $$HOME is set" } }
     let none = "there is no download of ${r.name} for this system, so its path must be in the config"
-    let file = match std.os.target() {
-        _ if arch.is_empty() => fail Missing { why: none },
-        .Linux => "${r.name}-linux-$arch${r.suffix}",
-        .MacOs => "${r.name}-darwin-$arch",
-        .Windows => "${r.name}-windows-$arch.exe",
-        _ => fail Missing { why: none },
-    }
+    let .Some(file) = r.file() else { fail Missing { why: none } }
     let version = r.tag()?
     let base = "${if r.mirror.is_empty() { "https://github.com/${r.repo}/releases/download" } else { trimmed(r.mirror) }}/$version"
     let sums = text(fetch("$base/${r.checksums}")?)
