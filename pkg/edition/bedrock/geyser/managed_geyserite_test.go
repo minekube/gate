@@ -64,7 +64,7 @@ func TestGeyseriteEngineOutlivesItsContextUntilStop(t *testing.T) {
 	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	port := unusedUDPPort(t)
+	port := unusedPort(t)
 
 	dataDir := filepath.Join(t.TempDir(), "data")
 	runner := newGeyseriteManagedRunner(&config.Config{
@@ -103,7 +103,7 @@ func TestGeyseriteEngineOutlivesItsContextUntilStop(t *testing.T) {
 func TestAutoEngineRunsTheChosenOne(t *testing.T) {
 	cfg := &config.Config{FloodgateKeyPath: filepath.Join(t.TempDir(), "floodgate.pem"), Managed: &config.ManagedGeyser{
 		Enabled: true, Geyserite: &config.Geyserite{DataDir: t.TempDir()},
-		ConfigOverrides: map[string]any{"bedrock": map[string]any{"address": "127.0.0.1", "port": unusedUDPPort(t)}},
+		ConfigOverrides: map[string]any{"bedrock": map[string]any{"address": "127.0.0.1", "port": unusedPort(t)}},
 	}}
 	runner, err := newManagedRunner(cfg)
 	if err != nil {
@@ -154,12 +154,22 @@ func TestAutoEngineRunsTheChosenOne(t *testing.T) {
 	}
 }
 
-func unusedUDPPort(t *testing.T) int {
+// unusedPort returns a port that is free for UDP and TCP, as Bedrock needs both.
+func unusedPort(t *testing.T) int {
 	t.Helper()
-	probe, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 20 {
+		probe, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer probe.Close()
+		tcp, err := net.Listen("tcp", probe.LocalAddr().String())
+		if err != nil {
+			continue
+		}
+		defer tcp.Close()
+		return probe.LocalAddr().(*net.UDPAddr).Port
 	}
-	defer probe.Close()
-	return probe.LocalAddr().(*net.UDPAddr).Port
+	t.Fatal("no port is free for UDP and TCP")
+	return 0
 }
