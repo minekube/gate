@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.90.1](https://github.com/minekube/gate/compare/v0.90.0...v0.90.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **deps:** Update geyserlite to v0.7.16 ([#1516](https://github.com/minekube/gate/issues/1516)) ([26ad20e](https://github.com/minekube/gate/commit/26ad20e069335db38ae99a47415c32c6033b96d0))
+
 ## [0.90.0](https://github.com/minekube/gate/compare/v0.89.0...v0.90.0) (2027-01-02)
 
 
