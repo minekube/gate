@@ -1,0 +1,141 @@
+# This is a simplified config where the rest of the
+# settings are omitted and will be set by default.
+# See config.yml for the full configuration options.
+config:
+  # The bind address to listen for Minecraft client connections.
+  bind: 0.0.0.0:25565
+  # Lite mode is a lightweight reverse proxy mode that acts as thin layer between the client and the backend server.
+  #
+  # It efficiently routes client connections based on the virtual host address received in the handshake packet.
+  # This allows to protect multiple backend servers behind a single port Gate Lite proxy instance.
+  # Player connections (including ping requests and player authentication) is forwarded to the destined backend server.
+  # This means Lite mode supports proxy behind proxy setups, but advanced features like server switching or proxy commands are no longer available.
+  lite:
+    # Enable Lite mode.
+    # If disabled, the proxy will act as a full proxy with all features enabled just like BungeeCord/Velocity.
+    # If enabled, the proxy will act as a lightweight reverse proxy to support new types of deployment architecture.
+    # Default: false
+    enabled: true
+    # The message for a player who joins with an address that matches none of the routes.
+    # Either simple legacy '§' text or a modern text component JSON object.
+    # Default: not set, which closes the connection without a message, also for port scanners.
+    #noRouteMessage: "§cThere is no server at this address."
+    # The message for a player who joins while all backends of the matched route are offline.
+    # A route can override it with its own noBackendMessage, "" closes without a message.
+    # Default: not set, which closes the connection without a message.
+    noBackendMessage: "§cThis server is currently offline.\n§7Please try again later."
+    # The routes that the proxy redirects player connections to based on matching the virtual host address.
+    # The routes are matched in order of appearance.
+    # Examples:
+    routes:
+      # Match the virtual host address to the backend server.
+      - host: localhost
+        # The backend server to connect to if matched.
+        backend: localhost:25566
+        # The optional message for a player who joins while all backends of this route are offline.
+        # Overrides the noBackendMessage above.
+        #noBackendMessage: "§cLocalhost server is offline."
+        # The optional fallback status response when all backends of this route are offline.
+        fallback:
+          motd: |
+            §cLocalhost server is offline.
+            §eCheck back later!
+          version:
+            name: '§cTry again later!'
+            protocol: -1
+          #players:
+          #  online: 0
+          #  max: 1000
+          # The optional icon: a path of an image file (optimal 64x64) or a base64 data uri.
+          #favicon: server-icon.png
+      # You can also use * wildcard to match any subdomain.
+      - host: '*.example.com'
+        backend: 172.16.0.12:25566
+        proxyProtocol: true # Use proxy protocol to connect to backend.
+        tcpShieldRealIP: true # Optionally you can also use TCPShield's RealIP protocol.
+      # Use hostname parameters in backend addresses with $1, $2, etc.
+      # Example: abc.domain.com → abc.servers.svc:25565
+      - host: '*.domain.com'
+        backend: '$1.servers.svc:25565'
+      # You can also match to multiple hosts to one or multiple backends.
+      - host: [127.0.0.1, localhost]
+        backend: [172.16.0.12:25566, backend.example.com:25566]
+        # Load balancing strategy when multiple backends are available.
+        # Options: sequential, random, round-robin, least-connections, lowest-latency
+        # Default: sequential (tries backends in config order)
+        # strategy: random  # Uncomment to use random instead of sequential
+        # To disable motd caching set it to -1.
+        # Default: 10s
+        cachePingTTL: 60s
+        # Modifies the virtual host to match the backend address in the handshake request.
+        # This is useful when backends require players to connect with a specific domain.
+        # Lite will modify the player's handshake packet's virtual host field from `localhost` -> `backend.example.com`
+        # before forwarding the connection to the backend.
+        # Default: false
+        modifyVirtualHost: true
+      # Match all as last item routes any other host to a default backend.
+      - host: '*'
+        backend: 10.0.0.10:25565
+        fallback:
+          motd: §eNo server available for this host.
+          version:
+            name: §eTry example.com
+            protocol: -1
+          #players:
+          #  online: 0
+          #  max: 1000
+          #favicon: server-icon.png
+
+  # The follow settings from standard Gate also apply to Lite mode.
+  #
+  # The time Gate waits to connect to a server before timing out.
+  # Lite mode pipes the client connection to the backend, so this bounds the
+  # dial of that backend but not the piped stream that follows it.
+  connectionTimeout: 5s
+  # The time Gate waits to receive data from a server before timing out.
+  # If you use Forge, you may need to increase this setting.
+  # Lite mode does not apply a read deadline to the piped connection.
+  readTimeout: 30s
+  # How long a single flush to a backend server or client may fail to drain
+  # before the connection is closed.
+  # Lite mode does not apply a write deadline to the piped connection.
+  writeTimeout: 10s
+  # Enabled extra debug logging (only for debugging purposes).
+  debug: false
+  # Proxy protocol (HA-Proxy) determines whether Gate should support proxy protocol for players.
+  # Do not enable this if you don't know what it is.
+  proxyProtocol: false
+  # The upstreams (IP addresses or CIDR blocks) whose proxy protocol header is trusted
+  # to carry the real client address. A header from any other peer is rejected, so a
+  # player connecting to Gate directly cannot claim to come from somebody else's IP.
+  # Used for client connections when proxyProtocol is enabled. Entries are still
+  # validated while it is disabled. Defaults to the loopback, private and
+  # link-local networks a proxy protocol sender is normally deployed in:
+  #   127.0.0.0/8, ::1/128, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
+  #   169.254.0.0/16, fc00::/7, fe80::/10
+  # Set this to the address of your load balancer if it has a public IP.
+  #proxyProtocolTrustedProxies:
+  #  - 203.0.113.7
+  #  - 198.51.100.0/24
+  # The quota settings allow rate-limiting IP address ranges for certain operations.
+  # IPv4 addresses share a /24 bucket; IPv6 addresses share a /64 bucket.
+  # IPv4-mapped IPv6 addresses use the IPv4 /24 bucket.
+  # ops: The allowed operations per second.
+  # burst: The maximum operations per second (queue like). One burst unit per seconds is refilled.
+  # maxEntries: The maximum IPs to keep track of in cache for rate-limiting (if full, deletes oldest).
+  quota:
+    # Limit how many new connections can be established by the same IP range.
+    connections:
+      enabled: true
+      ops: 5
+      burst: 10
+      maxEntries: 1000
+
+# Gate HTTP API configuration.
+api:
+  # Whether to enable the API for Gate.
+  # Default: false
+  enabled: false
+  # The bind address to listen for API connections.
+  # Default: localhost:8080
+  bind: localhost:8080

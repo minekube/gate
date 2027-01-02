@@ -1,0 +1,8 @@
+/// Minecraft's chat text: components with every style and event, MiniMessage, `§` codes, JSON and
+/// NBT for every version, and terminal colors. Pure code with no host access.
+Package {
+    name: "ink"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

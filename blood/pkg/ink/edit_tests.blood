@@ -1,0 +1,110 @@
+namespace ink
+
+test "§ codes" {
+    let t = from_codes("§cred §lbold§r plain §#12ab34hex§x§1§2§a§b§3§4x")
+    assert t.plain() == "red bold plain hexx"
+    assert t.to_codes() == "§cred §lbold§r plain §2hexx"
+    assert t.to_codes_as(hex: true) == "§cred §lbold§r plain §#12ab34hexx"
+    assert t.to_codes_as(mark: "&", hex_x: true) == "&cred &lbold&r plain &x&1&2&a&b&3&4hexx"
+    assert from_codes("no codes") == text("no codes")
+    assert from_codes("§") == text("§")
+    assert from_codes_as("&aA &", mark: "&") == from_codes("§aA ").append(text("")).compact().replace("A ", text("A &").color(GREEN)).compact()
+    // A color ends the decorations before it.
+    assert from_codes("§l§ca").to_json() == text("a").color(RED).to_json()
+}
+
+test "configured text is JSON or has codes" {
+    assert parse("&cHi") == text("Hi").color(RED)
+    assert parse("§cHi") == text("Hi").color(RED)
+    assert parse("{\"text\":\"Hi\",\"color\":\"red\"}") == text("Hi").color(RED)
+    assert parse("{not json").plain() == "{not json"
+}
+
+test "terminal colors" {
+    let t = text("a").color(RED).append(text("b").bold()).append(text("c").color(rgb(18, 171, 52)))
+    assert t.to_ansi(.Plain) == "abc"
+    assert t.to_ansi(.Basic) == "\u{1b}[91ma\u{1b}[0;91;1mb\u{1b}[0;32mc\u{1b}[0m"
+    assert t.to_ansi(.Full) == "\u{1b}[38;2;255;85;85ma\u{1b}[0;38;2;255;85;85;1mb\u{1b}[0;38;2;18;171;52mc\u{1b}[0m"
+    assert t.to_ansi(.Indexed).contains("38;5;9m")
+    assert Ansi.of("xterm-256color", "") == .Indexed
+    assert Ansi.of("xterm", "truecolor") == .Full
+    assert Ansi.of("dumb", "") == .Plain
+}
+
+test "joining" {
+    let names = [text("a"), text("b"), text("c")]
+    assert join(names, separator: .Some(text(", "))).plain() == "a, b, c"
+    assert join(names, separator: .Some(text(", ")), last: .Some(text(" and "))).plain() == "a, b and c"
+    assert join(names[0..2], separator: .Some(text(", ")), last: .Some(text(" and ")), last_of_many: .Some(text(", and "))).plain() == "a and b"
+    assert join(names, separator: .Some(text(", ")), last: .Some(text(" and ")), last_of_many: .Some(text(", and "))).plain() == "a, b, and c"
+}
+
+test "replacing keeps the style around it" {
+    let t = text("Hi NAME, NAME!").color(RED).append(text("NAME").bold())
+    let r = t.replace("NAME", text("Bob").color(BLUE))
+    assert r.plain() == "Hi Bob, Bob!Bob"
+    assert r.compact().to_mini() == "<red>Hi <blue>Bob</blue>, <blue>Bob</blue>!<bold><blue>Bob"
+}
+
+test "links can be clicked" {
+    let t = text("see https://a.de/c?d=e, or example.com.").with_links(Style { underlined: .Some(true) })
+    assert t.plain() == "see https://a.de/c?d=e, or example.com."
+    let found: Vec<str> = []
+    t.each(Style {}) { c, style => if style.click is .Some(k) { if k is .OpenUrl(url) { found.push("$url ${c.plain()}") } } }
+    assert found.len() == 2
+    assert found == ["https://a.de/c?d=e https://a.de/c?d=e", "https://example.com example.com"]
+}
+
+test "compact text looks the same in fewer parts" {
+    let t = all([text(""), text("a").color(RED), text("b").color(RED), all([text("c").bold(), text("")])])
+    assert t.compact().to_json() == r#"{"text":"","extra":[{"text":"ab","color":"red"},{"text":"","extra":[{"text":"c","bold":true}]}]}"#
+}
+
+test "numbers by pattern" {
+    for (v, pattern, lang, said) in [
+        (1234567.8915f64, NUMBER, "en", "1,234,567.891"),
+        (1234567.8915, NUMBER, "de", "1.234.567,891"),
+        (0.0, NUMBER, "en", "0"),
+        (-3.5, "0.00", "en", "-3.50"),
+        (-3.5, "0.00;(0.00)", "en", "(3.50)"),
+        (0.256, "#.#%", "en", "25.6%"),
+        (5.0, "'#'00", "en", "#05"),
+        (0.5, "0", "en", "0"),
+        (1.5, "0", "en", "2"),
+        (1e20, "0.#", "en", "100000000000000000000"),
+    ] { assert "$pattern ${write_number(v, pattern, lang) ?? "bad"}" == "$pattern $said" }
+    for bad in ["0.0.0", "0#", "'0", "#,", "0.#0"] { assert write_number(1.0, bad, "en") == .None }
+}
+
+test "texts by number" {
+    for (v, said) in [(-1.0f64, "none"), (0.0, "none"), (1.0, "one"), (1.5, "many"), (9.0, "many")] {
+        assert choose(v, "0#none|1#one|1<many") == .Some(said.clone())
+    }
+    assert choose(1.0, "nonsense") == .None
+}
+
+test "times by pattern" {
+    let at = std.time.DateTime { date: std.time.Date { year: 2027, month: 1, day: 2 }, time: std.time.TimeOfDay { hour: 15, minute: 4, second: 5, nano: 678000000 } }
+    assert write_time(at, "yyyy-MM-dd'T'HH:mm:ss.SSS") == .Some("2027-01-02T15:04:05.678")
+    assert write_time(at, "EEEE, d. MMMM yy 'o''clock' h a") == .Some("Saturday, 2. January 27 o'clock 3 PM")
+    assert write_time(at, "D Q k K E") == .Some("2 1 15 3 Sat")
+    assert write_time(at, "J") == .None
+}
+
+test "translations" {
+    let b = Translations {}
+    b.load("en_us", r#"{"hi":"Hi %s, %2$s and %1$s: 100%%","only":"english"}"#, .Game)?
+    b.set("de", "hi", "Hallo {0}, it''s '{1}' {1,number}", .Braces)
+    b.set("fr_fr", "hi", "<red>Salut <b><arg:1></b> <who>", .Mini)
+    let t = translate("hi", [.Text(text("Bob").bold()), .Int(5)]).color(GOLD).append(translate("only", [])).append(translate("nope", []))
+    assert t.translated(b, "en_us").plain() == "Hi Bob, 5 and Bob: 100%englishnope"
+    assert t.translated(b, "de-AT").plain() == "Hallo Bob, it's {1} 5englishnope"
+    assert t.translated(b, "es_es").plain() == "Hi Bob, 5 and Bob: 100%englishnope"
+    let said = t.translated_as(b, "fr_FR", tags: [tag("who", .Plain("toi"))])
+    assert said.compact().to_mini() == "<gold><red>Salut <bold>5</bold> toi</red>english<lang:nope>"
+    assert (try b.load("en_us", "[]", .Game)).is_err()
+    // A key inside a tooltip and inside a value.
+    let inner = translate("hi", [.Text(translate("only", []))]).hover_text(translate("only", [])).translated(b, "en_us")
+    assert inner.plain() == "Hi english, %2$$s and english: 100%"
+    assert inner.to_mini().contains("show_text:'english'")
+}

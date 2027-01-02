@@ -1,0 +1,123 @@
+namespace ink
+
+priv fn round(json: str) -> str fails { Error } { from_json(json)?.to_json() }
+
+test "text in every shape JSON allows" {
+    assert from_json("\"hi\"")?.plain() == "hi"
+    assert from_json("5")?.plain() == "5"
+    assert from_json("true")?.plain() == "true"
+    assert from_json("[\"a\",{\"text\":\"b\",\"bold\":true},\"c\"]")?.plain() == "abc"
+    assert from_json("[\"a\",\"b\"]")? == text("a").append(text("b"))
+    assert from_json("{\"translate\":\"a\",\"with\":[true]}")? == translate("a", [.Bool(true)])
+    assert (try from_json("[]")).is_err()
+    assert (try from_json("{}")).is_err()
+    assert (try from_json("{\"text\":")).is_err()
+}
+
+test "styles and events keep what they say" {
+    for json in [
+        "\"plain\"",
+        r#"{"text":"a","color":"red","bold":true,"italic":false,"font":"minecraft:uniform","insertion":"x"}"#,
+        r##"{"text":"a","color":"#12AB9F","shadow_color":-16777216}"##,
+        r#"{"text":"a","click_event":{"action":"open_url","url":"https://a.b"}}"#,
+        r#"{"text":"a","click_event":{"action":"run_command","command":"/x"}}"#,
+        r#"{"text":"a","click_event":{"action":"suggest_command","command":"/x"}}"#,
+        r#"{"text":"a","click_event":{"action":"change_page","page":3}}"#,
+        r#"{"text":"a","click_event":{"action":"copy_to_clipboard","value":"x"}}"#,
+        r#"{"text":"a","click_event":{"action":"show_dialog","dialog":"minecraft:quick_actions"}}"#,
+        r#"{"text":"a","click_event":{"action":"custom","id":"a:b","payload":{"n":1}}}"#,
+        r#"{"text":"a","hover_event":{"action":"show_text","value":"b"}}"#,
+        r#"{"text":"a","hover_event":{"action":"show_item","id":"minecraft:stone","count":2,"components":{"minecraft:damage":3,"!minecraft:lore":{}}}}"#,
+        r#"{"text":"a","hover_event":{"action":"show_entity","id":"minecraft:pig","uuid":[1,-2,3,-4],"name":"Bob"}}"#,
+        r#"{"translate":"chat.type","fallback":"f","with":["a",1,2.5,{"text":"b","bold":true}]}"#,
+        r#"{"score":{"name":"@p","objective":"o"}}"#,
+        r#"{"selector":"@a","separator":", "}"#,
+        r#"{"keybind":"key.jump"}"#,
+        r#"{"nbt":"a.b","interpret":true,"separator":"-","block":"1 2 3"}"#,
+        r#"{"nbt":"a.b","entity":"@s"}"#,
+        r#"{"nbt":"a.b","plain":true,"storage":"a:b"}"#,
+        r#"{"sprite":"minecraft:block/stone"}"#,
+        r#"{"fallback":"x","atlas":"minecraft:items","sprite":"minecraft:item/porkchop"}"#,
+        r#"{"player":"Notch","hat":false}"#,
+        r#"{"player":{"name":"Notch","id":[1,2,3,4],"properties":[{"name":"textures","value":"v","signature":"s"}],"texture":"minecraft:a/b"},"hat":true}"#,
+        r#"{"text":"","extra":["a",{"text":"b","bold":true}]}"#,
+    ] {
+        assert round(json)? == json
+        // And the same through the bytes of the newest version.
+        let out = std.bytes.Bytes.new()
+        from_json(json)?.encode(mut out, 779)
+        let back = decode(out.view_of(), 779)?
+        assert back.used == out.len()
+        assert back.text.to_json() == json
+    }
+}
+
+test "every version gets the names it knows" {
+    let t = text("a").click(.Run("/x")).hover_text(text("b"))
+    assert t.to_json_as(Format.of(47)) == r#"{"text":"a","clickEvent":{"action":"run_command","value":"/x"},"hoverEvent":{"action":"show_text","value":{"text":"b"}}}"#
+    assert t.to_json_as(Format.of(765)) == r#"{"text":"a","clickEvent":{"action":"run_command","value":"/x"},"hoverEvent":{"action":"show_text","contents":"b"}}"#
+    assert t.to_json_as(Format.of(770)) == r#"{"text":"a","click_event":{"action":"run_command","command":"/x"},"hover_event":{"action":"show_text","value":"b"}}"#
+    for p in [47i32, 340, 735, 765, 770, 779] { assert from_json(t.to_json_as(Format.of(p)))? == t }
+    assert from_json(t.to_json_as(Format.every()))? == t
+}
+
+test "items and entities in old versions" {
+    let i = text("a").hover(.Item(item("stone").count(3).tag("{Damage:5}")))
+    assert i.to_json_as(Format.of(47)) == r#"{"text":"a","hoverEvent":{"action":"show_item","value":{"text":"{id:\"minecraft:stone\",Count:3b,tag:{Damage:5}}"}}}"#
+    assert i.to_json_as(Format.of(735)) == r#"{"text":"a","hoverEvent":{"action":"show_item","contents":{"id":"minecraft:stone","count":3,"tag":"{Damage:5}"}}}"#
+    assert from_json(i.to_json_as(Format.of(47)))? == i
+    assert from_json(i.to_json_as(Format.of(735)))? == i
+    let id = Uuid.parse("069a79f4-44e9-4726-a5be-fca90e38aaf5")?
+    let e = text("a").hover(.Entity(entity("pig", id).named(text("Bob").bold())))
+    assert e.to_json_as(Format.of(735)) == r#"{"text":"a","hoverEvent":{"action":"show_entity","contents":{"type":"minecraft:pig","id":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":{"text":"Bob","bold":true}}}}"#
+    for p in [47i32, 340, 735, 765, 769, 770, 779] { assert from_json(e.to_json_as(Format.of(p)))? == e }
+    let a = text("a").hover(.Achievement("achievement.openInventory"))
+    assert from_json(a.to_json_as(Format.of(47)))? == a
+    assert a.to_json() == "{\"text\":\"a\"}"
+}
+
+test "what a version does not know is left out" {
+    assert text("a").color(rgb(250, 90, 80)).to_json_as(Format.of(340)) == r#"{"text":"a","color":"red"}"#
+    assert text("a").shadow(RED.shadow(64)).to_json_as(Format.of(768)) == "{\"text\":\"a\"}"
+    assert text("a").click(.Custom { id: "x", payload: .None }).to_json_as(Format.of(770)) == "{\"text\":\"a\"}"
+    assert text("a").click(.Copy("x")).to_json_as(Format.of(498)) == "{\"text\":\"a\"}"
+    assert sprite("block/stone").to_json_as(Format.of(772)) == "{\"text\":\"[block/stone]\"}"
+    assert head_of("Notch").fallback(text("N").color(RED)).append(text("!")).to_json_as(Format.of(772)) == r#"{"text":"","extra":[{"text":"N","color":"red"},"!"]}"#
+    assert text("a").click(.OpenUrl("a.b")).to_json() == r#"{"text":"a","click_event":{"action":"open_url","url":"https://a.b"}}"#
+    assert text("a").click(.Page(2)).to_json_as(Format.of(770)) == r#"{"text":"a","click_event":{"action":"change_page","page":"2"}}"#
+}
+
+test "packets carry JSON before 1.20.3 and NBT after" {
+    let t = text("a").append(text("b").color(RED)).append(text("c"))
+    let old = std.bytes.Bytes.new()
+    t.encode(mut old, 764)
+    assert old.view_of()[1..old.len()].to_vec() == std.bytes.of_str(t.to_json_as(Format.of(764)))
+    for p in [47i32, 764, 765, 779] {
+        let out = std.bytes.Bytes.new()
+        t.encode(mut out, p)
+        let d = decode(out.view_of(), p)?
+        assert d.text == t && d.used == out.len()
+    }
+    let plain = std.bytes.Bytes.new()
+    text("hi").encode(mut plain, 779)
+    assert plain.view_of().to_vec() == [8, 0, 2, 'h', 'i']
+}
+
+test "deep text is refused or read, but never exhausts the stack" {
+    for depth in [50u64, 200, 300, 100000] {
+        let json = "${std.text.repeat("{\"text\":\"a\",\"extra\":[", depth)}\"b\"${std.text.repeat("]}", depth)}"
+        assert (try from_json(json)).is_err() == (depth > 50)
+    }
+    for depth in [200u64, 300] {
+        let t = text("b")
+        for _ in 0..depth { t = text("a").bold().append(move t) }
+        let out = std.bytes.Bytes.new()
+        t.encode(mut out, 779)
+        if (try decode(out.view_of(), 779)) is .Ok(back) {
+            assert back.text.compact().plain().len() == depth + 1
+            assert !back.text.to_mini().is_empty() && !back.text.to_codes().is_empty()
+        } else {
+            assert depth > 200
+        }
+    }
+}

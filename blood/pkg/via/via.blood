@@ -1,0 +1,360 @@
+/// Lets players join servers of other versions than their own. A native program, Vivianite or
+/// vialite, stands in front of the servers and translates. One runs for the servers of the config, and one more
+/// for each server that is added later.
+namespace gate.via
+
+/// The program that translates.
+@derive(Eq)
+pub enum Engine {
+    /// A port of ViaVersion, ViaBackwards and ViaRewind to Rust.
+    Vivianite,
+    /// ViaProxy as a native program. It is retired, but can also translate to servers older than 1.8.
+    Vialite,
+}
+
+fn Engine.name(e: Engine) -> str { match e { .Vivianite => "vivianite", .Vialite => "vialite" } }
+
+@derive(Eq)
+pub struct Config {
+    pub engine: Engine = .Vivianite,
+    /// Whether a Vivianite on `$$PATH` or in `$$VIVIANITE_BINARY` comes before a download.
+    pub installed: bool = false,
+    /// Where the engine listens for the proxy. Empty or port 0 picks a free port for each server.
+    /// Any other port allows only one server in the config.
+    pub bind: str = "",
+    /// The program to run instead of a downloaded one.
+    pub binary: str = "",
+    /// A release such as `v0.3.15`. Empty is the latest.
+    pub version: str = "",
+    /// Where to download releases instead of GitHub.
+    pub mirror: str = "",
+    /// Never download.
+    pub offline: bool = false,
+    /// How many servers may be added while the proxy runs. 0 is any number.
+    pub max_dynamic: u64 = 0,
+    /// Limits the memory of each program that serves an added server. 0 is no limit.
+    pub dynamic_memory_mb: u64 = 0,
+}
+
+/// The release to run, or nothing for the newest one.
+pub fn Config.pin(c: Config) -> str {
+    let v = c.version.trim()
+    if v == "auto" || v == "latest" { "" } else { v.clone() }
+}
+
+/// What the environment says. Read it in `main`.
+pub struct Place { own: str, vivianite: gate.native.Here, vialite: gate.native.Here, temp: str, ports: str, env: Vec<str> }
+
+/// `config` may name a program without its folder, which is then looked up on `$$PATH`.
+pub fn Place.look(config: Option<Config>) -> Place needs { std.sys.Env, std.sys.Fs } {
+    let env: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() { env.push("${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}") }
+    let own = if config is .Some(c) { c.binary.clone() } else { "" }
+    if !own.is_empty() && !own.contains("/") && !own.contains("\\") { own = std.sys.which(own, .BinaryOnly) ?? own.clone() }
+    Place {
+        own,
+        vivianite: gate.native.Here.look("vivianite"),
+        vialite: gate.native.Here.look("vialite"),
+        temp: std.sys.temp_dir(),
+        ports: std.sys.Env.var_non_empty("GATE_LOOPBACK_PORT_RANGE") ?? "",
+        env,
+    }
+}
+
+/// Translation that is set up and can `run`.
+pub struct Via {
+    config: Config,
+    path: str,
+    temp: str,
+    /// The first and last port to pick from.
+    ports: (u64, u64),
+    forwarding: str,
+    /// The environment for Vivianite.
+    env: Vec<str>,
+    /// How often the program for the servers of the config may fail before it has run once.
+    first_starts: u64 = 3,
+    /// The config to run the proxy with. It sends the servers through here.
+    pub proxy: gate.proxy.Config,
+}
+
+/// Finds or downloads the program that is to stand in front of the servers of `proxy`.
+pub fn Via.prepare(config: Config, place: Place, proxy: gate.proxy.Config) -> Via needs { http.Client, std.sys.Fs, std.Log } fails { gate.native.Missing } {
+    let .Some(ports) = range(place.ports) else { fail gate.native.Missing { why: "GATE_LOOPBACK_PORT_RANGE must be two ports such as 30000-31999, not \"${place.ports}\"" } }
+    let path = match config.engine { .Vivianite => vivianite(config, place.own, place.vivianite)?, .Vialite => vialite(config, place.own, place.vialite)? }
+    let changed = proxy.clone()
+    for s in mut changed.servers { s.way = .Soon }
+    changed.new_way = .Soon
+    let forwarding = match proxy.forwarding { .Off => "none", .Velocity => "velocity", .Legacy | .BungeeGuard => "legacy" }
+    Via { config: config.clone(), path, temp: place.temp.clone(), ports, forwarding: forwarding.clone(), env: reporting(place.env), proxy: move changed }
+}
+
+priv fn vialite(config: Config, own: str, here: gate.native.Here) -> str needs { http.Client, std.sys.Fs, std.Log } fails { gate.native.Missing } {
+    let release = gate.native.Release { name: "vialite", repo: "minekube/vialite", version: config.version.clone(), mirror: config.mirror.clone(), fallback: "v0.3.15" }
+    gate.native.find(own, here, release, config.offline)?
+}
+
+/// Ports from `first-last`. Players cannot see them.
+fn range(text: str) -> Option<(u64, u64)> {
+    if text.is_empty() { return .Some((30000, 31999)) }
+    let at: Option<u64> = try text.find("-")
+    let cut = at?
+    let first: Option<u64> = try std.num.parse_u64(text[0..cut].trim())
+    let last: Option<u64> = try std.num.parse_u64(text[cut + 1..text.len()].trim())
+    if first? < 1024 || last? > 65535 || first? > last? { return .None }
+    .Some((first?, last?))
+}
+
+/// A server and the listener in front of it.
+struct Hop {
+    /// Which program serves it. 0 is the one for the servers of the config.
+    program: u64,
+    name: str,
+    address: str,
+    bind: str = "",
+    way: gate.proxy.Way = gate.proxy.Way.Soon,
+}
+
+fn Hop.is(h: Hop, s: gate.proxy.Server) -> bool { h.name == s.name && h.address == s.address }
+
+struct Board {
+    hops: Vec<Hop> = [],
+    /// Goes on from here to find a port, so that none is used again soon.
+    port: u64 = 0,
+    /// How often the program for the servers of the config did not start, until it did.
+    failures: u64 = 0,
+    started: bool = false,
+    /// Why it never will.
+    broken: str = "",
+}
+
+fn Board.way(b: Board, s: gate.proxy.Server) -> Option<gate.proxy.Way> {
+    for h in b.hops { if h.is(s) { return .Some(h.way.clone()) } }
+    .None
+}
+
+priv const POLL: std.time.Duration = std.time.millis(100)
+
+/// Runs the programs next to the proxy until the task is cancelled. Starts them again when they
+/// end. Meanwhile players cannot get to the servers behind them and are told so. Fails if the one for
+/// the servers of the config does not even start.
+pub fn Via.run(v: Via) needs { gate.proxy.Players, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } fails { gate.native.Missing } {
+    let start = std.rand.below(std.rand.Bound(1 + v.ports.1 - v.ports.0)) ?? 0
+    let board = std.sync.Mutex.new<Board>(Board { port: start })
+    defer { let _ = std.sync.Mutex.into_inner(move board) }
+    board.with { mut b => for s in v.proxy.servers { b.hops.push(Hop { program: 0, name: s.name.clone(), address: s.address.clone() }) } }
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        if !v.proxy.servers.is_empty() { tasks.push_linear(fork { v.keep(0, board) }) }
+        let next = 1u64
+        while !std.tasks.scope_cancelled() {
+            let broken = board.with { mut b => b.broken.clone() }
+            if !broken.is_empty() {
+                Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => std.tasks.Task.cancel(move t) }
+                fail gate.native.Missing { why: "${v.config.engine.name()} did not start: $broken" }
+            }
+            let servers = gate.proxy.Players.config().servers.clone()
+            board.with { mut b => b.hops.retain { h => h.program == 0 || servers.any({ s => h.is(s) }) } }
+            for i in 0..tasks.len() {
+                if !std.tasks.Task.is_finished(tasks[i]) { continue }
+                if move tasks.try_remove(i) is .Some(t) { std.tasks.Task.join_ok(move t) }
+                break
+            }
+            for s in servers {
+                if s.way == .Direct || s.way == .Called { continue }
+                let id = next
+                let new = board.with { mut b =>
+                    let added = b.hops.filter({ h => h.program != 0 }).len()
+                    if b.way(s).is_some() || (v.config.max_dynamic > 0 && added >= v.config.max_dynamic) { false } else {
+                        b.hops.push(Hop { program: id, name: s.name.clone(), address: s.address.clone() })
+                        true
+                    }
+                }
+                if !new { continue }
+                next += 1
+                tasks.push_linear(fork { v.serve(id, board) })
+            }
+            v.publish(board, servers)
+            let _ = try std.tasks.sleep(POLL)
+        }
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => std.tasks.Task.join_ok(move t) }
+    }
+}
+
+/// Keeps the program of an added server running until the server goes.
+priv fn Via.serve(v: Via, id: u64, board: std.sync.Mutex<Board>) needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } {
+    scope {
+        let program = fork { v.keep(id, board) }
+        while !std.tasks.scope_cancelled() && board.with({ mut b => b.hops.any({ h => h.program == id }) }) { let _ = try std.tasks.sleep(POLL) }
+        std.tasks.Task.cancel(move program)
+    }
+}
+
+/// Keeps one program running and notes how it is doing.
+priv fn Via.keep(v: Via, id: u64, board: std.sync.Mutex<Board>) needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } {
+    let token = std.sys.Random.bytes(16) catch { _ => { std.Log.error("${v.config.engine.name()}: no random numbers"); return } }
+    let file = "${v.temp}/${v.config.engine.name()}-${std.enc.hex_str(token.view_of())}.json"
+    v.write(id, board, file)
+    defer { let _ = try std.sys.Fs.remove(file) }
+    let p = v.program(id, file, board.with { mut b => b.hops.filter({ h => h.program == id }).map({ h => h.name.clone() }) })
+    let opened = std.sync.Atomic.new(0u64)
+    // In case a release of vialite says it in other words: it is ready once it has listened for 5
+    // seconds. Of Vivianite only its own word counts, as somebody else may have taken the port.
+    p.run({ =>
+        if v.config.engine == .Vivianite { return false }
+        if opened.load(.Relaxed) == 0 && listens(binds(board, id)) { opened.store(std.sys.Clock.now(), .Relaxed) }
+        let since = opened.load(.Relaxed)
+        since != 0 && std.sys.Clock.now() - since > 5_000_000_000
+    }, { s => match s {
+        .Ready => {
+            for _ in 0..100 {
+                if opened.load(.Relaxed) != 0 || std.tasks.scope_cancelled() || listens(binds(board, id)) { break }
+                let _ = try std.tasks.sleep(std.time.millis(50))
+            }
+            // It has read the file. A proxy that is killed leaves none behind then.
+            let _ = try std.sys.Fs.remove(file)
+            board.with { mut b => if id == 0 { b.started = true } }
+            board.with { mut b => for h in mut b.hops { if h.program == id { h.way = .Through { address: h.bind.clone() } } } }
+        },
+        .Down(why) => {
+            opened.store(0, .Relaxed)
+            board.with { mut b =>
+                if id == 0 && !b.started {
+                    b.failures += 1
+                    if b.failures >= v.first_starts { b.broken = why.clone() }
+                }
+            }
+            board.with { mut b => for h in mut b.hops { if h.program == id { h.way = .Closed { why: "version translation is down, $why" } } } }
+            v.write(id, board, file)
+        },
+    } })
+}
+
+/// What to run for the servers called `names`.
+fn Via.program(v: Via, id: u64, file: str, names: Vec<str>) -> gate.native.Program {
+    let p = gate.native.Program { name: v.config.engine.name(), path: v.path.clone(), args: v.args(id, file) }
+    match v.config.engine {
+        // It listens before it has loaded all it needs to translate, and fails for who joins in between.
+        .Vialite => p.ready_lines = ["Finished mapping loading"],
+        .Vivianite => {
+            let (host, _) = split(v.config.bind)
+            p.ready_lines = names.map { n => "INFO backend \"$n\": $host:" }
+            p.env = .Some(v.env.clone())
+            p.ends_first = true
+            p.names_levels = true
+            if id != 0 { p.memory_mb = v.config.dynamic_memory_mb }
+            p.hint = gate.native.Hint { words: ["there is no way from", "to the server, which has 1.7"], text: "it translates to servers from 1.8 on; for older ones set via.engine to vialite" }
+        },
+    }
+    p
+}
+
+fn Via.args(v: Via, id: u64, file: str) -> Vec<str> {
+    let mb = v.config.dynamic_memory_mb
+    if v.config.engine == .Vivianite || id == 0 || mb == 0 { return ["--config", file.clone()] }
+    let direct = std.num.max(mb / 4, 8)
+    [
+        "-Xmx${mb}m", "-XX:MaxHeapFree=4m", "-XX:ActiveProcessorCount=1", "-XX:MaxDirectMemorySize=${direct}m",
+        "-Dio.netty.maxDirectMemory=${direct << 20}", "--config", file.clone(),
+    ]
+}
+
+/// What vialite reads.
+@derive(std.Json)
+struct File { bind: str, gate_protocol: str, backends: Vec<Backend> }
+
+@derive(std.Json)
+struct Backend { name: str, address: str, bind: str, version: str, detect: bool, forwarding: str }
+
+/// What Vivianite reads. It asks each server for its version.
+@derive(std.Json)
+struct Short { backends: Vec<Route> }
+
+@derive(std.Json)
+struct Route { name: str, address: str, bind: str, forwarding: str }
+
+/// Picks new ports for a program and writes its config.
+priv fn Via.write(v: Via, id: u64, board: std.sync.Mutex<Board>, file: str) needs { std.sys.Fs, std.sys.Net, std.Log } {
+    let backends = board.with { mut b =>
+        let out: Vec<Backend> = []
+        for i in 0..b.hops.len() {
+            if b.hops[i].program != id { continue }
+            b.hops[i].bind = v.pick(id, mut b)
+            let h = b.hops[i]
+            out.push(Backend { name: h.name.clone(), address: h.address.clone(), bind: h.bind.clone(), version: "auto", detect: true, forwarding: v.forwarding.clone() })
+        }
+        out
+    }
+    let bind: str = if backends.is_empty() { "" } else { backends[0].bind.clone() }
+    let text = match v.config.engine {
+        .Vialite => std.json.encode(File { bind, gate_protocol: "auto", backends }),
+        .Vivianite => std.json.encode(Short { backends: backends.map { b => Route { name: b.name.clone(), address: b.address.clone(), bind: b.bind.clone(), forwarding: b.forwarding.clone() } } }),
+    }
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(text).view_of()) catch { e => std.Log.error("${v.config.engine.name()}: cannot write $file: $e") }
+}
+
+/// A free address to listen on. The port of the config is only for the server of the config.
+fn Via.pick(v: Via, id: u64, mut b: Board) -> str needs { std.sys.Net } {
+    let (host, port) = split(v.config.bind)
+    if port != 0 && id == 0 { return "$host:$port" }
+    let count = 1 + v.ports.1 - v.ports.0
+    let at = v.ports.0
+    for _ in 0..count {
+        b.port = (b.port + 1) % count
+        at = v.ports.0 + b.port
+        let .Some(addr) = socket("$host:$at") else { break }
+        if (try std.sys.Net.listen(addr, std.sys.ListenOptions {})) is .Ok(fd) {
+            std.sys.Net.close_quiet(move fd)
+            break
+        }
+    }
+    "$host:$at"
+}
+
+/// The IP address and port of `bind`. An IPv6 address keeps its brackets.
+fn split(bind: str) -> (str, u16) {
+    let cut: Option<u64> = try bind.rfind(":")
+    let at = cut ?? bind.len()
+    let port: Option<u16> = if at < bind.len() { try std.num.parse_u16(bind[at + 1..bind.len()]) } else { .None }
+    let host = bind[0..at]
+    ((if host.is_empty() || host == "localhost" { "127.0.0.1" } else { host }).clone(), port ?? 0)
+}
+
+fn socket(bind: str) -> Option<std.sys.SocketAddr> {
+    let (host, port) = split(bind)
+    try std.sys.SocketAddr.parse_ip(host.replace("[", "").replace("]", ""), port)
+}
+
+priv fn binds(board: std.sync.Mutex<Board>, id: u64) -> Vec<str> {
+    board.with { mut b =>
+        let out: Vec<str> = []
+        for h in b.hops { if h.program == id { out.push(h.bind.clone()) } }
+        out
+    }
+}
+
+/// Whether something accepts connections on each of the addresses.
+priv fn listens(binds: Vec<str>) -> bool needs { std.sys.Net } {
+    for bind in binds {
+        let .Some(addr) = socket(bind) else { return false }
+        let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 0, nsec: 200_000_000 })) catch { _ => return false }
+        std.sys.Net.close_quiet(move fd)
+    }
+    true
+}
+
+/// Tells the proxy the ways that changed.
+priv fn Via.publish(v: Via, board: std.sync.Mutex<Board>, servers: Vec<gate.proxy.Server>) needs { gate.proxy.Players, std.Log } {
+    let ways: Vec<(gate.proxy.Server, gate.proxy.Way)> = []
+    for s in servers {
+        if s.way == .Direct || s.way == .Called { continue }
+        let found: Option<gate.proxy.Way> = board.with { mut b => b.way(s) }
+        let way: gate.proxy.Way = if found is .Some(w) { w.clone() } else { .Closed { why: "the limit of ${v.config.max_dynamic} translated servers is reached" } }
+        if way == s.way { continue }
+        if found is .None { std.Log.warn("cannot translate for ${s.name}: the limit of ${v.config.max_dynamic} servers is reached") }
+        ways.push((s.clone(), move way))
+    }
+    if ways.is_empty() { return }
+    gate.proxy.Players.change { mut c =>
+        for (was, way) in ways { for s in mut c.servers { if s == was { s.way = way.clone() } } }
+    }
+}

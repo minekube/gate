@@ -1,0 +1,35 @@
+/// The stock proxy: reads the config and wires the default layers.
+Package {
+    name: "gate"
+    src: "."
+    entry: "gate.main"
+    ffi: Ffi {
+        symbols: ["gate_template"]
+        common: Link { c_sources: ["templates.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"] }
+    }
+    deps: [
+        Dep { name: "ink" }
+        Dep { name: "gate.proto" }
+        Dep { name: "gate.crypto", allow_ffi: true }
+        Dep { name: "gate.proxy", allow_ffi: true }
+        Dep { name: "gate.query", caps: [.Clock, .Net, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "gate.rpc", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "gate.api", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "gate.connect", caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Process], allow_ffi: true }
+        Dep { name: "gate.health", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "gate.bedrock", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "gate.native", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "gate.via", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "yaml", source: .Blood }
+        Dep { name: "image", source: .Blood, caps: [] }
+        Dep { name: "gate.mojang", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "grpc", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
+        Dep { name: "otel.grpc", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "otel.http", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+    ]
+}

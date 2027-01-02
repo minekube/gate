@@ -1,0 +1,458 @@
+namespace ink
+
+/// Which of MiniMessage's own tags are read.
+@derive(Eq, Show)
+pub enum Allowed {
+    All,
+    /// All but what reacts to clicks and the mouse.
+    NoEvents,
+    /// Only colors, decorations, fonts and new lines.
+    Looks,
+    Only(Vec<Standard>),
+}
+
+/// MiniMessage's own tags.
+@derive(Copy, Eq, Show)
+pub enum Standard {
+    Color, Shadow, Bold, Italic, Underlined, Strikethrough, Obfuscated, Font, Gradient, Rainbow, Pride, Transition,
+    Click, Hover, Insertion, Keybind, Translate, Selector, Score, Nbt, Sprite, Head, Newline, Reset,
+}
+
+/// What a tag of your own stands for.
+@derive(Eq, Show)
+pub enum Tag {
+    /// The text as it is.
+    Plain(str),
+    /// MiniMessage, read as if it stood in place of the tag.
+    Parsed(str),
+    /// A component in place of the tag.
+    Text(Text),
+    /// A component that holds what follows, up to the closing tag.
+    Around(Text),
+    /// A style for what follows, up to the closing tag.
+    Style(Style),
+    /// A number. `<n>`, `<n:de>`, `<n:'#.00'>` or `<n:de:'#.00'>` say how it is written.
+    Number(f64),
+    /// A text by number: `<n:'0#none|1#one|1<many'>`.
+    Choice(f64),
+    /// One of two texts: `<online:'yes':'no'>`.
+    Switch(bool),
+    /// A time: `<now:'yyyy-MM-dd HH:mm'>`.
+    Time(std.time.DateTime),
+    /// Several components: `<names:', ':' and '>` says what goes between them.
+    Join(Vec<Text>),
+}
+
+@derive(Eq, Show)
+pub struct Named { pub name: str, pub tag: Tag }
+
+/// Gives a tag its name, for `mini_with`.
+pub fn tag(name: str, move t: Tag) -> Named { Named { name: name.clone(), tag: move t } }
+
+/// How MiniMessage is read.
+@derive(Eq, Show)
+pub struct Mini {
+    /// Your own tags. They come before the standard ones, and later ones before earlier ones.
+    pub tags: Vec<Named> = [],
+    pub allowed: Allowed = .All,
+    /// Puts the result into as few components as possible.
+    pub compact: bool = true,
+}
+
+/// Why `strict_mini` refused a text, and at which byte.
+@derive(Eq, Show)
+pub struct MiniError { pub at: u64, pub why: str }
+
+/// Reads MiniMessage, such as `<red>Hello <bold>there</bold>`. Tags nobody knows stay text.
+pub fn mini(s: str) -> Text { mini_with(s, .{}) }
+
+/// Reads MiniMessage with tags of your own:
+/// `mini_with("Hi <player>", tags: [tag("player", .Plain(name))])`.
+pub fn mini_with(s: str, how: Mini) -> Text { mini_by(s, how) { _, _ => Option.None } }
+
+/// Like `mini_with`, and asks `resolve` about each tag first, with its name and arguments.
+pub fn mini_by(s: str, how: Mini, resolve: (str, [str]) -> Option<Tag>) -> Text {
+    read_mini(s, how, false, resolve) ?? text(s)
+}
+
+/// Like `mini_with`, but refuses tags that are not closed, `<reset>`, and old `§` codes.
+pub fn strict_mini(s: str, how: Mini) -> Text fails { MiniError } { read_mini(s, how, true) { _, _ => Option.None }? }
+
+// Tokens
+
+@derive(Copy, Eq)
+priv enum TokenKind { Text, Open, Close, Alone }
+
+priv struct Token { kind: TokenKind, from: u64, to: u64, parts: Vec<Range> = [] }
+
+priv fn first_end(s: str, q: u8, from: u64) -> bool { std.text.find_byte_from(s, from, { b => b == q }).is_some() }
+
+priv fn tokens(s: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let quote: u8 = 0
+    let in_tag = false
+    let escaped = false
+    let done = 0u64
+    let start = 0u64
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        let next: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
+        if escaped {
+            escaped = false
+            i += 1
+            continue
+        }
+        if b == '\\' && i + 1 < s.len() {
+            if quote != 0 {
+                escaped = next == quote || next == '\\'
+            } else if in_tag {
+                if next == '<' {
+                    escaped = true
+                    in_tag = false
+                }
+            } else {
+                escaped = next == '<' || next == '\\'
+            }
+            if escaped {
+                i += 1
+                continue
+            }
+        }
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if !in_tag {
+            if b == '<' {
+                start = i
+                in_tag = true
+            }
+        } else if b == '>' {
+            in_tag = false
+            if i != start + 1 {
+                if done != start { out.push(Token { kind: .Text, from: done, to: start }) }
+                done = i + 1
+                let kind = if s.byte(start + 1) == '/' { TokenKind.Close } else if start + 2 < s.len() && s.byte(i - 1) == '/' { TokenKind.Alone } else { TokenKind.Open }
+                let parts = token_parts(s, if kind == .Close { start + 2 } else { start + 1 }, if kind == .Alone { i - 1 } else { i })
+                out.push(Token { kind, from: start, to: done, parts: move parts })
+            }
+        } else if b == '<' {
+            start = i
+        } else if b == '\'' || b == '"' {
+            if first_end(s, b, i + 1) { quote = b }
+        }
+        if i + 1 == s.len() && in_tag && quote == 0 {
+            // A tag without an end is text, in which another may begin.
+            i = start
+            in_tag = false
+        }
+        i += 1
+    }
+    if done != s.len() || out.is_empty() { out.push(Token { kind: .Text, from: done, to: s.len() }) }
+    move out
+}
+
+/// The name and arguments between the brackets, split at `:`.
+priv fn token_parts(s: str, from: u64, to: u64) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let quote: u8 = 0
+    let escaped = false
+    let start = from
+    for i in from..to {
+        let b = s.byte(i)
+        if escaped {
+            escaped = false
+            continue
+        }
+        if b == '\\' && i + 1 < s.len() {
+            let next = s.byte(i + 1)
+            escaped = next == '\\' || next == (if quote == 0 { '<' } else { quote })
+            if escaped { continue }
+        }
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == ':' {
+            if i + 2 < s.len() && s.byte(i + 1) == '/' && s.byte(i + 2) == '/' { continue }
+            out.push(Range { from: start, to: i })
+            start = i + 1
+        } else if b == '\'' || b == '"' {
+            quote = b
+        }
+    }
+    out.push(Range { from: start, to })
+    move out
+}
+
+/// Takes `\` away where it stands before one of two characters.
+priv fn unescape(s: str, a: u8, b: u8) -> str {
+    if !s.contains("\\") { return s.clone() }
+    let out = ""
+    let from = 0u64
+    let i = 0u64
+    while i + 1 < s.len() {
+        if s.byte(i) == '\\' && (s.byte(i + 1) == a || s.byte(i + 1) == b) {
+            out.push(s[from..i])
+            from = i + 1
+            i += 1
+        }
+        i += 1
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+priv fn unquote(s: str) -> str {
+    if s.is_empty() { return "" }
+    let q = s.byte(0)
+    if q != '\'' && q != '"' { return s.clone() }
+    let last = s.byte(s.len() - 1)
+    let end = if last == '\'' || last == '"' { s.len() - 1 } else { s.len() }
+    if end == 0 { return s.clone() }
+    unescape(s[1..end].clone(), q, '\\')
+}
+
+priv fn is_tag_name(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !plain && !(i == 0 && (b == '!' || b == '?' || b == '#')) { return false }
+    }
+    true
+}
+
+// Resolving
+
+/// What a tag does to the text it is around.
+priv enum Built {
+    Insert(Text),
+    /// A component that holds what follows.
+    Around(Text),
+    Style(Style),
+    Paint(Paint),
+    Reset,
+}
+
+/// A replacement for the tag, if it has one that is read like the rest of the text.
+priv fn parsed_of(s: str, t: Token, how: Mini, resolve: (str, [str]) -> Option<Tag>) -> Option<str> {
+    if t.kind != .Open || t.parts.is_empty() { return .None }
+    let name = std.text.ascii_lower_str(s[t.parts[0].from..t.parts[0].to].clone())
+    if !is_tag_name(name) { return .None }
+    if find_tag(name, args_of(s, t, how, resolve), how, resolve) is .Some(tag) { if tag is .Parsed(p) { return .Some(p.clone()) } }
+    .None
+}
+
+priv fn find_tag(name: str, args: [str], how: Mini, resolve: (str, [str]) -> Option<Tag>) -> Option<Tag> {
+    if resolve(name, args) is .Some(t) { return .Some(t.clone()) }
+    let i = how.tags.len()
+    while i > 0 {
+        i -= 1
+        if how.tags[i].name == name {
+            // Tags that take no arguments are not meant if there are any.
+            if !args.is_empty() && how.tags[i].tag is .Plain(_) | .Parsed(_) | .Text(_) | .Around(_) | .Style(_) { return .None }
+            return .Some(how.tags[i].tag.clone())
+        }
+    }
+    .None
+}
+
+/// Whether anything can be read in place of a tag, which takes another look at the whole text.
+priv fn has_parsed(s: str, how: Mini, resolve: (str, [str]) -> Option<Tag>) -> bool {
+    for t in tokens(s) { if parsed_of(s, t, how, resolve).is_some() { return true } }
+    false
+}
+
+priv fn expand(s: str, how: Mini, resolve: (str, [str]) -> Option<Tag>) -> str {
+    let now = s.clone()
+    for _ in 0..15 {
+        if !now.contains("<") || !has_parsed(now, how, resolve) { break }
+        let next = ""
+        for t in tokens(now) {
+            if parsed_of(now, t, how, resolve) is .Some(p) { next.push(p) } else { next.push(now[t.from..t.to]) }
+        }
+        now = move next
+    }
+    now
+}
+
+priv fn args_of(s: str, t: Token, how: Mini, resolve: (str, [str]) -> Option<Tag>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 1..t.parts.len() { out.push(expand(unquote(s[t.parts[i].from..t.parts[i].to].clone()), how, resolve)) }
+    move out
+}
+
+// The tree
+
+/// How many tags may be open at once. More stay text, so that no text can exhaust the stack.
+priv const MAX_OPEN: u64 = 128
+
+priv enum NodeKind { Root, Text(Range), Tag { parts: Vec<str>, built: Built, at: u64 } }
+priv struct Node { kind: NodeKind, parent: u64, children: Vec<u64> = [] }
+
+priv fn add_node(mut nodes: Vec<Node>, parent: u64, move kind: NodeKind) -> u64 {
+    let at = nodes.len()
+    nodes.push(Node { kind: move kind, parent })
+    nodes[parent].children.push(at)
+    at
+}
+
+/// Whether a `§` before it makes the character a code.
+priv fn is_code(b: u8) -> bool { (b >= '0' && b <= '9') || "abcdefklmnor".contains(std.text.ascii_lower_str(std.text.from_scalar(b.to_u32()))) }
+
+/// Text right after text belongs to it.
+priv fn add_text(mut nodes: Vec<Node>, parent: u64, r: Range) {
+    let n = nodes[parent].children.len()
+    if n > 0 {
+        let last = nodes[parent].children[n - 1]
+        if nodes[last].kind is .Text(before) && before.to == r.from {
+            nodes[last].kind = .Text(Range { from: before.from, to: r.to })
+            return
+        }
+    }
+    let _ = add_node(mut nodes, parent, .Text(r))
+}
+
+priv fn read_mini(s: str, how: Mini, strict: bool, resolve: (str, [str]) -> Option<Tag>) -> Text fails { MiniError } {
+    if strict {
+        for at in 0..s.len() {
+            if s.byte(at) == 0xc2 && at + 2 < s.len() && s.byte(at + 1) == 0xa7 && is_code(s.byte(at + 2)) {
+                fail MiniError { at, why: "§ codes do not belong into MiniMessage" }
+            }
+        }
+    }
+    let src = expand(s, how, resolve)
+    let nodes: Vec<Node> = [Node { kind: .Root, parent: 0 }]
+    let at = 0u64
+    let open_now = 0u64
+    for t in tokens(src) {
+        if t.kind == .Text {
+            add_text(mut nodes, at, Range { from: t.from, to: t.to })
+            continue
+        }
+        if t.kind == .Close {
+            let names: Vec<str> = []
+            for p in t.parts { names.push(unquote(src[p.from..p.to].clone())) }
+            if std.text.ascii_lower_str(names[0]) == "reset" && allows(how.allowed, .Reset) { continue }
+            let open = at
+            while open != 0 && !closes(names, nodes[open]) { open = nodes[open].parent }
+            if open == 0 {
+                add_text(mut nodes, at, Range { from: t.from, to: t.to })
+                continue
+            }
+            if strict && open != at { fail MiniError { at: t.from, why: "<${tag_name(nodes[at])}> is not closed, because <${names[0]}> is closed first" } }
+            while at != nodes[open].parent {
+                at = nodes[at].parent
+                open_now -= 1
+            }
+            continue
+        }
+        let name = src[t.parts[0].from..t.parts[0].to].clone()
+        let low = std.text.ascii_lower_str(name)
+        let args = args_of(src, t, how, resolve)
+        let built: Option<Built> = if is_tag_name(low) && (open_now < MAX_OPEN || t.kind == .Alone) { build_tag(low, args, how, strict, resolve) } else { .None }
+        let .Some(b) = move built else {
+            add_text(mut nodes, at, Range { from: t.from, to: t.to })
+            continue
+        }
+        if b is .Reset {
+            if strict { fail MiniError { at: t.from, why: "<reset> is not allowed here" } }
+            at = 0
+            open_now = 0
+            continue
+        }
+        let holds = t.kind == .Open && !(b is .Insert(_))
+        let _ = try args.insert(0, unquote(name))
+        let n = add_node(mut nodes, at, .Tag { parts: move args, built: move b, at: t.from })
+        if holds {
+            at = n
+            open_now += 1
+        }
+    }
+    if strict && at != 0 { fail MiniError { at: node_at(nodes[at]), why: "<${tag_name(nodes[at])}> is not closed" } }
+    let out = build_node(src, nodes, 0)
+    if how.compact { out.compact() } else { move out }
+}
+
+priv fn tag_name(n: Node) -> str { if n.kind is .Tag { parts, .. } { parts[0].clone() } else { "" } }
+priv fn node_at(n: Node) -> u64 { if n.kind is .Tag { at, .. } { at } else { 0 } }
+
+priv fn closes(names: [str], n: Node) -> bool {
+    let .Tag { parts, .. } = n.kind else { return false }
+    if names.len() > parts.len() || !std.text.eq_ignore_ascii_case(names[0], parts[0]) { return false }
+    for i in 1..names.len() { if names[i] != parts[i] { return false } }
+    true
+}
+
+priv fn build_node(src: str, nodes: [Node], at: u64) -> Text {
+    let out = match nodes[at].kind {
+        .Root => empty(),
+        .Text(r) => text(unescape(src[r.from..r.to].clone(), '<', '\\')),
+        .Tag { built, .. } => match built {
+            .Insert(t) | .Around(t) => t.clone(),
+            .Style(s) => empty().restyle(s.clone()),
+            .Paint(_) | .Reset => empty(),
+        },
+    }
+    for c in nodes[at].children { out.children.push(build_node(src, nodes, c)) }
+    if nodes[at].kind is .Tag { built, .. } { if built is .Paint(p) { return paint(p, out, count_nodes(src, nodes, at)) } }
+    move out
+}
+
+/// How many characters the tags that color one by one have to share their colors among.
+priv fn count_nodes(src: str, nodes: [Node], at: u64) -> u64 {
+    let n = match nodes[at].kind {
+        .Text(r) => char_count(unescape(src[r.from..r.to].clone(), '<', '\\')),
+        .Tag { built, .. } => match built { .Insert(t) | .Around(t) => char_count_of(t), _ => 0 },
+        .Root => 0,
+    }
+    for c in nodes[at].children { n += count_nodes(src, nodes, c) }
+    n
+}
+
+priv fn char_count(s: str) -> u64 {
+    let n = 0u64
+    for i in 0..s.len() { if s.byte(i) & 0xc0 != 0x80 { n += 1 } }
+    n
+}
+
+priv fn char_count_of(t: Text) -> u64 {
+    let n = match t.content { .Plain(s) => char_count(s), .Effect { .. } => 0, _ => 1 }
+    for c in t.children { n += char_count_of(c) }
+    n
+}
+
+// Text without its tags
+
+/// Puts a `\` before every tag, so that they show as they are written.
+pub fn escape_mini(s: str) -> str { escape_mini_as(s, .{}) }
+
+pub fn escape_mini_as(s: str, how: Mini) -> str {
+    let out = ""
+    for t in tokens(s) {
+        if !is_known(s, t, how) {
+            out.push(s[t.from..t.to])
+            continue
+        }
+        out.push(if t.kind == .Close { "\\</" } else { "\\<" })
+        for i in 0..t.parts.len() {
+            if i > 0 { out.push(":") }
+            out.push(escape_mini_as(s[t.parts[i].from..t.parts[i].to], how))
+        }
+        out.push(">")
+    }
+    out
+}
+
+/// Takes every tag out.
+pub fn strip_mini(s: str) -> str { strip_mini_as(s, .{}) }
+
+pub fn strip_mini_as(s: str, how: Mini) -> str {
+    let out = ""
+    for t in tokens(s) { if !is_known(s, t, how) { out.push(s[t.from..t.to]) } }
+    out
+}
+
+priv fn is_known(s: str, t: Token, how: Mini) -> bool {
+    if t.kind == .Text || t.parts.is_empty() { return false }
+    let name = std.text.ascii_lower_str(s[t.parts[0].from..t.parts[0].to].clone())
+    for n in how.tags { if n.name == name { return true } }
+    standard_of(name) is .Some(x) && allows(how.allowed, x)
+}

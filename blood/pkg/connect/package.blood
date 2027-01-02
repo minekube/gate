@@ -1,0 +1,16 @@
+/// Connects a proxy to a Connect network: players reach it through tunnels that the proxy opens, so
+/// its own port needs no way in from outside.
+Package {
+    name: "gate.connect"
+    version: "0.1.0"
+    src: "."
+    deps: [
+        Dep { name: "gate.proto" }
+        Dep { name: "gate.proxy", caps: [.Clock, .Net, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        // For the test over TLS.
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

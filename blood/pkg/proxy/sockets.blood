@@ -1,0 +1,71 @@
+/// The sockets one event loop owns, and what it waits for on each of them.
+namespace gate.proxy
+
+priv const READ: u8 = 1
+priv const WRITE: u8 = 2
+
+/// `fds[i]` is watched under token `i`. A `masks` entry of `0` means it is not registered.
+linear struct Sockets { poller: std.sys.Poller, fds: Vec<Option<std.os.Fd>>, masks: Vec<u8> }
+
+fn Sockets.open() -> Sockets needs { std.sys.Poll } fails { std.sys.IoError } {
+    Sockets { poller: std.sys.Poll.open()?, fds: Vec.new_linear<Option<std.os.Fd>>(), masks: [] }
+}
+
+fn Sockets.close(move s: Sockets) needs { std.sys.Net, std.sys.Poll } {
+    let Sockets { poller, fds, .. } = move s
+    Vec.drain_with<Option<std.os.Fd>>(move fds) { move held =>
+        if move held is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    }
+    let _ = try std.sys.Poll.close(mut poller)
+}
+
+/// Makes room for tokens below `len`.
+fn Sockets.reserve(mut s: Sockets, len: u64) {
+    while s.masks.len() < len {
+        s.fds.push_linear(.None)
+        s.masks.push(0)
+    }
+}
+
+/// Stores `fd` under `i`. Nothing is reported until `watch` asks for it.
+fn Sockets.put(mut s: Sockets, i: u64, move fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll } {
+    s.drop(i)
+    let old = std.mem.replace<Option<std.os.Fd>>(mut s.fds[i], .Some(move fd))
+    if move old is .Some(left) { std.sys.Net.close_quiet(move left) }
+}
+
+fn Sockets.has(s: Sockets, i: u64) -> bool { s.fds[i].is_some() }
+
+fn Sockets.watch(mut s: Sockets, i: u64, mask: u8) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let had = s.masks[i]
+    if had == mask { return }
+    if s.fds[i] is .Some(fd) {
+        let token = std.sys.Token { raw: i }
+        if mask == 0 {
+            std.sys.Poll.deregister_fd(mut s.poller, fd.borrow())?
+        } else {
+            let want = if mask == READ {
+                std.sys.Interest.of(.Readable)
+            } else if mask == WRITE {
+                std.sys.Interest.of(.Writable)
+            } else {
+                std.sys.Interest.of(.Readable).with(.Writable)
+            }
+            if had == 0 {
+                std.sys.Poll.register_fd(mut s.poller, fd.borrow(), token, want)?
+            } else {
+                std.sys.Poll.modify_fd(mut s.poller, fd.borrow(), token, want)?
+            }
+        }
+        s.masks[i] = mask
+    }
+}
+
+fn Sockets.drop(mut s: Sockets, i: u64) needs { std.sys.Net, std.sys.Poll } {
+    let held = std.mem.replace<Option<std.os.Fd>>(mut s.fds[i], .None)
+    if move held is .Some(fd) {
+        if s.masks[i] != 0 { let _ = try std.sys.Poll.deregister_fd(mut s.poller, fd.borrow()) }
+        std.sys.Net.close_quiet(move fd)
+    }
+    s.masks[i] = 0
+}

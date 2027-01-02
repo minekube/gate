@@ -1,0 +1,180 @@
+namespace vein
+
+/// A word to go on with.
+@derive(Eq, Show)
+pub struct Hint {
+    pub text: str,
+    /// What the client shows beside it.
+    pub tip: Option<ink.Text> = .None,
+    /// Where in the line it begins, if that is not the start of the argument.
+    pub from: Option<u64> = .None,
+}
+
+pub fn hint(text: str) -> Hint { Hint { text: text.clone() } }
+
+/// How a line could go on: each hint replaces what stands between `from` and `to`.
+@derive(Eq, Show)
+pub struct Hints { pub from: u64 = 0, pub to: u64 = 0, pub list: Vec<Hint> = [] }
+
+/// What a program is asked for, if it is to complete an argument.
+pub struct Ask {
+    /// The argument and its number.
+    pub name: str,
+    pub node: u64,
+    /// What is there of it already.
+    pub typed: str,
+    /// Where it begins.
+    pub from: u64,
+    /// The arguments before it.
+    pub args: Args,
+}
+
+/// How a line could go on at its end. `ask` completes those arguments that only the program knows,
+/// which are those with `.Ask`, and players and other entities. Answers that do not fit are left out.
+pub fn Tree.complete<C>(t: Tree<C>, line: str, may: str -> bool, ask: Ask -> Vec<Hint>) -> Hints {
+    let r = t.read(line, may)
+    let end = line.len()
+    let (stage, node, at) = r.place(end)
+    let from = std.num.min(at, end)
+    let typed = line[from..end].clone()
+    let all: Vec<Hint> = []
+    for c in t.nodes[node].children {
+        if !usable(t, c, may) { continue }
+        match t.nodes[c].kind {
+            .Argument(of) => {
+                let found: Vec<Hint> = []
+                let asks = match t.nodes[c].suggests {
+                    .Some(.Words(list)) => {
+                        for w in list { found.push(hint(w)) }
+                        false
+                    },
+                    .Some(_) => true,
+                    .None => {
+                        found = of.hints(typed)
+                        of is .Entity { .. } | .GameProfile | .ScoreHolder { .. }
+                    },
+                }
+                if asks {
+                    for h in ask(Ask { name: t.nodes[c].name.clone(), node: c, typed: typed.clone(), from, args: r.stages[stage].args.clone() }) { found.push(h.clone()) }
+                }
+                for h in move found { if fits(line[std.num.min(h.from ?? from, end)..end], h.text) { all.push(h) } }
+            },
+            _ => if t.nodes[c].name.lower().starts_with(typed.lower()) { all.push(hint(t.nodes[c].name)) },
+        }
+    }
+    merged(line, from, move all)
+}
+
+/// The stage and the node whose children stand at `end`, and where.
+priv fn Reading.place(r: Reading, end: u64) -> (u64, u64, u64) {
+    for i in 0..r.stages.len() {
+        let s = r.stages[i]
+        let n = s.steps.len()
+        if s.to < end {
+            if i + 1 < r.stages.len() { continue }
+            if n > 0 { return (i, s.steps[n - 1].node, s.steps[n - 1].to + 1) }
+            return (i, s.root, s.from)
+        }
+        let before = s.root
+        for step in s.steps {
+            if step.from <= end && end <= step.to { return (i, before, step.from) }
+            before = step.node
+        }
+        return (i, before, s.from)
+    }
+    (0, 0, 0)
+}
+
+/// Brings all hints to the same start, sorts them, and drops what is there already.
+priv fn merged(line: str, from: u64, move all: Vec<Hint>) -> Hints {
+    let end = line.len()
+    let list: Vec<Hint> = []
+    let first = end
+    for h in move all {
+        let at = std.num.min(h.from ?? from, end)
+        if line[at..end] == h.text { continue }
+        first = std.num.min(first, at)
+        h.from = .Some(at)
+        list.push(h)
+    }
+    if list.is_empty() { return Hints { from, to: end } }
+    let out: Vec<Hint> = []
+    for h in move list {
+        let text = "${line[first..h.from ?? first]}${h.text}"
+        let known = false
+        for o in out { if o.text == text && o.tip == h.tip { known = true } }
+        if !known { out.push(Hint { text, tip: h.tip }) }
+    }
+    out.sort_by_key { h => h.text.lower() }
+    Hints { from: first, to: end, list: out }
+}
+
+/// Whether a text goes on from what was typed, at its start or after `.`, `_`, `/` or `:`.
+pub fn fits(typed: str, text: str) -> bool {
+    let want = typed.lower()
+    let has = text.lower()
+    let at = 0u64
+    while true {
+        if has[at..has.len()].starts_with(want) { return true }
+        while at < has.len() && !(has.byte(at) == '.' || has.byte(at) == '_' || has.byte(at) == '/' || has.byte(at) == ':') { at += 1 }
+        if at == has.len() { return false }
+        at += 1
+    }
+    false
+}
+
+priv fn words(list: [str]) -> Vec<Hint> {
+    let out: Vec<Hint> = []
+    for w in list { out.push(hint(w)) }
+    move out
+}
+
+/// What is known of a type without asking anybody.
+pub fn Type.hints(t: Type, typed: str) -> Vec<Hint> {
+    let none: Vec<Hint> = []
+    match t {
+        .Bool => words(["true", "false"]),
+        .Entity { single, players } => {
+            if single && players { return words(["@p", "@r", "@s"]) }
+            if single { return words(["@p", "@r", "@s", "@n"]) }
+            if players { words(["@p", "@a", "@r", "@s"]) } else { words(["@p", "@a", "@r", "@s", "@e", "@n"]) }
+        },
+        .GameProfile => words(["@p", "@a", "@r", "@s"]),
+        .ScoreHolder { many } => if many { words(["@p", "@a", "@r", "@s", "@e", "@n", "*"]) } else { words(["@p", "@r", "@s", "@n"]) },
+        .BlockPos | .Vec3 { .. } => here(typed, 3),
+        .ColumnPos | .Vec2 { .. } | .Rotation => here(typed, 2),
+        .TeamColor => {
+            let out = words(ink.COLOR_NAMES)
+            out.push(hint("reset"))
+            move out
+        },
+        .GameMode => words(GAME_MODES),
+        .EntityAnchor => words(["feet", "eyes"]),
+        .TemplateMirror => words(MIRRORS),
+        .TemplateRotation => words(ROTATIONS),
+        .Heightmap => words(HEIGHTMAPS),
+        .Operation => words(OPERATIONS),
+        .ScoreboardSlot => words(display_slots()),
+        .ItemSlot => words(item_slots(false)),
+        .ItemSlots => words(item_slots(true)),
+        .Dimension => words(["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"]),
+        .Time(_) => {
+            if typed.is_empty() || !is_digit(typed.byte(typed.len() - 1)) { return move none }
+            words(["${typed}t", "${typed}s", "${typed}d"])
+        },
+        _ => move none,
+    }
+}
+
+/// Coordinates that are still missing, as `~`.
+priv fn here(typed: str, n: u64) -> Vec<Hint> {
+    let has = 0u64
+    for part in typed.split(" ") { if !part.is_empty() { has += 1 } }
+    let out: Vec<Hint> = []
+    let text = typed.clone()
+    for _ in has..n {
+        text = if text.is_empty() || text.ends_with(" ") { "$text~" } else { "$text ~" }
+        out.push(hint(text))
+    }
+    move out
+}

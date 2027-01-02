@@ -1,0 +1,47 @@
+namespace gate.proxy
+
+test "an id made from a name proves nothing" {
+    let id = gate.proto.wire.Uuid { hi: 1, lo: 2 }
+    let known = Origin { profile: .Some(Profile { id, name: "Notch" }), authenticated: true }
+    assert !known.offline("Notch") && !Origin {}.offline("Notch")
+    assert Origin { profile: known.profile.clone() }.offline("Notch")
+    let guest = Origin { profile: .Some(Profile { id: gate.proto.wire.Uuid.offline("Notch"), name: "Notch" }), authenticated: true }
+    // The name in the login packet may differ from the one in the profile.
+    assert guest.offline("Notch") && guest.offline("Jeb")
+}
+
+/// Logs in as "Notch" from `origin` and answers the session.
+priv fn login(config: Config, move origin: Origin) -> Session needs { Events, Hub, gate.crypto.Sys, std.sys.Clock, std.sys.Random, std.Log } fails { gate.crypto.Error } {
+    let key = gate.crypto.KeyPair.generate(1024)?
+    let none: Vec<u8> = []
+    let fixed = Fixed { config: config.clone(), key, instance: gate.proto.wire.Uuid {}, mojang: none }
+    let s = Session.new(Address { worker: 0, slot: 0, turn: 1 }, "10.0.0.1", 0)
+    s.origin = move origin
+    s.client = Conn.new(.ServerBound, 765, .Login)
+    s.stage = .Start
+    let b = std.bytes.Bytes.new()
+    gate.proto.wire.put_varint(mut b, 0)
+    gate.proto.login.Start { name: "Notch" }.encode(mut b, 765)
+    s.on_client(fixed, b.view_of())
+    s
+}
+
+test "a known player logs in without the session server, and reserved names hold for tunnels" {
+    provide { gate.crypto.Sys, gate.proxy.Events.Default, std.sys.Net.Live, gate.proxy.Players.Live, std.Log.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let id = gate.proto.wire.Uuid { hi: 1, lo: 2 }
+        let known = Origin { profile: .Some(Profile { id, name: "Notch" }), authenticated: true, tunnel: true }
+        let guest = Origin { profile: .Some(Profile { id: gate.proto.wire.Uuid.offline("Notch"), name: "Notch" }), authenticated: true, tunnel: true }
+        let c = Config { reserved_names: ["notch"], reserve_in_tunnels: true }
+        let s = login(c, known.clone())?
+        assert s.registered && s.player.authenticated && !s.player.online && s.player.profile.id == id
+        s.ended()
+        assert !login(c, guest.clone())?.registered
+        // Nobody vouches for this one, so the session server is asked.
+        assert login(c, Origin {})?.stage == .Encrypt
+        c.online_mode = false
+        assert !login(c, known.clone())?.registered
+        // Only tunnels are held to the list.
+        let direct = login(c, Origin {})?
+        assert direct.registered && !direct.player.authenticated
+    }
+}

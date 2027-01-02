@@ -1,0 +1,84 @@
+namespace gate.proxy
+
+priv const SERVER: Asker = Asker { link: 0, attempt: 1 }
+
+priv fn pack(n: u64, required: bool) -> gate.proto.play.Pack {
+    gate.proto.play.Pack { id: gate.proto.wire.Uuid { hi: 0, lo: n }, url: "http://pack/$n", hash: "$n", required }
+}
+priv fn asked(n: u64, required: bool) -> Offer { Offer { pack: pack(n, required), id: gate.proto.wire.Uuid { hi: 0, lo: n }, from: .Some(SERVER) } }
+priv fn own(n: u64) -> Offer { Offer { pack: pack(n, false) } }
+priv fn say(n: u64, status: gate.proto.play.PackStatus) -> gate.proto.play.PackAnswer { gate.proto.play.PackAnswer { id: gate.proto.wire.Uuid { hi: 0, lo: n }, status } }
+priv fn name(s: gate.proto.play.PackStatus) -> str {
+    let full = "$s"
+    full["PackStatus.".len()..full.len()].clone()
+}
+/// The steps in short: `show 1`, `Loaded 1`, `answer Loaded 1`, `pass`.
+priv fn short(steps: Vec<PackStep>) -> str {
+    let out = ""
+    for s in steps {
+        let word = match s {
+            .Show(p) => "show ${p.id.lo}",
+            .Report { pack: p, status } => "${name(status)} ${p.id.lo}",
+            .Answer { to: _, answer } => "answer ${name(answer.status)} ${answer.id.lo}",
+            .Pass => "pass",
+        }
+        out = if out.is_empty() { word } else { "$out, $word" }
+    }
+    out
+}
+
+test "old clients see one question at a time" {
+    let p = Packs {}
+    assert short(p.offer(asked(1, false), 340)) == "show 1"
+    assert short(p.offer(own(2), 340)) == ""
+    assert short(p.answer(say(0, .Accepted), 340)) == "Accepted 1, answer Accepted 1"
+    assert short(p.answer(say(0, .Accepted), 340)) == ""
+    assert short(p.answer(say(0, .Loaded), 340)) == "Loaded 1, answer Loaded 1, show 2"
+    assert p.has_hash("1")
+    // The proxy's own pack is no server's business.
+    assert short(p.answer(say(0, .Loaded), 340)) == "Loaded 2"
+    assert p.has_hash("2") && !p.has_hash("1")
+    assert short(p.answer(say(0, .Loaded), 340)) == ""
+}
+
+test "after a refusal only a required pack asks again, from 1.17 on" {
+    let old = Packs {}
+    let _ = old.offer(asked(1, false), 754)
+    assert short(old.answer(say(0, .Declined), 754)) == "Declined 1, answer Declined 1"
+    assert short(old.offer(asked(2, true), 754)) == "Declined 2, answer Declined 2"
+    let new = Packs {}
+    let _ = new.offer(asked(1, false), 755)
+    let _ = new.answer(say(0, .Declined), 755)
+    assert short(new.offer(asked(2, false), 755)) == "Declined 2, answer Declined 2"
+    assert short(new.offer(asked(3, true), 755)) == "show 3"
+    let _ = new.answer(say(0, .Accepted), 755)
+    let _ = new.answer(say(0, .Loaded), 755)
+    assert short(new.offer(asked(4, false), 755)) == "show 4"
+}
+
+test "new clients take several packs at once" {
+    let p = Packs {}
+    assert short(p.offer(asked(1, false), 765)) == "show 1"
+    assert short(p.offer(own(2), 765)) == "show 2"
+    assert short(p.offer(asked(1, true), 765)) == ""
+    assert short(p.answer(say(2, .Accepted), 765)) == "Accepted 2"
+    assert short(p.answer(say(1, .Downloaded), 765)) == "Downloaded 1, answer Downloaded 1"
+    assert short(p.answer(say(1, .Loaded), 765)) == "Loaded 1, answer Loaded 1, show 1"
+    assert short(p.answer(say(2, .Loaded), 765)) == "Loaded 2"
+    assert p.applied.len() == 2
+    // Asked for twice, or never.
+    assert short(p.answer(say(2, .Loaded), 765)) == ""
+    assert short(p.answer(say(3, .Loaded), 765)) == "pass"
+    p.remove(.Some(gate.proto.wire.Uuid { hi: 0, lo: 2 }))
+    assert p.applied.len() == 1
+    p.remove(.None)
+    assert p.applied.is_empty() && p.open.is_empty()
+}
+
+test "a question nobody waits for does not block the next server" {
+    let p = Packs {}
+    let _ = p.offer(asked(1, false), 765)
+    p.left(SERVER)
+    assert short(p.offer(Offer { pack: pack(1, false), id: gate.proto.wire.Uuid { hi: 0, lo: 1 }, from: .Some(Asker { link: 1, attempt: 1 }) }, 765)) == "show 1"
+    assert p.open.len() == 1
+}

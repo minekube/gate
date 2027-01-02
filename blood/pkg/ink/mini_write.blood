@@ -1,0 +1,264 @@
+namespace ink
+
+/// The component as MiniMessage, with tags closed only where that matters.
+pub fn Text.to_mini(t: Text) -> str { write_mini(t, false) }
+
+/// The component as MiniMessage with every tag closed, as `strict_mini` wants it.
+pub fn Text.to_strict_mini(t: Text) -> str { write_mini(t, true) }
+
+@derive(Copy, Eq)
+priv enum At { Text, Tag, Alone }
+
+priv struct MiniWriter {
+    out: str = "",
+    strict: bool,
+    /// The open tags. `.None` marks where a component began.
+    open: Vec<Option<str>> = [],
+    at: At = .Text,
+}
+
+priv fn write_mini(t: Text, strict: bool) -> str {
+    let w = MiniWriter { strict }
+    w.open.push(.None)
+    w.write(t, true)
+    if strict {
+        while pop_last(mut w.open) is .Some(tag) { if tag is .Some(name) { w.close(name) } }
+    }
+    w.finish_tag()
+    move w.out
+}
+
+priv fn MiniWriter.write(mut w: MiniWriter, t: Text, last: bool) {
+    w.style(t.style)
+    let from = if t.content is .Effect { tag, source } {
+        w.raw_tag(tag)
+        source.view().children
+    } else {
+        if t.style.is_empty() && t.children.is_empty() && t.content == Content.Plain("\n") {
+            w.finish_tag()
+            w.out.push("<br")
+            w.at = .Alone
+        } else {
+            w.content(t.content)
+        }
+        t.children
+    }
+    for i in 0..from.len() {
+        w.open.push(.None)
+        w.write(from[i], last && i + 1 == from.len())
+    }
+    if !last {
+        while pop_last(mut w.open) is .Some(tag) { if tag is .Some(name) { w.close(name) } else { break } }
+    }
+}
+
+priv fn MiniWriter.finish_tag(mut w: MiniWriter) {
+    if w.at != .Text { w.out.push(">") }
+    w.at = .Text
+}
+
+priv fn MiniWriter.tag(mut w: MiniWriter, name: str) {
+    w.finish_tag()
+    w.out.push("<")
+    w.out.push(name)
+    w.at = .Tag
+    w.open.push(.Some(name.clone()))
+}
+
+/// Opens a tag whose arguments are written already.
+priv fn MiniWriter.raw_tag(mut w: MiniWriter, tag: str) {
+    let name = tag.find(":") catch { _ => tag.len() }
+    w.tag(tag[0..name].clone())
+    w.out.push(tag[name..tag.len()])
+}
+
+priv fn MiniWriter.close(mut w: MiniWriter, name: str) {
+    if w.at != .Text {
+        // Nothing stands in the tag, so it closes itself.
+        w.out.push(if w.at == .Tag { "/>" } else { ">" })
+        w.at = .Text
+        return
+    }
+    w.out.push("</$name>")
+}
+
+priv fn MiniWriter.arg(mut w: MiniWriter, s: str) {
+    w.out.push(":")
+    push_arg(mut w.out, s, false)
+}
+
+priv fn MiniWriter.text_arg(mut w: MiniWriter, t: Text) {
+    w.out.push(":")
+    push_arg(mut w.out, write_mini(t, w.strict), true)
+}
+
+/// Quotes the argument if it has to be, or if `always`.
+priv fn push_arg(mut out: str, s: str, always: bool) {
+    let quote = always || s.contains(">") || s.contains(":") || s.contains(" ") || s.contains("\"")
+    if s.contains("'") {
+        out.push("\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+    } else if quote {
+        out.push("'${s.replace("\\", "\\\\")}'")
+    } else {
+        out.push(s)
+    }
+}
+
+priv fn MiniWriter.style(mut w: MiniWriter, s: Style) {
+    if s.shadow is .Some(v) {
+        if v == NO_SHADOW {
+            w.tag("!shadow")
+        } else {
+            w.tag("shadow")
+            if v.color().index() is .Some(i) {
+                w.arg(COLOR_NAMES[i])
+                w.arg(float_str32(v.alpha().to_f32() / 255.0))
+            } else {
+                w.arg(v.hex())
+            }
+        }
+    }
+    for i in 0..5u64 {
+        let d = DECORATIONS[4 - i]
+        if s.decoration(d) is .Some(on) { w.tag(if on { d.name() } else { "!${d.name()}" }) }
+    }
+    if s.font is .Some(f) {
+        w.tag("font")
+        if f.starts_with("minecraft:") { w.arg(short_key(f)) } else {
+            let colon = f.find(":") catch { _ => 0 }
+            w.arg(f[0..colon])
+            w.arg(f[colon + 1..f.len()])
+        }
+    }
+    if s.insertion is .Some(i) {
+        w.tag("insert")
+        w.arg(i)
+    }
+    if s.color is .Some(c) { w.tag(c.name()) }
+    if s.click is .Some(c) { w.click(c) }
+    if s.hover is .Some(h) { w.hover(h) }
+}
+
+priv fn float_str32(v: f32) -> str {
+    let s = "$v"
+    if s.contains(".") || s.contains("e") { s } else { "$s.0" }
+}
+
+priv fn MiniWriter.click(mut w: MiniWriter, c: Click) {
+    let (name, value) = match c {
+        .OpenUrl(s) => ("open_url", s.clone()),
+        .OpenFile(s) => ("open_file", s.clone()),
+        .Run(s) => ("run_command", s.clone()),
+        .Suggest(s) => ("suggest_command", s.clone()),
+        .Copy(s) => ("copy_to_clipboard", s.clone()),
+        .Page(n) => ("change_page", "$n"),
+        .Custom { id, .. } => ("custom", full_key(id)),
+        // MiniMessage has no way to write these.
+        .Dialog(_) => return,
+    }
+    w.tag("click")
+    w.arg(name)
+    w.out.push(":")
+    push_arg(mut w.out, value, true)
+    if c is .Custom { payload, .. } { if payload is .Some(p) { w.arg(p.to_snbt()) } }
+}
+
+priv fn MiniWriter.hover(mut w: MiniWriter, h: Hover) {
+    match h {
+        .Text(t) => {
+            w.tag("hover")
+            w.arg("show_text")
+            w.text_arg(t.view())
+        },
+        .Item(i) => {
+            w.tag("hover")
+            w.arg("show_item")
+            w.arg(short_key(i.id))
+            if i.count != 1 || i.tag.is_some() || !i.components.is_empty() { w.arg("${i.count}") }
+            if i.tag is .Some(t) { w.arg(t) } else {
+                for p in i.components {
+                    if p.value is .Some(v) {
+                        w.arg(short_key(p.name))
+                        w.arg(v.to_snbt())
+                    }
+                }
+            }
+        },
+        .Entity(e) => {
+            w.tag("hover")
+            w.arg("show_entity")
+            w.arg(short_key(e.kind))
+            w.arg(e.id.dashed())
+            if e.name is .Some(n) { w.text_arg(n.view()) }
+        },
+        .Achievement(_) => {},
+    }
+}
+
+priv fn MiniWriter.content(mut w: MiniWriter, c: Content) {
+    match c {
+        .Plain(s) => {
+            w.finish_tag()
+            w.out.push(s.replace("\\", "\\\\").replace("<", "\\<"))
+        },
+        .Translate { key, fallback, with } => {
+            w.tag(if fallback.is_some() { "lang_or" } else { "lang" })
+            w.arg(key)
+            if fallback is .Some(f) { w.arg(f) }
+            for a in with {
+                match a {
+                    .Text(t) => w.text_arg(t),
+                    .Int(v) => w.text_arg(text("$v")),
+                    .Float(v) => w.text_arg(text("$v")),
+                    .Bool(v) => w.text_arg(text("$v")),
+                }
+            }
+        },
+        .Keybind(key) => {
+            w.tag("key")
+            w.arg(key)
+        },
+        .Score { name, objective, value } => {
+            w.tag("score")
+            w.arg(name)
+            w.arg(objective)
+            if value is .Some(v) { w.arg(v) }
+        },
+        .Selector { pattern, separator } => {
+            w.tag("sel")
+            w.arg(pattern)
+            if separator is .Some(s) { w.text_arg(s.view()) }
+        },
+        .Nbt(l) => {
+            w.tag("nbt")
+            match l.from {
+                .Block(pos) => {
+                    w.arg("block")
+                    w.arg(pos)
+                },
+                .Entity(who) => {
+                    w.arg("entity")
+                    w.arg(who)
+                },
+                .Storage(name) => {
+                    w.arg("storage")
+                    w.arg(name)
+                },
+            }
+            w.arg(l.path)
+            if l.separator is .Some(s) { w.text_arg(s.view()) }
+            if l.interpret { w.arg("interpret") }
+        },
+        .Sprite { atlas, sprite, .. } => {
+            w.tag("sprite")
+            if atlas != BLOCKS { w.arg(atlas) }
+            w.arg(sprite)
+        },
+        .Head { head, .. } => {
+            w.tag("head")
+            if head.name is .Some(n) { w.arg(n) } else if head.id is .Some(id) { w.arg(id.dashed()) } else if head.texture is .Some(t) { w.arg(short_key(t)) }
+            if !head.hat { w.arg("false") }
+        },
+        .Effect { .. } => {},
+    }
+}

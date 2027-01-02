@@ -1,0 +1,20 @@
+namespace gate.proto.ids
+
+/// Packet kinds by id for one state, side and version, so the hot path does not search the rows.
+pub struct Table { priv kinds: Vec<Option<Kind>> }
+
+pub fn Table.new(state: State, side: Side, protocol: i32) -> Table {
+    let kinds: Vec<Option<Kind>> = []
+    for row in ROWS {
+        if row.state == state && row.side == side && row.from <= protocol && protocol <= row.to {
+            while kinds.len() <= row.id.to_u64() { kinds.push(.None) }
+            kinds[row.id.to_u64()] = .Some(row.kind)
+        }
+    }
+    Table { kinds: move kinds }
+}
+
+@inline
+pub fn Table.kind(t: Table, id: i32) -> Option<Kind> {
+    if id < 0 || id.to_u64() >= t.kinds.len() { .None } else { t.kinds[id.to_u64()] }
+}

@@ -1,0 +1,154 @@
+/// Reads the section `bedrock` of the config, with the short and the older forms Gate takes.
+namespace gate.config
+
+/// `.None` when Bedrock support is off. Servers that learn from Floodgate go to `c`.
+fn Node.bedrock(r: Node, mut c: gate.proxy.Config, forwarding: str, mut notes: Notes) -> Option<gate.bedrock.Config> fails { BadConfig } {
+    let .Some(b) = r.get("bedrock") else { return .None }
+    // `bedrock: true` runs Geyser, too.
+    if b.flag() is .Some(on) { return if on { .Some(gate.bedrock.Config { managed: .Some(gate.bedrock.Managed {}) }) } else { .None } }
+    b.need_map()?
+    let out = gate.bedrock.Config {}
+    let enabled = b.bool_or("enabled", false)?
+    out.listen = b.filled("geyserListenAddr", out.listen)?
+    out.username_format = b.filled("usernameFormat", out.username_format)?
+    out.keep_dot = b.bool_or("preserveDotPrefix", false)?
+    out.key_path = b.filled("floodgateKeyPath", out.key_path)?
+    if b.get("managed") is .Some(m) {
+        if m.flag() is .Some(on) {
+            enabled = enabled || on
+            if on { out.managed = .Some(gate.bedrock.Managed {}) }
+        } else {
+            m.need_map()?
+            // Read even when it is off, so mistakes show.
+            let managed = m.managed(enabled, mut notes)?
+            if m.bool_or("enabled", false)? { out.managed = .Some(move managed) }
+        }
+    }
+    if b.section("backendFloodgate")? is .Some(f) {
+        let ids = f.str_or("unlinkedIdentity", "")?
+        let names: Vec<str> = if f.get("allowedServers") is .Some(l) { l.strings()? } else { [] }
+        out.link_accounts = f.bool_or("enabled", false)?
+        if out.link_accounts {
+            check_floodgate(c, enabled, names, forwarding, mut notes)
+            c.floodgate_servers = names
+            out.floodgate_ids = ids == "floodgate" && c.forwarding == .Velocity
+        }
+        if enabled && ids != "" && ids != "gate" && ids != "floodgate" { notes.bedrock("Invalid backendFloodgate.unlinkedIdentity \"$ids\", use \"gate\" or \"floodgate\"") }
+    }
+    if !enabled { return .None }
+    if !out.username_format.contains("%s") { notes.bedrock("Username format must contain %s placeholder") }
+    if out.username_format.starts_with(".") && !out.keep_dot {
+        notes.warn("bedrock.usernameFormat \"${out.username_format}\" starts with a dot, but Gate rewrites it to an underscore (\"_\") unless bedrock.preserveDotPrefix is true. Set bedrock.preserveDotPrefix: true if your backends accept a leading dot (Paper does, vanilla does not) and restart Gate; bedrock settings are not applied by a live config reload.")
+    }
+    .Some(out)
+}
+
+fn Notes.bedrock(mut n: Notes, s: str) { n.errors.push("bedrock: $s") }
+
+/// What `bedrock.backendFloodgate` needs, once it is on.
+priv fn check_floodgate(c: gate.proxy.Config, enabled: bool, names: Vec<str>, forwarding: str, mut notes: Notes) {
+    let at = "bedrock.backendFloodgate"
+    if !enabled { notes.err("$at requires bedrock.enabled") }
+    if names.is_empty() { notes.err("$at.allowedServers must not be empty") }
+    let seen: Vec<str> = []
+    for name in names {
+        if !valid_server(name) { notes.err("Invalid $at.allowedServers server name \"$name\": $NAME_RULE"); continue }
+        if seen.contains(name.lower()) { notes.err("Duplicate $at.allowedServers server \"$name\""); continue }
+        seen.push(name.lower())
+        if c.server(name) is .None { notes.err("$at.allowedServers server \"$name\" must be registered under servers") }
+    }
+    match forwarding {
+        "none" | "velocity" => {},
+        "legacy" | "bungeeguard" => notes.err("$at is incompatible with forwarding.mode \"$forwarding\""),
+        mode => notes.err("$at requires forwarding.mode none or velocity, got \"$mode\""),
+    }
+}
+
+/// What there is to say about the Floodgate key. Without one there is no telling who players are.
+fn key_file(b: gate.bedrock.Config, needed: bool, warnings: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { BadConfig } {
+    let raw = try std.sys.Fs.read(b.key_path)
+    let .Err(e) = raw else { return [] }
+    let missing = e.kind == .NotFound
+    if missing && b.managed.is_some() { return ["bedrock: Floodgate key will be auto-generated in managed mode at \"${b.key_path}\""] }
+    if needed { fail invalid(["java: bedrock.backendFloodgate requires readable floodgateKeyPath \"${b.key_path}\": ${e.kind}"], warnings) }
+    if missing { ["bedrock: Floodgate key file not found at \"${b.key_path}\" - Bedrock support cannot start"] } else { [] }
+}
+
+/// `true` or `false` in place of a section.
+priv fn Node.flag(n: Node) -> Option<bool> { if yaml.Doc.kind(n.doc, n.id) == .Scalar { yaml.Doc.as_bool(n.doc, n.id) } else { .None } }
+
+/// Text, where an empty one means the default.
+priv fn Node.filled(n: Node, key: str, or: str) -> str fails { BadConfig } {
+    let s = n.str_or(key, or)?
+    if s.is_empty() { or.clone() } else { s }
+}
+
+priv fn Node.arguments(n: Node, or: Vec<str>) -> Vec<str> fails { BadConfig } { if n.get("extraArgs") is .Some(v) { v.strings()? } else { or.clone() } }
+
+/// Most keys may stand directly under `managed`, as in older configs, or in the engine's own section.
+priv fn Node.managed(m: Node, enabled: bool, mut notes: Notes) -> gate.bedrock.Managed fails { BadConfig } {
+    let out = gate.bedrock.Managed {}
+    let args = m.arguments([])?
+    m.geyserlite(mut out.geyserlite, args)?
+    let mode = m.str_or("mode", "")?
+    let lite = m.section("geyserlite")?
+    if lite is .Some(s) {
+        s.geyserlite(mut out.geyserlite, args)?
+        mode = s.filled("mode", mode)?
+    }
+    m.java(mut out.java, args)?
+    if m.section("java")? is .Some(s) { s.java(mut out.java, args)? }
+    if m.section("geyserite")? is .Some(s) {
+        let g = out.geyserite
+        g.binary = s.str_or("binaryPath", "")?
+        g.version = s.str_or("version", "")?
+        g.folder = s.filled("dataDir", g.folder)?
+        g.memory = s.str_or("memoryLimit", "")?
+        g.args = s.arguments([])?
+        out.geyserite = g
+    }
+    let engine = m.str_or("engine", "")?
+    // Whoever sets up Geyserlite wants it.
+    let own = m.sets_geyserlite()? || (if lite is .Some(s) { s.sets_geyserlite()? } else { false })
+    out.engine = match engine.lower() {
+        "" => if own { .Geyserlite } else { .Auto },
+        "auto" => .Auto,
+        "geyserite" => .Geyserite,
+        "geyserlite" => .Geyserlite,
+        "java" => .Java,
+        _ => {
+            if enabled && m.bool_or("enabled", false)? { notes.bedrock("Invalid managed engine \"$engine\", use \"auto\", \"geyserlite\", \"geyserite\" or \"java\"") }
+            .Auto
+        },
+    }
+    if enabled && m.bool_or("enabled", false)? {
+        if mode != "" && mode != "embedded" && mode != "subprocess" { notes.bedrock("Invalid managed mode \"$mode\", use \"embedded\" or \"subprocess\"") }
+        if mode == "embedded" { notes.warnings.push("bedrock: Geyserlite cannot run inside the proxy, so mode \"embedded\" runs it as a program of its own") }
+        if out.engine == .Geyserite && (!m.str_or("binaryPath", "")?.is_empty() || !args.is_empty()) {
+            notes.warnings.push("bedrock: binaryPath and extraArgs directly under managed are not used by the engine \"geyserite\", set them under managed.geyserite")
+        }
+    }
+    if m.section("configOverrides")? is .Some(o) { out.overrides = json(o.doc, o.id) }
+    out
+}
+
+priv fn Node.sets_geyserlite(n: Node) -> bool fails { BadConfig } {
+    for key in ["mode", "libraryPath", "binaryPath", "mirror", "version"] { if !n.str_or(key, "")?.is_empty() { return true } }
+    n.bool_or("offline", false)?
+}
+
+priv fn Node.geyserlite(n: Node, mut g: gate.bedrock.Geyserlite, args: Vec<str>) fails { BadConfig } {
+    g.binary = n.filled("binaryPath", g.binary)?
+    g.mirror = n.filled("mirror", g.mirror)?
+    g.version = n.filled("version", g.version)?
+    g.offline = n.bool_or("offline", g.offline)?
+    g.args = n.arguments(args)?
+}
+
+priv fn Node.java(n: Node, mut j: gate.bedrock.Java, args: Vec<str>) fails { BadConfig } {
+    j.url = n.filled("jarUrl", j.url)?
+    j.folder = n.filled("dataDir", j.folder)?
+    j.java = n.filled("javaPath", j.java)?
+    j.update = n.bool_or("autoUpdate", j.update)?
+    j.args = n.arguments(args)?
+}

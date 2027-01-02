@@ -1,0 +1,145 @@
+namespace ink
+
+/// Gives every character its own color.
+priv struct Paint {
+    kind: PaintKind,
+    /// The tag as it was written, to write it again.
+    source: str,
+}
+
+priv enum PaintKind {
+    Gradient { colors: Vec<Color>, phase: f64 },
+    Rainbow { back: bool, phase: f64 },
+}
+
+priv fn gradient(move colors: Vec<Color>, phase: f64, move source: str) -> Paint {
+    if phase >= 0.0 { return Paint { kind: .Gradient { colors: move colors, phase }, source: move source } }
+    let turned: Vec<Color> = []
+    for i in 0..colors.len() { turned.push(colors[colors.len() - 1 - i]) }
+    Paint { kind: .Gradient { colors: move turned, phase: 1.0 + phase }, source: move source }
+}
+
+/// The colors and the phase at the end, if there are at least `least` colors.
+priv fn read_gradient(args: [str], least: u64) -> Option<(Vec<Color>, f64)> {
+    let colors: Vec<Color> = []
+    let phase = 0.0
+    for i in 0..args.len() {
+        if color_of(args[i]) is .Some(c) {
+            colors.push(c)
+        } else {
+            if i + 1 != args.len() { return .None }
+            phase = number_of(args[i])?
+            if phase < -1.0 || phase > 1.0 { return .None }
+        }
+    }
+    if args.is_empty() { return .Some(([WHITE, BLACK].to_vec(), 0.0)) }
+    if colors.len() == 1 || colors.len() < least { return .None }
+    if colors.is_empty() { colors = [WHITE, BLACK].to_vec() }
+    .Some((move colors, phase))
+}
+
+priv fn transition(colors: [Color], phase: f32) -> Color {
+    let back = phase < 0.0
+    let p: f32 = if back { 1.0 + phase } else { phase }
+    let n = colors.len()
+    let step: f32 = 1.0 / (n - 1).to_f32()
+    for i in 1..n {
+        let v = i.to_f32() * step
+        if v >= p {
+            let t: f32 = 1.0 + (p - v) * (n - 1).to_f32()
+            // Backwards, the colors stand in the opposite order.
+            return if back { colors[n - 1 - i].mix(colors[n - i], 1.0 - t) } else { colors[i - 1].mix(colors[i], t) }
+        }
+    }
+    if back { colors[n - 1] } else { colors[0] }
+}
+
+/// The color of the character at `index` of `size`.
+priv fn Paint.color(p: Paint, index: u64, size: u64) -> Color {
+    match p.kind {
+        .Gradient { colors, phase } => {
+            let n = colors.len()
+            let step = if size <= 1 { 0.0 } else { (n - 1).to_f64() / (size - 1).to_f64() }
+            let at = index.to_f64() * step + phase * (n - 1).to_f64()
+            let low = std.f64.floor(at).to_u64()
+            let high = std.f64.ceil(at).to_u64()
+            colors[low % n].mix(colors[high % n], at.to_f32() - low.to_f32())
+        },
+        .Rainbow { back, phase } => {
+            let size = std.num.max(size, 1)
+            let i = if back { size - 1 - index % size } else { index }
+            let turn = (i.to_f32() / size.to_f32()).to_f64() + phase
+            hsv((turn - std.f64.trunc(turn)).to_f32(), 1.0, 1.0)
+        },
+    }
+}
+
+priv struct Brush { paint: Paint, size: u64, index: u64 = 0, off_below: Option<u64> = .None }
+
+priv fn paint(p: Paint, t: Text, size: u64) -> Text {
+    let b = Brush { paint: p.clone(), size }
+    let out = Text { content: .Effect { tag: p.source.clone(), source: Box.new(t.clone()) }, style: t.style.clone() }
+    for c in t.children { out.children.push(paint_text(mut b, c, 1)) }
+    move out
+}
+
+priv fn next_color(mut b: Brush) -> Color {
+    b.index += 1
+    b.paint.color(b.index - 1, b.size)
+}
+
+/// Text that has a color of its own keeps it, and its characters use up their share.
+priv fn paint_text(mut b: Brush, t: Text, depth: u64) -> Text {
+    let below = if b.off_below is .Some(d) { depth > d } else { false }
+    let out = empty()
+    if below || t.style.color.is_some() {
+        if b.off_below is .Some(d) { if depth < d { b.off_below = .Some(depth) } } else { b.off_below = .Some(depth) }
+        b.index += (if t.content is .Plain(s) { char_count(s) } else { 0 })
+        out = Text { content: t.content.clone(), style: t.style.clone() }
+    } else {
+        b.off_below = .None
+        if t.content is .Plain(s) {
+            if s.is_empty() {
+                out.style = t.style.clone()
+            } else {
+                for c in s.chars() { out.children.push(text(std.text.from_scalar(c)).restyle(t.style.clone()).color(next_color(mut b))) }
+            }
+        } else if t.content is .Effect { .. } {
+            out = Text { content: t.content.clone(), style: t.style.clone() }
+        } else {
+            out = Text { content: t.content.clone(), style: t.style.clone() }.color(next_color(mut b))
+        }
+    }
+    for c in t.children { out.children.push(paint_text(mut b, c, depth + 1)) }
+    move out
+}
+
+priv fn colors_of(list: [u32]) -> Option<Vec<Color>> { .Some(list.to_vec().map { c => Color { rgb: c } }) }
+
+priv fn pride_flag(name: str) -> Option<Vec<Color>> {
+    match name {
+        "pride" => colors_of([0xe50000, 0xff8d00, 0xffee00, 0x028121, 0x004cff, 0x770088]),
+        "progress" => colors_of([0xffffff, 0xffafc7, 0x73d7ee, 0x613915, 0x000000, 0xe50000, 0xff8d00, 0xffee00, 0x028121, 0x004cff, 0x770088]),
+        "trans" => colors_of([0x5bcffb, 0xf5abb9, 0xffffff, 0xf5abb9, 0x5bcffb]),
+        "bi" => colors_of([0xd60270, 0x9b4f96, 0x0038a8]),
+        "pan" => colors_of([0xff1c8d, 0xffd700, 0x1ab3ff]),
+        "nb" => colors_of([0xfcf431, 0xfcfcfc, 0x9d59d2, 0x282828]),
+        "lesbian" => colors_of([0xd62800, 0xff9b56, 0xffffff, 0xd462a6, 0xa40062]),
+        "ace" => colors_of([0x000000, 0xa4a4a4, 0xffffff, 0x810081]),
+        "agender" => colors_of([0x000000, 0xbababa, 0xffffff, 0xbaf484, 0xffffff, 0xbababa, 0x000000]),
+        "demisexual" => colors_of([0x000000, 0xffffff, 0x6e0071, 0xd3d3d3]),
+        "genderqueer" => colors_of([0xb57fdd, 0xffffff, 0x49821e]),
+        "genderfluid" => colors_of([0xfe76a2, 0xffffff, 0xbf12d7, 0x000000, 0x303cbe]),
+        "intersex" => colors_of([0xffd800, 0x7902aa, 0xffd800]),
+        "aro" => colors_of([0x3ba740, 0xa8d47a, 0xffffff, 0xababab, 0x000000]),
+        "femboy" => colors_of([0xd260a5, 0xe4afcd, 0xfefefe, 0x57cef8, 0xfefefe, 0xe4afcd, 0xd260a5]),
+        "intersex inclusive" => colors_of([0xffd800, 0x7902aa, 0xffd800, 0xffffff, 0xffafc7, 0x73d7ee, 0x613915, 0x000000, 0xe50000, 0xff8d00, 0xffee00, 0x028121, 0x004cff, 0x770088]),
+        "baker" => colors_of([0xcd66ff, 0xff6599, 0xfe0000, 0xfe9900, 0xffff01, 0x009900, 0x0099cb, 0x350099, 0x990099]),
+        "philly" => colors_of([0x000000, 0x784f17, 0xfe0000, 0xfd8c00, 0xffe500, 0x119f0b, 0x0644b3, 0xc22edc]),
+        "queer" => colors_of([0x000000, 0x9ad9ea, 0x00a3e8, 0xb5e51d, 0xffffff, 0xffc90d, 0xfc6667, 0xfeaec9, 0x000000]),
+        "gay" => colors_of([0x078e70, 0x26ceaa, 0x98e8c1, 0xffffff, 0x7bade2, 0x5049cb, 0x3d1a78]),
+        "bigender" => colors_of([0xc479a0, 0xeca6cb, 0xd5c7e8, 0xffffff, 0xd5c7e8, 0x9ac7e8, 0x6c83cf]),
+        "demigender" => colors_of([0x7f7f7f, 0xc3c3c3, 0xfbff74, 0xffffff, 0xfbff74, 0xc3c3c3, 0x7f7f7f]),
+        _ => .None,
+    }
+}

@@ -1,0 +1,90 @@
+# Adds the Blood Gate for one system to a release of Gate. release-please.yml starts a run for each
+# system, next to release-publish.yml for the Go Gate: neither waits for the other, and a system that
+# fails or gets no runner holds nobody up. Start it by hand to try one again. As in release-publish.yml,
+# what runs code of the tag only reads, and what writes checks out nothing and runs nothing of it.
+name: blood-publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: The system to build for.
+        required: true
+        type: choice
+        options: [linux, macos, windows]
+      release_tag:
+        description: The release tag to build and publish (e.g. v0.90.0).
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: blood-publish-${{ inputs.system }}-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/blood-build.yml
+    permissions:
+      contents: read
+    with:
+      system: ${{ inputs.system }}
+      release_tag: ${{ inputs.release_tag }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gate-blood-${{ inputs.system }}*
+          path: files
+          merge-multiple: true
+
+      - name: Add the programs to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          mkdir upload
+          for file in files/gate-blood_*; do
+            name="$(basename "$file")"
+            case "$name" in
+              gate-blood_linux_amd64|gate-blood_linux_arm64|gate-blood_darwin_arm64|gate-blood_windows_amd64.exe|gate-blood_licenses.txt) ;;
+              *) echo "::error::unexpected file $name"; exit 1 ;;
+            esac
+            name="gate-blood_${version}_${name#gate-blood_}"
+            cp "$file" "upload/$name"
+            (cd upload && sha256sum "$name" > "$name.sha256")
+          done
+          gh release upload "$RELEASE_TAG" --clobber --repo "$GITHUB_REPOSITORY" -- upload/*
+
+      - name: Publish the images
+        if: inputs.system == 'linux'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 arm64; do docker load -i "files/image_$arch.tar.gz"; done
+          for variant in "" -jre; do
+            image="ghcr.io/$GITHUB_REPOSITORY/blood${variant/-//}"
+            for arch in amd64 arm64; do
+              docker tag "gate-blood:$arch$variant" "$image:$RELEASE_TAG-$arch"
+              docker push "$image:$RELEASE_TAG-$arch"
+            done
+            # The registry may not know yet what it has just taken, as .github/AGENTS.md tells.
+            for delay in 2 5 15 30 60 0; do
+              docker buildx imagetools create -t "$image:$RELEASE_TAG" -t "$image:latest" "$image:$RELEASE_TAG-amd64" "$image:$RELEASE_TAG-arm64" && break
+              [ "$delay" != 0 ] || exit 1
+              sleep "$delay"
+            done
+          done

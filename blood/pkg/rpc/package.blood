@@ -1,0 +1,11 @@
+/// Serves unary RPC methods the way Go's Connect library does: one port answers Connect clients,
+/// gRPC clients and plain HTTP POST requests with JSON.
+Package {
+    name: "gate.rpc"
+    version: "0.1.0"
+    src: "."
+    deps: [
+        Dep { name: "gate.proto" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

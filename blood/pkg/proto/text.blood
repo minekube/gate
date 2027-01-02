@@ -1,0 +1,18 @@
+/// Chat components in packets. `ink` knows how to write them.
+namespace gate.proto.text
+
+priv const MAX_JSON: u64 = 262144
+
+/// Reads a component as `ink.Text.encode` writes it. What makes no sense is shown as it came.
+pub fn read(mut r: gate.proto.wire.Reader, protocol: i32) -> ink.Text fails { gate.proto.wire.Error } {
+    if protocol < gate.proto.ids.V1_20_3 { return read_json(mut r)? }
+    let d = ink.nbt.Tag.decode(r.ahead()) catch { _ => fail .BadLength }
+    r.skip(d.used)?
+    ink.from_tag(d.tag) catch { _ => ink.text(d.tag.to_json()) }
+}
+
+/// Reads a component that is JSON in every version, as packets before the game starts have it.
+pub fn read_json(mut r: gate.proto.wire.Reader) -> ink.Text fails { gate.proto.wire.Error } {
+    let s = r.str(MAX_JSON)?
+    ink.from_json(s) catch { _ => ink.text(s) }
+}

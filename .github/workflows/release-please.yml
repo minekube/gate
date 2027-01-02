@@ -116,3 +116,22 @@ jobs:
       packages: write
     with:
       release_tag: ${{ needs.release-please.outputs.tag_name }}
+
+  # The same release also carries the Blood Gate. Each system gets a run of its own: in this one, a slow
+  # build or a missing runner would hold the concurrency group above, and with it the next release.
+  trigger-blood-release:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start the release of the Blood Gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          for system in linux macos windows; do
+            gh workflow run blood-publish.yml -f system="$system" -f release_tag="$RELEASE_TAG"
+          done

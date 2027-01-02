@@ -1,0 +1,109 @@
+namespace vein
+
+priv const VERSIONS: [i32; 17] = [393, 404, 477, 735, 751, 758, 759, 761, 762, 765, 766, 770, 771, 776, 777, 778, 779]
+
+/// A tree with one command for each type.
+priv fn of_types() -> Tree<u8> fails { NoPath } {
+    let t = Tree.new<u8>()
+    let types = every()
+    for i in 0..types.len() {
+        let of = types[i]
+        let _ = t.add(literal<u8>("c$i").then(argument<u8>("x", of.clone()).runs(1)).then(literal<u8>("again").redirect("")))?
+    }
+    let _ = t.add(literal<u8>("s").then(argument<u8>("w", .Word).suggests(.Words(["a", "b"]))).then(argument<u8>("k", .ResourceLocation).suggests(.Sounds)).restricted())?
+    move t
+}
+
+priv fn bytes(t: Tree<u8>, protocol: i32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    t.encode(mut out, protocol, all)
+    (move out).into_vec()
+}
+
+test "trees come back from every version" {
+    let t = of_types()?
+    for v in VERSIONS {
+        let data = bytes(t, v)
+        let back = decode<u8>(data.view_of(), v, 1)?
+        assert back.nodes.len() == t.nodes.len()
+        // What an old client does not know stays what it became.
+        assert bytes(back, v) == data
+        for end in [0u64, 1, data.len() / 2, data.len() - 1] { assert (try decode<u8>(data.view_of()[0..end], v, 1)).is_err() }
+    }
+    let new = decode<u8>(bytes(t, 779).view_of(), 779, 1)?
+    let types = every()
+    for i in 0..types.len() {
+        let of = types[i]
+        let n = new.find("c$i x") ?? 0
+        let want: Type = match of {
+            .ResourceOrTagKey(r) => Type.ResourceOrTag(r.clone()),
+            .ResourceKey(r) => Type.Resource(r.clone()),
+            .Modded { data, .. } => Type.Modded { name: "", id: 70, data: data.clone() },
+            _ => of.clone(),
+        }
+        assert new.nodes[n].kind == Kind.Argument(want)
+        assert new.nodes[n].runs == .Some(1)
+    }
+    assert new.nodes[new.find("s w") ?? 0].suggests == .Some(.Words(["a", "b"]))
+    assert new.nodes[new.find("s k") ?? 0].suggests == .Some(.Sounds)
+    assert new.nodes[new.find("s") ?? 0].restricted
+    assert new.nodes[new.find("c0 again") ?? 0].redirect == .Some(0)
+}
+
+test "the bytes of a small tree" {
+    let t = Tree.new<u8>()
+    let _ = t.add(literal<u8>("a").then(argument<u8>("n", int_in(1, 2)).runs(1)))?
+    assert bytes(t, 765) == [3, 0, 1, 1, 1, 1, 2, 1, 97, 6, 0, 1, 110, 3, 3, 0, 0, 0, 1, 0, 0, 0, 2, 0]
+    assert bytes(t, 779) == [3, 0, 1, 1, 1, 1, 2, 1, 97, 6, 0, 1, 110, 24, 3, 0, 0, 0, 1, 0, 0, 0, 2, 0]
+    // By name.
+    assert bytes(t, 758).len() == bytes(t, 765).len() + 17
+}
+
+test "players only get what they may use" {
+    let t = Tree.new<u8>()
+    let _ = t.add(literal<u8>("open").runs(1))?
+    let _ = t.add(literal<u8>("secret").needs("secret").then(literal<u8>("more").runs(1)))?
+    let _ = t.add(literal<u8>("way").redirect("secret"))?
+    let out = std.bytes.Bytes.new()
+    t.encode(mut out, 779, { p => false })
+    let back = decode<u8>(out.view_of(), 779, 1)?
+    assert back.nodes.len() == 3
+    assert back.find("secret") == .None
+    assert back.nodes[back.find("way") ?? 0].redirect == .None
+}
+
+test "broken trees" {
+    // A node that follows itself, a second root, a child that does not exist, no root.
+    assert (try decode<u8>([2, 0, 1, 1, 1, 1, 1, 1, 97, 0], 779, 1)) is .Err(.BadNode)
+    assert (try decode<u8>([2, 0, 1, 1, 0, 0, 0], 779, 1)) is .Err(.BadNode)
+    assert (try decode<u8>([1, 0, 1, 7, 0], 779, 1)) is .Err(.BadNode)
+    assert (try decode<u8>([1, 1, 0, 1, 97, 0], 779, 1)) is .Err(.BadNode)
+    assert (try decode<u8>([0xff, 0xff, 0xff, 0xff, 0x07], 779, 1)) is .Err(.BadLength)
+}
+
+test "the root may come last" {
+    let t = decode<u8>([2, 5, 0, 1, 97, 0, 1, 0, 1], 779, 1)?
+    assert t.find("a") == .Some(1)
+    assert t.nodes[1].runs == .Some(1)
+}
+
+test "completion in packets" {
+    assert (try Request.decode([5, 7, 47, 115, 97, 121, 32, 240, 159], 779)) == .Err(.BadText)
+    let r = Request { id: 5, text: "/say 😀 h" }
+    let out = std.bytes.Bytes.new()
+    let hints = Hints { from: 9, to: 10, list: [hint("hi"), Hint { text: "ho", tip: .Some(ink.text("x")) }] }
+    assert r.line() == "say 😀 h"
+    r.answer(mut out, 779, hints)
+    // The smiley is two characters for Java.
+    assert out.view_of()[0..4] == [5, 8, 1, 2]
+    assert r.read_answer(out.view_of(), 779)? == hints
+    let old = std.bytes.Bytes.new()
+    Request { text: "/par" }.answer(mut old, 340, Hints { from: 0, to: 3, list: [hint("party")] })
+    assert old.view_of() == [1, 6, 47, 112, 97, 114, 116, 121]
+    assert Request { text: "/par" }.read_answer(old.view_of(), 340)? == Hints { from: 0, to: 3, list: [hint("party")] }
+    // Old clients replace the last word only.
+    let two = std.bytes.Bytes.new()
+    Request { text: "/a b c" }.answer(mut two, 340, Hints { from: 2, to: 5, list: [hint("b cd"), hint("x")] })
+    assert two.view_of() == [1, 2, 99, 100]
+    assert Request.decode([2, 47, 97, 1], 340)?.block
+}

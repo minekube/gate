@@ -1,0 +1,186 @@
+namespace ink
+
+/// A chat component: what it says, how that looks, and the components after it, which take over
+/// its style where they set none of their own.
+@derive(Eq, Show)
+pub struct Text {
+    pub content: Content,
+    pub style: Style = Style {},
+    pub children: Vec<Text> = [],
+}
+
+@derive(Eq, Show)
+pub enum Content {
+    Plain(str),
+    /// A text from the client's language file, or `fallback` (from 1.19.4 on) if it has none.
+    Translate { key: str, fallback: Option<str>, with: Vec<Arg> },
+    /// The key a player uses for an action, such as `key.jump`.
+    Keybind(str),
+    /// A score. Servers fill it in before they send it.
+    Score { name: str, objective: str, value: Option<str> },
+    /// The names of the entities a selector finds. Servers fill it in before they send it.
+    Selector { pattern: str, separator: Option<Box<Text>> },
+    /// A value from NBT. Servers fill it in before they send it.
+    Nbt(Lookup),
+    /// A picture from a texture atlas. From 1.21.9 on.
+    Sprite { atlas: str, sprite: str, fallback: Option<Box<Text>> },
+    /// A player's head. From 1.21.9 on.
+    Head { head: Head, fallback: Option<Box<Text>> },
+    /// Nothing to see: the MiniMessage tag that colored the children, and what it was put around.
+    Effect { tag: str, source: Box<Text> },
+}
+
+/// A value for a translated text.
+@derive(Eq, Show)
+pub enum Arg { Text(Text), Int(i64), Float(f64), Bool(bool) }
+
+@derive(Eq, Show)
+pub struct Lookup {
+    pub path: str,
+    pub from: Source,
+    /// Reads the value as a component.
+    pub interpret: bool = false,
+    /// Shows the value without colors.
+    pub plain: bool = false,
+    pub separator: Option<Box<Text>> = .None,
+}
+
+@derive(Eq, Show)
+pub enum Source {
+    /// A block's position, such as `1 2 3`, `~ ~1 ~` or `^ ^ ^5`.
+    Block(str),
+    Entity(str),
+    Storage(str),
+}
+
+@derive(Eq, Show)
+pub struct Head {
+    pub name: Option<str> = .None,
+    pub id: Option<Uuid> = .None,
+    pub properties: Vec<Property> = [],
+    pub texture: Option<str> = .None,
+    /// Whether the skin's outer layer shows.
+    pub hat: bool = true,
+}
+
+/// An entry of a player's profile, such as its `textures`.
+@derive(Eq, Show)
+pub struct Property { pub name: str, pub value: str, pub signature: Option<str> = .None }
+
+pub const BLOCKS: str = "minecraft:blocks"
+
+pub fn of(move content: Content) -> Text { Text { content: move content } }
+pub fn text(s: str) -> Text { of(.Plain(s.clone())) }
+pub fn empty() -> Text { of(.Plain("")) }
+pub fn newline() -> Text { text("\n") }
+pub fn space() -> Text { text(" ") }
+
+/// The components one after another.
+pub fn all(move parts: Vec<Text>) -> Text { Text { content: .Plain(""), children: move parts } }
+
+/// A text from the client's language file.
+pub fn translate(key: str, move with: Vec<Arg>) -> Text { of(.Translate { key: key.clone(), fallback: .None, with: move with }) }
+pub fn keybind(key: str) -> Text { of(.Keybind(key.clone())) }
+pub fn score(name: str, objective: str) -> Text { of(.Score { name: name.clone(), objective: objective.clone(), value: .None }) }
+pub fn selector(pattern: str) -> Text { of(.Selector { pattern: pattern.clone(), separator: .None }) }
+pub fn nbt(path: str, move from: Source) -> Text { of(.Nbt(Lookup { path: path.clone(), from: move from })) }
+/// A picture from the atlas of blocks.
+pub fn sprite(name: str) -> Text { sprite_of(BLOCKS, name) }
+pub fn sprite_of(atlas: str, name: str) -> Text { of(.Sprite { atlas: full_key(atlas), sprite: full_key(name), fallback: .None }) }
+pub fn head(move head: Head) -> Text { of(.Head { head: move head, fallback: .None }) }
+pub fn head_of(name: str) -> Text { head(Head { name: .Some(name.clone()) }) }
+
+/// What clients show that do not know the translation, or no pictures in text.
+pub fn Text.fallback(move t: Text, move other: Text) -> Text {
+    let content = match move t.content {
+        .Translate { key, with, .. } => Content.Translate { key: move key, fallback: .Some(other.plain()), with: move with },
+        .Sprite { atlas, sprite, .. } => Content.Sprite { atlas: move atlas, sprite: move sprite, fallback: .Some(Box.new(move other)) },
+        .Head { head, .. } => Content.Head { head: move head, fallback: .Some(Box.new(move other)) },
+        rest => rest,
+    }
+    Text { content: move content, style: move t.style, children: move t.children }
+}
+
+pub fn Text.append(move t: Text, move child: Text) -> Text {
+    t.children.push(move child)
+    move t
+}
+
+pub fn Text.restyle(move t: Text, move style: Style) -> Text { Text { style: move style, ..t } }
+pub fn Text.color(move t: Text, c: Color) -> Text {
+    t.style.color = .Some(c)
+    move t
+}
+pub fn Text.shadow(move t: Text, s: Shadow) -> Text {
+    t.style.shadow = .Some(s)
+    move t
+}
+/// Turns a decoration on or off.
+pub fn Text.decorate(move t: Text, d: Decoration, on: bool) -> Text {
+    t.style.decorate(d, .Some(on))
+    move t
+}
+pub fn Text.bold(move t: Text) -> Text { (move t).decorate(.Bold, true) }
+pub fn Text.italic(move t: Text) -> Text { (move t).decorate(.Italic, true) }
+pub fn Text.underlined(move t: Text) -> Text { (move t).decorate(.Underlined, true) }
+pub fn Text.strikethrough(move t: Text) -> Text { (move t).decorate(.Strikethrough, true) }
+pub fn Text.obfuscated(move t: Text) -> Text { (move t).decorate(.Obfuscated, true) }
+pub fn Text.font(move t: Text, name: str) -> Text {
+    t.style.font = .Some(full_key(name))
+    move t
+}
+pub fn Text.insertion(move t: Text, s: str) -> Text {
+    t.style.insertion = .Some(s.clone())
+    move t
+}
+pub fn Text.click(move t: Text, move c: Click) -> Text {
+    t.style.click = .Some(move c)
+    move t
+}
+pub fn Text.hover(move t: Text, move h: Hover) -> Text {
+    t.style.hover = .Some(move h)
+    move t
+}
+/// Shows another text while the mouse is over this one.
+pub fn Text.hover_text(move t: Text, move shown: Text) -> Text { (move t).hover(.Text(Box.new(move shown))) }
+
+/// Whether it shows nothing at all.
+pub fn Text.is_empty(t: Text) -> bool {
+    if t.content is .Plain(s) { if !s.is_empty() { return false } } else if !(t.content is .Effect { .. }) { return false }
+    for c in t.children { if !c.is_empty() { return false } }
+    true
+}
+
+/// What a console or a log shows of the content alone.
+pub fn Content.plain(c: Content) -> str {
+    match c {
+        .Plain(s) => s.clone(),
+        .Translate { key, fallback, .. } => fallback.clone() ?? key.clone(),
+        .Keybind(key) => key.clone(),
+        .Score { value, .. } => value.clone() ?? "",
+        .Selector { pattern, .. } => pattern.clone(),
+        .Nbt(_) | .Effect { .. } => "",
+        .Sprite { atlas, sprite, fallback } => match fallback {
+            .Some(f) => f.view().plain(),
+            .None => if atlas == BLOCKS { "[${short_key(sprite)}]" } else { "[${short_key(sprite)}@${short_key(atlas)}]" },
+        },
+        .Head { head, fallback } => match fallback {
+            .Some(f) => f.view().plain(),
+            .None => if head.name is .Some(n) { "[$n head]" } else { "[unknown player head]" },
+        },
+    }
+}
+
+/// The text alone, without any style.
+pub fn Text.plain(t: Text) -> str {
+    let out = ""
+    t.each(Style {}) { c, _ => out.push(c.plain()) }
+    out
+}
+
+/// Calls `f` with every content in reading order and the style it shows in, `under` included.
+pub fn Text.each(t: Text, under: Style, f: (Content, Style) -> ()) {
+    let style = t.style.or(under)
+    f(t.content, style)
+    for c in t.children { c.each(style, f) }
+}

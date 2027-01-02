@@ -1,0 +1,186 @@
+/// Judges what a config says. The checks and their messages are Gate's.
+namespace gate.config
+
+/// What was found so far. Any error keeps the proxy from starting.
+struct Notes { errors: Vec<str> = [], warnings: Vec<str> = [] }
+
+fn Notes.err(mut n: Notes, s: str) { n.errors.push("java: $s") }
+fn Notes.warn(mut n: Notes, s: str) { n.warnings.push("java: $s") }
+
+/// What the file says where `gate.proxy.Config` keeps less.
+priv struct Given {
+    lite: bool = false,
+    forwarding: str = "legacy",
+    secrets: bool = false,
+    key_bits: i64 = 0,
+    names_scope: str = "",
+    limiter_ms: i64 = 7000,
+}
+
+priv const NAME_RULE: str = "must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character and length be 1-63"
+
+priv fn check(c: gate.proxy.Config, g: Given, mut n: Notes) {
+    if c.bind.trim().is_empty() { n.err("Bind is empty") } else if bad_address(c.bind) is .Some(why) { n.err("Invalid bind \"${c.bind}\": $why") }
+    if (c.packet_limit.packets_per_second > 0 || c.packet_limit.bytes_per_second > 0) && g.limiter_ms <= 0 {
+        n.warn("Packet limiter has a rate set but interval <= 0; the limiter is disabled. Set packetLimiter.interval > 0 to enable it.")
+    }
+    for t in c.trusted_proxies {
+        if !gate.proxy.is_network(t) {
+            n.err("Invalid proxyProtocolTrustedProxies: \"$t\" is not a valid IP address or network")
+            break
+        }
+        if c.proxy_protocol && t.ends_with("/0") {
+            n.warn("proxyProtocolTrustedProxies contains $t which trusts every upstream: anyone able to connect to ${c.bind} can then claim to be any IP address. List only the proxies in front of Gate.")
+        }
+    }
+    if g.names_scope != "" && g.names_scope != "all" && g.names_scope != "connect" { n.err("Invalid offlineModeUsernameBlacklistScope \"${g.names_scope}\", must be one of all,connect") }
+    let seen: Vec<str> = []
+    for name in c.reserved_names {
+        if !gate.proxy.valid_name(name) {
+            n.err("Invalid offlineModeUsernameBlacklist entry \"$name\": use a 2-16 character Minecraft username")
+            continue
+        }
+        let twin = seen.find({ s => s.eq_ignore_ascii_case(name) })
+        if twin is .Some(s) { n.err("Duplicate offlineModeUsernameBlacklist entries \"$s\" and \"$name\" are case-insensitively identical") } else { seen.push(name.clone()) }
+    }
+    if g.lite { check_lite(c, g, mut n) } else { check_full(c, g, mut n) }
+}
+
+priv fn check_full(c: gate.proxy.Config, g: Given, mut n: Notes) {
+    if g.key_bits != 0 && (g.key_bits < 1024 || g.key_bits > 8192) { n.err("Invalid auth.privateKeyBits ${g.key_bits}, must be between 1024 and 8192 (or unset for the default)") }
+    if !c.online_mode { n.warn("Proxy is running in offline mode!") }
+    match g.forwarding {
+        "none" => n.warn("Player forwarding is disabled! Backend servers will have players with offline-mode UUIDs and the same IP as the proxy."),
+        "legacy" | "velocity" | "bungeeguard" => {},
+        mode => n.err("Unknown forwarding mode \"$mode\", must be one of none,legacy,velocity,bungeeguard"),
+    }
+    if c.servers.is_empty() { n.warn("No backend servers configured.") }
+    for s in c.servers {
+        if !valid_server(s.name) { n.err("Invalid server name format \"${s.name}\": $NAME_RULE") }
+        if bad_address(s.address) is .Some(why) { n.err("Invalid address \"${s.address}\" for server \"${s.name}\": $why") }
+        else if bad_port(s.address) is .Some(why) { n.err("error parsing server \"${s.name}\" address \"${s.address}\": $why") }
+    }
+    for name in c.fallback {
+        if !c.servers.any({ s => s.name == name }) { n.err("Fallback/try server \"$name\" must be registered under servers") }
+    }
+    for f in c.forced_hosts {
+        for name in f.servers {
+            if !c.servers.any({ s => s.name == name }) { n.err("Forced host \"${f.host}\" server \"$name\" must be registered under servers") }
+        }
+    }
+    let level = c.compression_level
+    if level < -1 || level > 9 { n.err("Unsupported compression level $level: must be -1..9") }
+    else if level == 0 { n.warn("All packets going through the proxy will are uncompressed, this increases bandwidth usage.") }
+    let threshold = c.compression_threshold
+    if threshold < -1 { n.err("Invalid compression threshold $threshold: must be >= -1") }
+    else if threshold == 0 { n.warn("All packets going through the proxy will be compressed, this lowers bandwidth, but has lower throughput and increases CPU usage.") }
+}
+
+/// Lite passes connections on as they are, so much of the config has no effect there.
+priv fn check_lite(c: gate.proxy.Config, g: Given, mut n: Notes) {
+    let or = gate.proxy.Config {}
+    if g.secrets || (g.forwarding != "" && g.forwarding != "none" && g.forwarding != "legacy") {
+        n.warn("Lite mode ignores player info forwarding (forwarding.mode \"${g.forwarding}\", velocitySecret, bungeeGuardSecret): Lite pipes the connection through unchanged, so Gate never sends player info to the backend. Backends that require it, such as modded servers with FabricProxy-Lite or Proxy-Compatible-Forge, reject players with \"you need to be running velocity, or a velocity proxy with modern forwarding\". Either configure the backend to not require proxy forwarding, or disable lite.enabled and route with servers/try instead. See https://gate.minekube.com/guide/modded-servers")
+    }
+    if !c.servers.is_empty() || !c.fallback.is_empty() || !c.forced_hosts.is_empty() { n.warn("Lite mode ignores servers, try and forcedHosts: use lite.routes to route connections. See https://gate.minekube.com/guide/lite") }
+    if !c.online_mode { n.warn("Lite mode ignores onlineMode: Lite forwards the login to the backend, which authenticates players itself, so set online-mode in the backend's server.properties.") }
+    if c.compression_level != or.compression_level || c.compression_threshold != or.compression_threshold { n.warn("Lite mode ignores compression: Gate does not decode packets in Lite mode, the client and the backend negotiate compression between themselves.") }
+    if c.announce_forge { n.warn("Lite mode ignores announceForge: status responses are proxied from the backend, which announces its own mods.") }
+    if c.reserve_online_names { n.warn("Lite mode ignores offlineModeUsernameBlacklistOnlinePlayers: Lite forwards login unchanged, so Gate does not know which players are authenticated. Configure username protection on the backend or disable lite.enabled.") }
+    if !c.reserved_names.is_empty() { n.warn("Lite mode ignores offlineModeUsernameBlacklist: Lite forwards login unchanged, so configure username protection on the backend or disable lite.enabled.") }
+    if g.key_bits != 0 { n.warn("Lite mode ignores auth.privateKeyBits: Lite forwards the login to the backend, so Gate never generates a login key. Configure the key size on the backend instead.") }
+    if !c.permissions.default.is_empty() || !c.permissions.players.is_empty() || !c.permissions.deny.is_empty() { n.warn("Lite mode ignores permissions: Lite pipes the connection through unchanged, so Gate never applies config.permissions. Configure permissions on the backend or disable lite.enabled.") }
+    if c.brand_suffix != or.brand_suffix { n.warn("Lite mode ignores config.brandSuffix: Lite pipes the connection through unchanged, so Gate never rewrites the backend's server brand. Configure the brand on the backend or disable lite.enabled.") }
+    if c.routes.is_empty() { n.err("No routes configured") }
+    for i in 0..c.routes.len() { check_route(c.routes[i], i, mut n) }
+}
+
+priv fn check_route(r: gate.proxy.Route, i: u64, mut n: Notes) {
+    if r.hosts.is_empty() { n.err("Route $i: no host configured") }
+    if r.backends.is_empty() { n.err("Route $i: no backend configured") }
+    for b in 0..r.backends.len() {
+        let backend = r.backends[b]
+        let most = most_param(backend)
+        if most is .None {
+            if bad_port(backend) is .Some(why) { n.err("Route $i: backend $b: failed to parse address: $why") }
+            continue
+        }
+        let most = most ?? 0
+        for h in 0..r.hosts.len() {
+            let host = r.hosts[h]
+            let wild = wildcards(host)
+            if most > wild { n.warn("Route $i: host $h '$host' has $wild wildcard(s) but backend $b '$backend' uses parameter $$$most (parameters will not be substituted)") }
+            if wild == 0 { n.warn("Route $i: host $h '$host' has no wildcards but backend $b '$backend' uses parameters (parameters will not be substituted)") }
+        }
+    }
+}
+
+priv fn wildcards(host: str) -> u64 {
+    let count = 0u64
+    let i = 0u64
+    while i < host.len() {
+        if host.byte(i) == '\\' { i += 1 } else if host.byte(i) == '*' || host.byte(i) == '?' { count += 1 }
+        i += 1
+    }
+    count
+}
+
+/// The highest `$1`, `$2` and so on in the address.
+priv fn most_param(address: str) -> Option<u64> {
+    let most: Option<u64> = .None
+    for i in 0..address.len() {
+        if address.byte(i) != '$' { continue }
+        let end = i + 1
+        while end < address.len() && address.byte(end) >= '0' && address.byte(end) <= '9' { end += 1 }
+        let number: Option<u64> = try std.num.parse_u64(address[i + 1..end])
+        if number is .Some(x) { most = .Some(std.num.max(x, most ?? 0)) }
+    }
+    most
+}
+
+priv fn valid_server(name: str) -> bool {
+    if name.is_empty() || name.len() > 63 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let l = b | 0x20
+        if (b >= '0' && b <= '9') || (l >= 'a' && l <= 'z') { continue }
+        if i == 0 || i + 1 == name.len() || (b != '-' && b != '_' && b != '.') { return false }
+    }
+    true
+}
+
+/// Why this is no `host:port`, if it is none. The port may still be nonsense.
+fn bad_address(a: str) -> Option<str> {
+    let why = address_flaw(a)
+    if why.is_empty() { return .None }
+    .Some(if a.is_empty() { why } else { "address $a: $why" })
+}
+
+priv fn address_flaw(a: str) -> str {
+    let last: Option<u64> = try a.rfind(":")
+    let .Some(colon) = last else { return "missing port in address" }
+    let host = 0u64
+    let after = 0u64
+    if a.starts_with("[") {
+        let close: Option<u64> = try a.find("]")
+        let .Some(end) = close else { return "missing ']' in address" }
+        if end + 1 != colon { return if end + 1 < a.len() && a.byte(end + 1) == ':' { "too many colons in address" } else { "missing port in address" } }
+        host = 1
+        after = end + 1
+    } else if a[0..colon].contains(":") { return "too many colons in address" }
+    if a[host..a.len()].contains("[") { return "unexpected '[' in address" }
+    if a[after..a.len()].contains("]") { return "unexpected ']' in address" }
+    ""
+}
+
+/// What is wrong with the port of an address. A missing port is fine here.
+priv fn bad_port(a: str) -> Option<str> {
+    let flaw = address_flaw(a)
+    if flaw.starts_with("missing port") || flaw.starts_with("too many") { return .None }
+    if !flaw.is_empty() { return bad_address(a) }
+    let port = a[(a.rfind(":") ?? 0) + 1..a.len()]
+    let number: Option<i64> = try std.num.parse_i64(port)
+    let .Some(p) = number else { return .Some("invalid port \"$port\" in address \"$a\"") }
+    if p < 0 || p > 65535 { return .Some("port $port in address \"$a\" out of range (0-65535)") }
+    .None
+}

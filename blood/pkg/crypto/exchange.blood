@@ -1,0 +1,129 @@
+/// The 26.4 login key exchange: X25519, HKDF and one AES key and IV per direction.
+namespace gate.crypto
+
+/// The server id a proxy or server names itself in the exchange.
+pub const EXCHANGE_NAME: str = "server"
+
+/// The X.509 header every encoded X25519 public key starts with.
+priv const X509_PREFIX: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00]
+priv const FIXED_SALT: [u64; 3] = [3195254534265565831, 8302438179253405948, 6794457759077931664]
+priv const BASE32: str = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+priv const PLUS: u8 = '+'
+
+pub struct SessionKeys {
+    pub server_to_client: Cfb8,
+    pub client_to_server: Cfb8,
+    /// The signature a genuine client sends.
+    pub digest: Vec<u8>,
+    /// The id to ask the session server about.
+    pub server_id: str,
+}
+
+pub fn encode_public(key: [u8; 32]) -> Vec<u8> {
+    let out: Vec<u8> = X509_PREFIX.to_vec()
+    for b in key { out.push(b) }
+    out
+}
+
+priv fn array32(b: [u8]) -> [u8; 32] requires b.len >= 32 {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = b[i] }
+    out
+}
+
+/// Derives both directions from the server's private key and the client's encoded public key.
+pub fn derive_session(private: [u8; 32], client_public: [u8], client_name: str, protocol: i32, salt: i64, authenticate: bool) -> SessionKeys fails { Error } {
+    if client_public.len() != 44 { fail .BadKey }
+    for i in 0..12u64 { if client_public[i] != X509_PREFIX[i] { fail .BadKey } }
+    let peer = array32(client_public[12..44])
+    let shared = std.crypto.x25519_shared(private, peer) catch { _ => fail .BadKey }
+
+    let salts = std.bytes.Bytes.new()
+    salts.push_u64_be(salt.to_u64())
+    for s in FIXED_SALT { salts.push_u64_be(s) }
+    let prk = std.crypto.hkdf_sha256_extract(salts.view_of(), shared)
+    let auth_info = "a=$EXCHANGE_NAME;b=$client_name"
+    let conn_info = "$auth_info;protocol=$protocol"
+    let s2c = expand(prk, "a_to_b;$conn_info", 16)?
+    let c2s = expand(prk, "b_to_a;$conn_info", 16)?
+    let auth_key = expand(prk, "authenticate;$auth_info", 32)?
+    let verify_key = expand(prk, "verify;$auth_info", 32)?
+
+    let server_public = encode_public(std.crypto.x25519_public(private))
+    let t = std.bytes.Bytes.new()
+    t.push_u32_be(protocol.to_u32())
+    t.push_byte(PLUS)
+    t.push_u64_be(salt.to_u64())
+    t.push_byte(PLUS)
+    t.push_byte(if authenticate { 1 } else { 2 })
+    t.push_byte(PLUS)
+    t.push_str(EXCHANGE_NAME)
+    t.push_byte(PLUS)
+    t.push_bytes(server_public.view_of())
+    t.push_byte(PLUS)
+    t.push_str(client_name)
+    t.push_byte(PLUS)
+    t.push_bytes(client_public)
+    let digest: Vec<u8> = std.crypto.hmac_sha256(verify_key.view_of(), t.view_of()).to_vec()
+
+    let both = std.bytes.Bytes.new()
+    both.push_bytes(server_public.view_of())
+    both.push_byte(PLUS)
+    both.push_bytes(client_public)
+    let id: Vec<u8> = std.crypto.hmac_sha256(auth_key.view_of(), both.view_of()).to_vec()
+
+    let rng = JavaRandom.new(java_hash(digest.view_of()))
+    let s2c_iv = rng.bytes(16)
+    let c2s_iv = rng.bytes(16)
+    SessionKeys {
+        server_to_client: Cfb8.new(s2c.view_of(), s2c_iv.view_of(), true)?,
+        client_to_server: Cfb8.new(c2s.view_of(), c2s_iv.view_of(), false)?,
+        digest: move digest,
+        server_id: base32_hex(id.view_of()[0..25]),
+    }
+}
+
+priv fn expand(prk: [u8], info: str, len: u64) -> Vec<u8> fails { Error } {
+    std.crypto.hkdf_sha256_expand(prk, std.bytes.of_str(info).view_of(), len) catch { _ => fail .BadKey }
+}
+
+/// Encodes whole groups of five bytes and drops the rest, as vanilla does.
+pub fn base32_hex(data: [u8]) -> str {
+    let out = ""
+    for g in 0..data.len() / 5 {
+        let group = 0u64
+        for i in 0..5u64 { group = (group << 8) | data[g * 5 + i].to_u64() }
+        for i in 0..8u64 { out.push_byte(BASE32.byte((group >> (35 - i * 5)) & 31)) }
+    }
+    out
+}
+
+/// `java.util.Random`, which the client uses to stretch the digest into IVs.
+priv struct JavaRandom { seed: u64 }
+priv const JAVA_MASK: u64 = 0xffff_ffff_ffff
+priv const JAVA_MULTIPLIER: u64 = 0x5DEECE66D
+
+priv fn JavaRandom.new(seed: i32) -> JavaRandom { JavaRandom { seed: (seed.to_i64().to_u64() ^ JAVA_MULTIPLIER) & JAVA_MASK } }
+
+@overflow(wrap)
+priv fn JavaRandom.next(mut r: JavaRandom) -> u32 {
+    r.seed = (r.seed * JAVA_MULTIPLIER + 11) & JAVA_MASK
+    (r.seed >> 16).to_u32()
+}
+
+priv fn JavaRandom.bytes(mut r: JavaRandom, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    while out.len() < n {
+        let v = r.next()
+        for i in 0..4u32 { out.push(((v >> (8 * i)) & 255).to_u8()) }
+    }
+    out.truncate(n)
+    out
+}
+
+@overflow(wrap)
+priv fn java_hash(b: [u8]) -> i32 {
+    let h = 1u32
+    for v in b { h = 31 * h + (if v >= 128 { 0xffff_ff00u32 | v.to_u32() } else { v.to_u32() }) }
+    h.to_i32()
+}

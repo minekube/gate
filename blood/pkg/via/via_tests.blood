@@ -1,0 +1,96 @@
+namespace gate.via
+
+test "port ranges" {
+    assert range("") == .Some((30000, 31999)) && range(" 2000 - 2000") == .Some((2000, 2000))
+    for bad in ["x", "2000", "80-90", "3000-2000", "60000-70000"] { assert range(bad) is .None }
+}
+
+test "addresses to listen on" {
+    assert split("") == ("127.0.0.1", 0) && split("localhost:7") == ("127.0.0.1", 7)
+    assert split("127.0.0.2:0") == ("127.0.0.2", 0) && split("[::1]:8") == ("[::1]", 8)
+    assert socket("[::1]:8").is_some() && socket("x:8") is .None
+}
+
+priv fn via(max: u64, servers: Vec<gate.proxy.Server>, path: str) -> Via {
+    Via { config: Config { engine: .Vialite, max_dynamic: max, dynamic_memory_mb: 64 }, path: path.clone(), temp: "/tmp", ports: (34900, 34999), forwarding: "velocity", env: [], first_starts: 1000, proxy: gate.proxy.Config { servers: servers.clone() } }
+}
+
+test "only programs for added servers have a memory limit" {
+    let v = via(0, [], "")
+    assert v.args(0, "f") == ["--config", "f"]
+    assert v.args(1, "f") == ["-Xmx64m", "-XX:MaxHeapFree=4m", "-XX:ActiveProcessorCount=1", "-XX:MaxDirectMemorySize=16m", "-Dio.netty.maxDirectMemory=16777216", "--config", "f"]
+}
+
+/// Whether the way to the server becomes `want` within 3 seconds.
+priv fn becomes(name: str, want: gate.proxy.Way) -> bool needs { gate.proxy.Players, std.tasks.Tasks } {
+    for _ in 0..60 {
+        let config = gate.proxy.Players.config()
+        if config.server(name) is .Some(s) { if s.way == want { return true } }
+        let _ = try std.tasks.sleep(std.time.millis(50))
+    }
+    false
+}
+
+test "what Vivianite is run with" {
+    let v = via(0, [], "")
+    v.config.engine = .Vivianite
+    let p = v.program(1, "f", ["a", "b"])
+    assert p.args == ["--config", "f"] && p.memory_mb == 64 && p.ends_first
+    assert p.ready_lines == ["INFO backend \"a\": 127.0.0.1:", "INFO backend \"b\": 127.0.0.1:"]
+    assert v.program(0, "f", []).memory_mb == 0
+}
+
+test "the port of the config is only for its server" {
+    provide { std.sys.Net.Live } {
+        let v = via(0, [], "")
+        v.config.bind = "127.0.0.1:41050"
+        let b = Board {}
+        assert v.pick(0, mut b) == "127.0.0.1:41050" && v.pick(1, mut b) != "127.0.0.1:41050"
+    }
+}
+
+test "a program that never starts ends the translation" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, std.Log.Null, gate.proxy.Players.Live, std.tasks.PoolTasks } {
+        let v = via(0, [gate.proxy.Server { name: "a", address: "127.0.0.1:1", way: .Soon }], "/nowhere/vialite")
+        v.first_starts = 1
+        let ended: Result<(), gate.native.Missing> = try v.run()
+        assert ended == .Err(gate.native.Missing { why: "vialite did not start: it ended with code 127" })
+    }
+}
+
+test "Vivianite reports where the proxy does" {
+    assert reporting(["A=b"]) == ["A=b", "OTEL_SDK_DISABLED=true"]
+    // It only speaks HTTP.
+    assert reporting(["OTEL_METRICS_ENABLED=true"]).contains("OTEL_SDK_DISABLED=true")
+    let on: Vec<str> = ["OTEL_TRACES_ENABLED=true", "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf"]
+    let env = on.clone()
+    env.push("OTEL_RESOURCE_ATTRIBUTES=service.name=x,service.version=1,zone=eu")
+    let want = on.clone()
+    want.append_cloned(["OTEL_METRICS_EXPORTER=none", "OTEL_SERVICE_NAME=x-vivianite", "OTEL_RESOURCE_ATTRIBUTES=zone=eu"])
+    assert reporting(env) == want
+}
+
+test "servers without a program are closed, and a limit holds until one goes" {
+    // The reason has other words there.
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, std.Log.Null, gate.proxy.Players.Live, std.tasks.PoolTasks } {
+        let first = gate.proxy.Server { name: "a", address: "127.0.0.1:1", way: .Soon }
+        gate.proxy.Players.change { mut c => { c.servers = [first.clone(), gate.proxy.Server { name: "free", address: "127.0.0.1:4" }]; c.new_way = .Soon } }
+        let v = via(1, [first], "/nowhere/vialite")
+        scope {
+            let t = fork { let _ = try v.run() }
+            let down = gate.proxy.Way.Closed { why: "version translation is down, it ended with code 127" }
+            let limit = gate.proxy.Way.Closed { why: "the limit of 1 translated servers is reached" }
+            assert becomes("a", down)
+            assert gate.proxy.Players.add_server(gate.proxy.Server { name: "b", address: "127.0.0.1:2" })
+            assert becomes("b", down)
+            assert gate.proxy.Players.add_server(gate.proxy.Server { name: "c", address: "127.0.0.1:3" })
+            assert becomes("c", limit)
+            assert gate.proxy.Players.remove_server("b")
+            assert becomes("c", down)
+            assert becomes("free", .Direct)
+            std.tasks.Task.cancel(move t)
+        }
+    }
+}

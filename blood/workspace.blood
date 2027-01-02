@@ -1,0 +1,6 @@
+Workspace {
+    members: ["pkg/*", "apps/*", "tests/ext"]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+    ]
+}

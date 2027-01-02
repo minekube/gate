@@ -1,0 +1,207 @@
+namespace gate
+
+/// Runs the proxy until SIGINT or SIGTERM.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, gate.crypto.Sys, tls.awslc.Sys, gate.cli.Templates, std.Log.Null } {
+        let options = gate.cli.Options.read() catch { e => {
+            let _ = try std.sys.Stdio.write_out("Incorrect Usage: ${e.why}\n\n${e.help}")
+            std.sys.Stdio.eprintln(e.why)
+            return 1
+        }, }
+        match options.command {
+            .Help { text } => {
+                let _ = try std.sys.Stdio.write_out(text)
+                return 0
+            },
+            .Version => {
+                let _ = try std.sys.Stdio.write_out("gate version ${gate.cli.VERSION}\n")
+                return 0
+            },
+            .Config { kind, write, force } => return gate.cli.write_template(kind, write, force),
+            .Run => {},
+        }
+        // Comes before the first thread, so that all of them leave the signals to it.
+        let signals: Option<std.sys.SignalWatcher> = try std.sys.Signals.open([.Int, .Term])
+        defer close_signals(move signals)
+        provide { std.tasks.PoolTasks } { start(options, signals) }
+    }
+}
+
+/// Reads the config and runs the proxy. Returns the exit code.
+priv fn start(options: gate.cli.Options, signals: Option<std.sys.SignalWatcher>) -> u8 needs { gate.cli.Templates, gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.FsSys, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+    let made: gate.cli.Init = if options.init { gate.cli.init_config(options.config) } else { .Nothing }
+    let found: Option<str> = if options.config.is_some() { options.config.clone() } else { gate.cli.find_config() }
+    let path = found ?? ""
+    let secrets = gate.config.Secrets { velocity: secret("VELOCITY"), bungee_guard: secret("BUNGEEGUARD"), connect: std.sys.Env.var_non_empty("CONNECT_TOKEN") }
+    let loaded = try load(path, secrets)
+    let debug = options.debug
+    if loaded is .Ok((_, s)) { debug = debug || s.debug }
+    let verbosity = options.verbosity ?? (if debug { 127 } else { 0 })
+    let level: std.log.Level = if verbosity > 0 { .Debug } else if verbosity == 0 { .Info } else if verbosity == -1 { .Warn } else { .Error }
+    provide { log.Stderr(log.Stderr.Config { min_level: level }) } {
+        match loaded {
+            .Ok((text, settings)) => {
+                std.Log.info("starting Gate proxy", [.Str("version", gate.cli.VERSION)])
+                std.Log.info("logging verbosity", [.Int("verbosity", verbosity)])
+                match made {
+                    .Written { path } => std.Log.info("no config file found, generated one", [.Str("config", path)]),
+                    .Failed { why } => std.Log.warn("could not generate a config file", [.Str("warn", why)]),
+                    .Nothing => {},
+                }
+                if path.is_empty() { std.Log.info("no config file found, using built-in defaults; run `gate config --write` to generate one, or start with --init-config") }
+                else { std.Log.info("using config file", [.Str("config", path)]) }
+                for w in settings.warnings { std.Log.warn("config validation warn", [.Str("warn", w)]) }
+                if options.no_reload || path.is_empty() { settings.reload = false }
+                let telemetry = gate.telemetry.Settings.read(gate.cli.VERSION) catch { e => { std.Log.error("cannot set up OpenTelemetry: ${e.why}"); return 1 } }
+                run(path, text, settings, secrets, telemetry, gate.via.Place.look(settings.via), gate.bedrock.Here.look(settings.bedrock ?? gate.bedrock.Config {}), signals)
+            },
+            .Err(e) => {
+                if e.errors.is_empty() {
+                    std.sys.Stdio.eprintln("error reading config file \"$path\": ${e.why}")
+                    return 2
+                }
+                for one in e.errors { std.Log.error("config validation error", [.Str("error", one)]) }
+                for w in e.warnings { std.Log.warn("config validation warn", [.Str("warn", w)]) }
+                std.sys.Stdio.eprintln("error running Gate: config validation errors (errors: ${e.errors.len()}, warns: ${e.warnings.len()}), inspect the logs for details")
+                1
+            },
+        }
+    }
+}
+
+/// A forwarding secret from the environment. As in Gate, `GATE_VELOCITYSECRET` goes before
+/// `GATE_VELOCITY_SECRET`.
+priv fn secret(mode: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("GATE_${mode}SECRET") ?? (std.sys.Env.var_non_empty("GATE_${mode}_SECRET") ?? "")
+}
+
+priv fn close_signals(move watcher: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+    if move watcher is .Some(w) { let _ = try std.sys.Signals.close(move w) }
+}
+
+/// The text of the config file and what it means. Without a file it is all defaults.
+priv fn load(path: str, secrets: gate.config.Secrets) -> (str, gate.config.Settings) needs { std.sys.Fs } fails { gate.config.BadConfig } {
+    let text: str = if path.is_empty() { "{}" } else { gate.config.read(path)? }
+    let settings = gate.config.load(text, secrets)?
+    (text, settings)
+}
+
+priv fn run(path: str, text: str, settings: gate.config.Settings, secrets: gate.config.Secrets, telemetry: gate.telemetry.Settings, place: gate.via.Place, bedrock: gate.bedrock.Here, signals: Option<std.sys.SignalWatcher>) -> u8 needs { gate.crypto.Sys, tls.awslc.Sys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+    // A session server of your own may well be on this machine and without TLS.
+    let own = settings.session_server != gate.mojang.SESSION_SERVER
+    let client = http.ClientReactorConfig { allow_http: own, allow_private_ips: own }
+    provide { tls.awslc.Live, http.DnsLookup, http.Client.Reactor(client) } {
+        provide { gate.proxy.Players.Live, gate.proxy.Events.Default, gate.mojang.Sessions(settings.session_server) } {
+            let via: Option<gate.via.Via> = .None
+            if settings.via is .Some(c) {
+                match (try translate(c, place, settings.proxy, signals)) {
+                    .Ok(v) => { if v is .None { return 0 }; via = v },
+                    .Err(e) => { std.Log.error("error starting via: ${e.why}"); return 1 },
+                }
+            }
+            scope {
+                gate.proxy.Players.record(gate.proxy.Recording { metrics: telemetry.metrics.is_some(), traces: telemetry.traces.is_some() })
+                let last = std.sync.Atomic.new<bool>(false)
+                let sender = fork { if telemetry.on() { gate.telemetry.run(telemetry, settings, last) } }
+                let extras = fork { serve_extras(path, text, settings, secrets) }
+                let translator = fork { if via is .Some(v) { v.run()? } }
+                let proxy = fork { gate.proxy.run(if via is .Some(v) { v.proxy.clone() } else { settings.proxy.clone() })? }
+                let geyser = fork { if settings.bedrock is .Some(c) { serve_bedrock(c, bedrock)? } }
+                while !std.tasks.Task.is_finished(proxy) {
+                    // Bedrock support that was asked for but fails ends the proxy, too.
+                    // The same goes for the translation between versions.
+                    if (settings.bedrock.is_some() && std.tasks.Task.is_finished(geyser)) || (via.is_some() && std.tasks.Task.is_finished(translator)) || asked_to_stop(signals) {
+                        std.Log.info("shutting down")
+                        gate.proxy.Players.stop()
+                        break
+                    }
+                }
+                let ended = std.tasks.Task.join(move proxy)
+                if telemetry.on() { std.Log.info("shutting down OpenTelemetry, trying to push remaining telemetry data...") }
+                last.store(true, std.sync.Ordering.Release)
+                std.tasks.Task.join_ok(move sender)
+                if telemetry.on() { std.Log.info("OpenTelemetry shutdown complete") }
+                let over = std.tasks.Task.is_finished(geyser)
+                // Geyser stops after the proxy, with a moment to tell its players why.
+                if settings.bedrock is .Some(c) { if c.managed.is_some() && !over { let _ = try std.tasks.sleep(std.time.millis(500)) } }
+                std.tasks.Task.cancel(extras)
+                let untranslated = via.is_some() && std.tasks.Task.is_finished(translator)
+                let translated: Result<(), gate.native.Missing> = if untranslated { std.tasks.Task.join(move translator) } else {
+                    std.tasks.Task.cancel(move translator)
+                    .Ok(())
+                }
+                if std.tasks.Task.join(move geyser) is .Err(e) { if over { std.Log.error("Bedrock support failed: ${e.why}"); return 1 } }
+                if translated is .Err(e) { std.Log.error("error starting via: ${e.why}"); return 1 }
+                match ended {
+                    .Ok(_) => 0,
+                    .Err(e) => {
+                        std.Log.error(match e {
+                            .BadAddress(bind) => "config.bind is no address: $bind",
+                            .Io(error) => "cannot listen: $error",
+                            .Crypto => "cannot make an encryption key",
+                        })
+                        1
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// Gets the version translation ready, or answers `.None` when a signal ends the proxy before that.
+priv fn translate(c: gate.via.Config, place: gate.via.Place, proxy: gate.proxy.Config, signals: Option<std.sys.SignalWatcher>) -> Option<gate.via.Via> needs { tls.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.TlsRoots, std.Log, std.tasks.Tasks } fails { gate.native.Missing } {
+    // A mirror may well be on this machine and without TLS.
+    let own = !c.mirror.is_empty()
+    provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: own, allow_private_ips: own }) } {
+        scope {
+            let task = fork { gate.via.Via.prepare(c, place, proxy)? }
+            while !std.tasks.Task.is_finished(task) {
+                if asked_to_stop(signals) {
+                    std.tasks.Task.cancel(move task)
+                    return .None
+                }
+            }
+            .Some(std.tasks.Task.join(move task)?)
+        }
+    }
+}
+
+priv fn serve_bedrock(c: gate.bedrock.Config, here: gate.bedrock.Here) needs { gate.crypto.Sys, gate.proxy.Players, tls.Tls, http.HostLookup, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.TlsRoots, std.Log, std.tasks.Tasks } fails { gate.bedrock.Broken } {
+    let own = c.has_own_source()
+    provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: own, allow_private_ips: own }) } { gate.bedrock.serve(c, here)? }
+}
+
+/// Waits a moment for a signal.
+priv fn asked_to_stop(signals: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals, std.tasks.Tasks } {
+    if signals is .Some(w) {
+        if (try std.sys.Signals.wait(w, .Some(250_000_000))) is .Ok(got) { return got.is_some() }
+    }
+    let _ = try std.tasks.sleep(std.time.millis(250))
+    false
+}
+
+/// Runs what the config switches on besides the proxy. The proxy goes on when one of them cannot start.
+priv fn serve_extras(path: str, text: str, settings: gate.config.Settings, secrets: gate.config.Secrets)
+    needs { gate.proxy.Players, http.Client, tls.Tls, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks }
+{
+    provide { gate.live.Live(path, text, settings, secrets) } {
+        scope {
+            let watch = fork { if settings.reload { gate.live.watch(path, text) } }
+            let query = fork {
+                if settings.query is .Some(q) {
+                    let host = settings.proxy.bind[0..settings.proxy.bind.rfind(":") ?? 0]
+                    let host = if host.is_empty() { "0.0.0.0" } else { host }
+                    gate.query.serve("$host:${q.port}", if q.show_plugins { "Gate" } else { "" }) catch { e => std.Log.error("query stopped: $e") }
+                }
+            }
+            let api = fork { if settings.api is .Some(bind) { gate.api.serve(bind, gate.cli.VERSION) catch { e => std.Log.error("the API stopped: $e") } } }
+            let health = fork { if settings.health is .Some(bind) { gate.health.serve(bind) catch { e => std.Log.error("the health service stopped: $e") } } }
+            let connect = fork { if settings.connect is .Some(c) { gate.connect.run(c, secrets.connect) catch { e => std.Log.error("Connect stopped: $e") } } }
+            std.tasks.Task.join_ok(move watch)
+            std.tasks.Task.join_ok(move query)
+            std.tasks.Task.join_ok(move api)
+            std.tasks.Task.join_ok(move health)
+            std.tasks.Task.join_ok(move connect)
+        }
+    }
+}

@@ -1,0 +1,78 @@
+/// The settings of a config that says nothing.
+namespace gate.config
+
+priv const DEFAULTS: str = r##"config:
+  bind: 0.0.0.0:25565
+  onlineMode: true
+  offlineModeUsernameBlacklistScope: all
+  offlineModeUsernameBlacklistReason: '{"extra":[{"color":"#ff5555","text":"This username is reserved for its authenticated owner."}],"text":""}'
+  forwarding:
+    mode: legacy
+    velocitySecret: ""
+    bungeeGuardSecret: ""
+  status:
+    showMaxPlayers: 1000
+    motd: |-
+      §bA Gate Proxy
+      §bVisit ➞ §fgithub.com/minekube/gate
+    logPingRequests: false
+  query:
+    enabled: false
+    port: 25577
+    showPlugins: false
+  brandSuffix: ' (Gate by Minekube)'
+  failoverOnUnexpectedServerDisconnect: true
+  connectionTimeout: 5s
+  readTimeout: 30s
+  writeTimeout: 10s
+  quota:
+    connections:
+      enabled: true
+      ops: 5
+      burst: 10
+      maxEntries: 1000
+    logins:
+      enabled: true
+      ops: 0.4
+      burst: 3
+      maxEntries: 1000
+  packetLimiter:
+    interval: 7s
+    packetsPerSecond: 500
+    bytesPerSecond: -1
+  compression:
+    threshold: 256
+    level: -1
+  proxyProtocolBackend: false
+  shouldPreventClientProxyConnections: false
+  bungeePluginChannelEnabled: true
+  builtinCommands: true
+  builtinCommandRefusedMessage: '{"color":"#ff5555","text":"You don''t have permission to use this command (requires \"{node}\")."}'
+  announceProxyCommands: true
+  forceKeyAuthentication: true
+  shutdownReason: '{"extra":[{"color":"#ff5555","text":"Gate proxy is shutting down...\nPlease reconnect in a moment!"}],"text":""}'
+  bedrock:
+    geyserListenAddr: localhost:25567
+    usernameFormat: _%s
+    floodgateKeyPath: floodgate.pem
+healthService:
+  bind: 0.0.0.0:9090
+connect:
+  watchServiceAddr: wss://watch-connect.minekube.net
+  tokenFilePath: connect.json
+  service:
+    enabled: false
+    addr: localhost:8443
+    publicTunnelServiceAddr: ws://localhost:8080/tunnel
+    overrideRegistration: false
+api:
+  bind: localhost:8080
+"##
+
+/// The config `text` together with the defaults for what it leaves out.
+pub fn effective(text: str) -> str fails { BadConfig } {
+    let own = yaml.Doc.parse(text) catch { e => fail BadConfig { why: "line ${e.line}: ${e.msg}" } }
+    let all = merged(DEFAULTS.replace("status:", "status:\n    favicon: ${gate.proxy.ICON}"), if yaml.Doc.root_id(own) is .Some(id) { json(own, id) } else { "{}" })?
+    let doc = yaml.Doc.parse(all) catch { e => fail BadConfig { why: "line ${e.line}: ${e.msg}" } }
+    yaml.emit(doc)
+}

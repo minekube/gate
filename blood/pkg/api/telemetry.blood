@@ -1,0 +1,22 @@
+namespace gate.api
+
+/// Notes a finished call for telemetry, as Gate's API does.
+fn note_call(path: str, failed: Option<gate.rpc.Refused>, since: u64, caller: gate.rpc.Caller) needs { gate.proxy.Players, std.sys.Clock } {
+    let on = gate.proxy.Players.recording()
+    if !on.metrics && !on.traces { return }
+    let method = path[1..path.len()]
+    let code: str = if failed is .Some(e) { e.code.name().upper() } else { "OK" }
+    let labels: Vec<(str, str)> = [("rpc.system.name", if caller.grpc { "grpc" } else { "connectrpc" }), ("rpc.method", method.clone()), ("rpc.response.status_code", code.clone())]
+    if failed.is_some() { labels.push(("error.type", code.clone())) }
+    let took = std.sys.Clock.now() - since
+    let ended = std.sys.Clock.wall().ns.to_u64()
+    let notes: Vec<gate.proxy.Note> = []
+    if on.metrics { notes.push(.Took { metric: "rpc.server.call.duration", labels: labels.clone(), seconds: took.to_f64() / 1_000_000_000.0 }) }
+    if on.traces {
+        let why: Option<str> = .None
+        // The other codes are mistakes of the caller.
+        if failed is .Some(e) && (e.code == .DeadlineExceeded || e.code == .Unimplemented || e.code == .Internal) { why = .Some(e.message.clone()) }
+        notes.push(.Span { span: gate.proxy.Span { scope: "connectrpc.com/otelconnect", name: method.clone(), parent: .Caller { traceparent: caller.traceparent.clone() }, began: ended - took, ended, attributes: move labels, failed: move why } })
+    }
+    gate.proxy.Players.note(move notes)
+}

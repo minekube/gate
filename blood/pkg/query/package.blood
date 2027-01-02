@@ -1,0 +1,11 @@
+/// Answers GameSpy 4 queries over UDP, which server lists use to read players and settings.
+Package {
+    name: "gate.query"
+    version: "0.1.0"
+    src: "."
+    deps: [
+        Dep { name: "ink" }
+        Dep { name: "gate.proto" }
+        Dep { name: "gate.proxy", caps: [.Clock, .Net, .Random, .Scheduler], allow_ffi: true }
+    ]
+}
