@@ -192,9 +192,9 @@ at shutdown.
 ### A limbo of your own
 
 A limbo is a server on which nothing happens. Players stand on an invisible floor, and you can give them
-items to use, chest windows to click in, messages and sounds. It is made for waiting rooms and menus:
-with 100 waiting players it takes about 5 MB of memory on Linux and hardly any CPU. Only this Gate has it,
-the one in Go does not.
+items to use, chest windows to click in, forms on Bedrock, messages and sounds. It is made for waiting
+rooms and menus: with 100 waiting players it takes about 5 MB of memory on Linux and hardly any CPU.
+Only this Gate has it, the one in Go does not.
 
 `apps/limbo` is an example. Together with `apps/lobby` it is a network with a waiting room:
 
@@ -205,7 +205,7 @@ blood build limbo.main -o limbo
 ```
 
 A limbo of your own is a `gate.limbo.Config` and a layer with the hooks `ready`, `joined`, `used`,
-`clicked`, `command` and `left`. `gate.limbo.Guests` acts on players from hooks and from your own tasks:
+`clicked`, `picked`, `command` and `left`. `gate.limbo.Guests` acts on players from hooks and from your own tasks:
 
 ```blood
 layer Room: gate.limbo.Events needs { gate.limbo.Guests } {
@@ -215,6 +215,7 @@ layer Room: gate.limbo.Events needs { gate.limbo.Guests } {
     }
     fn used(visitor: gate.limbo.Visitor, _slot: u64) { gate.limbo.Guests.act(visitor.at, .Open(menu())) }
     fn clicked(visitor: gate.limbo.Visitor, _slot: u64) { gate.limbo.Guests.act(visitor.at, .Close) }
+    fn picked(_visitor: gate.limbo.Visitor, _button: u64) {}
     fn command(_visitor: gate.limbo.Visitor, _line: str) {}
     fn left(_visitor: gate.limbo.Visitor) {}
 }
@@ -225,6 +226,8 @@ layer Room: gate.limbo.Events needs { gate.limbo.Guests } {
 - It speaks Minecraft 1.21.11 only. Turn on `via` in the proxy for players with other versions.
 - **Only the proxy may reach it**, because it asks nobody who a player is. Let it listen on `127.0.0.1`,
   and on a machine with other users set `secret`, too, and `bungeeguard` forwarding in the proxy.
+- A player with `visitor.forms` comes from Bedrock and can get an `Action.Form`, a list of buttons. On a
+  touch screen it takes one tap where a window takes two. Needs Geyser or Geyserite with Floodgate.
 - Players do not see each other, and what they write in chat is ignored.
 
 ## Watch it from outside

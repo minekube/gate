@@ -44,6 +44,18 @@ async function main () {
     // The last slots of every window are the hotbar, which a client empties if they are.
     await until('keeps the item', () => a.seen('window_items').length > 2 && a.seen('window_items').every(d => JSON.stringify(d.items.at(d.windowId === 0 ? 36 : -9)).includes('Menu')))
 
+    // A client that shows forms, as Geyser does for one of the Bedrock edition.
+    const bed = join('Bed'); await until('joins from Bedrock', () => bed.has('window_items', 'Menu'))
+    const channel = (name, data) => bed.write('custom_payload', { channel: name, data })
+    channel('minecraft:register', Buffer.from('floodgate:skin\0floodgate:form'))
+    bed.write('use_item', { hand: 0, sequence: 1, rotation: { x: 0, y: 0 } })
+    const forms = () => bed.seen('custom_payload').filter(d => d.channel === 'floodgate:form').map(d => d.data)
+    await until('gets a form', () => forms().length === 1 && forms()[0][0] === 0 && JSON.parse(forms()[0].subarray(3)).buttons[0].text === 'How long?')
+    channel('floodgate:form', Buffer.concat([forms()[0].subarray(1, 3), Buffer.from('0\n')]))
+    await until('chooses in it', () => bed.has('system_chat', 'Still waiting'))
+    if (bed.seen('open_window').length) throw new Error('a window next to the form')
+    bed.end(); await until('leaves', async () => await online() === 1)
+
     a.write('position', { x: 90, y: 200, z: 5, flags: { onGround: true, hasHorizontalCollision: false } })
     await until('comes back from far away', () => a.seen('position').length === 2)
     if (await online() !== 1) throw new Error('the status does not count the player')

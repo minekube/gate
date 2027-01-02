@@ -33,14 +33,14 @@ const consts = {
   CONFIG_FINISH: id('configuration', 'clientbound', 'finish_configuration'), CONFIG_KEEP_ALIVE: id('configuration', 'clientbound', 'keep_alive'),
   CONFIG_PACKS: id('configuration', 'clientbound', 'select_known_packs'),
   ...Object.fromEntries(Object.entries({
-    CHUNKS_DONE: 'chunk_batch_finished', CHUNKS_START: 'chunk_batch_start', COMMANDS: 'commands', CLOSE_WINDOW: 'container_close', WINDOW_ITEMS: 'container_set_content',
+    CHUNKS_DONE: 'chunk_batch_finished', CHUNKS_START: 'chunk_batch_start', COMMANDS: 'commands', CLOSE_WINDOW: 'container_close', PLUGIN: 'custom_payload', WINDOW_ITEMS: 'container_set_content',
     DISCONNECT: 'disconnect', GAME_EVENT: 'game_event', KEEP_ALIVE: 'keep_alive', CHUNK: 'level_chunk_with_light', JOIN: 'login', OPEN_WINDOW: 'open_screen',
     POSITION: 'player_position', HEALTH: 'set_health', CENTER: 'set_chunk_cache_center', TIME: 'set_time', SOUND: 'sound', SYSTEM_CHAT: 'system_chat',
     PLAYER_LIST: 'player_info_update', ENTITY_DATA: 'set_entity_data',
   }).map(([k, v]) => [k, id('play', 'clientbound', v)])),
   // Serverbound
   ...Object.fromEntries(Object.entries({
-    FROM_TELEPORT: 'accept_teleportation', FROM_COMMAND: 'chat_command', FROM_SIGNED_COMMAND: 'chat_command_signed', FROM_CHAT: 'chat', FROM_CLICK: 'container_click', FROM_CLOSE: 'container_close',
+    FROM_TELEPORT: 'accept_teleportation', FROM_COMMAND: 'chat_command', FROM_SIGNED_COMMAND: 'chat_command_signed', FROM_CHAT: 'chat', FROM_CLICK: 'container_click', FROM_CLOSE: 'container_close', FROM_PLUGIN: 'custom_payload',
     FROM_KEEP_ALIVE: 'keep_alive', FROM_MOVE: 'move_player_pos', FROM_MOVE_LOOK: 'move_player_pos_rot', FROM_ACTION: 'player_action', FROM_HELD: 'set_carried_item', FROM_USE: 'use_item',
     FROM_SETTINGS: 'client_information',
   }).map(([k, v]) => [k, id('play', 'serverbound', v)])),

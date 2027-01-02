@@ -26,6 +26,8 @@ pub struct Visitor {
     pub id: gate.proto.wire.Uuid = gate.proto.wire.Uuid {},
     pub name: str = "",
     pub address: str = "",
+    /// Whether the client shows an `Action.Form`. It says so a moment after the player joined.
+    pub forms: bool = false,
 }
 
 /// Some of one item. `name` is the item's, such as `ender_pearl`.
@@ -41,6 +43,9 @@ pub struct Item {
 /// A chest with one to six rows of nine items. Missing items are empty.
 pub struct Window { pub title: ink.Text, pub rows: u64 = 6, pub items: Vec<Item> = [] }
 
+/// A list of buttons, which clients of the Bedrock edition show over everything else.
+pub struct Form { pub title: ink.Text, pub text: ink.Text = ink.text(""), pub buttons: Vec<ink.Text> = [] }
+
 pub enum Action {
     Say(ink.Text),
     /// Puts items into the hotbar, from the left.
@@ -50,6 +55,9 @@ pub enum Action {
     /// Changes the items of the open window. Does nothing when the player closed it.
     Fill(Vec<Item>),
     Close,
+    /// Shows a form in place of the one before, to a player whose client has `forms`: those who come
+    /// from Bedrock through Geyser or Geyserite, with Floodgate. For others it does nothing.
+    Form(Form),
     /// Plays a sound, such as `ui.button.click`, at the player.
     Sound { name: str, volume: f32, pitch: f32 },
     /// Back to where players arrive.
@@ -58,7 +66,7 @@ pub enum Action {
 }
 
 /// What players do. Hooks run on the event loop, so they must not wait for anything.
-/// A player can make `used`, `clicked` and `command` come 20 times in a second, not more often.
+/// A player can make `used`, `clicked`, `picked` and `command` come 20 times in a second, not more often.
 pub shareable service Events {
     /// The limbo listens.
     fn ready()
@@ -67,6 +75,9 @@ pub shareable service Events {
     fn used(visitor: Visitor, slot: u64)
     /// The player clicked a slot of the open window.
     fn clicked(visitor: Visitor, slot: u64)
+    /// The player chose a button of the last form, where the first one is 0. A form that is closed
+    /// says nothing.
+    fn picked(visitor: Visitor, button: u64)
     /// The player wrote a command, which comes without its slash.
     fn command(visitor: Visitor, line: str)
     fn left(visitor: Visitor)

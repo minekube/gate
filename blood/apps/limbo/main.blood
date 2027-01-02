@@ -53,13 +53,15 @@ layer Room: gate.limbo.Events needs { gate.limbo.Guests, std.Log } {
         gate.limbo.Guests.act(visitor.at, .Hotbar([gate.limbo.Item { name: "compass", title: .Some(ink.parse("§6Menu")), lore: [ink.parse("§7Use it to open the menu")], shiny: true }]))
         gate.limbo.Guests.act(visitor.at, .Say(ink.parse("§aWelcome, ${visitor.name}. Your game starts soon.")))
     }
-    fn used(visitor: gate.limbo.Visitor, _slot: u64) { gate.limbo.Guests.act(visitor.at, .Open(menu())) }
+    // A window takes two taps on a touch screen, a form takes one.
+    fn used(visitor: gate.limbo.Visitor, _slot: u64) { gate.limbo.Guests.act(visitor.at, if visitor.forms { .Form(form()) } else { .Open(menu()) }) }
     fn clicked(visitor: gate.limbo.Visitor, slot: u64) {
         gate.limbo.Guests.act(visitor.at, .Sound { name: "ui.button.click", volume: 1.0, pitch: 1.0 })
         if slot == 0 { gate.limbo.Guests.act(visitor.at, .Say(ink.parse("§7Still waiting..."))) } else if slot == 1 {
             gate.limbo.Guests.act(visitor.at, .Fill([gate.limbo.Item { name: "barrier", title: .Some(ink.text("Empty")) }]))
         }
     }
+    fn picked(visitor: gate.limbo.Visitor, button: u64) { if button == 0 { gate.limbo.Guests.act(visitor.at, .Say(ink.parse("§7Still waiting..."))) } }
     fn command(visitor: gate.limbo.Visitor, line: str) {
         gate.limbo.Guests.act(visitor.at, match line.trim() {
             "spawn" => .Return,
@@ -70,6 +72,8 @@ layer Room: gate.limbo.Events needs { gate.limbo.Guests, std.Log } {
     }
     fn left(visitor: gate.limbo.Visitor) { std.Log.info("${visitor.name} left") }
 }
+
+priv fn form() -> gate.limbo.Form { gate.limbo.Form { title: ink.text("Menu"), buttons: [ink.text("How long?"), ink.text("Close")] } }
 
 priv fn menu() -> gate.limbo.Window {
     gate.limbo.Window {

@@ -15,6 +15,9 @@ const MAX_QUEUED: u64 = 262144
 priv const MAX_HEARD: u64 = 1000
 /// How many of them may ask for something, such as a window, which costs far more than it takes to ask.
 priv const MAX_WISHES: u64 = 20
+/// Where Floodgate shows forms, and how clients tell which channels they know.
+priv const FORMS: str = "floodgate:form"
+priv const KNOWN_CHANNELS: str = "minecraft:register"
 /// As long as a command can be.
 priv const MAX_COMMAND: u64 = 32767
 priv const HOTBAR: u64 = 36
@@ -48,6 +51,11 @@ struct Session {
     /// The open window, or `0` rows.
     rows: u64 = 0,
     items: Vec<Item> = [],
+    /// The last form: its number, and how many buttons it has until one of them was chosen.
+    form: u16 = 0,
+    buttons: u64 = 0,
+    /// A form for a client that did not say yet that it shows some.
+    early: Option<Form> = .None,
     /// Numbers what the client is told about windows, and its ways back.
     turn: i32 = 1,
     place: i32 = 1,
@@ -255,6 +263,20 @@ priv fn Session.play(mut s: Session, scene: Scene, mut r: gate.proto.wire.Reader
     } else if id == FROM_COMMAND || id == FROM_SIGNED_COMMAND {
         let line = r.str(MAX_COMMAND)?
         if s.wishes_for() { Events.command(s.visitor, line) }
+    } else if id == FROM_PLUGIN {
+        let channel = r.str(MAX_COMMAND)?
+        if channel == KNOWN_CHANNELS {
+            if s.visitor.forms || !std.text.from_utf8_lossy(r.rest()).split("\0").contains(FORMS) { return }
+            s.visitor.forms = true
+            let early = std.mem.replace<Option<Form>>(mut s.early, .None)
+            if move early is .Some(form) { s.ask(form) }
+        } else if channel == FORMS && r.u16()? == s.form {
+            // Nothing if the player closed it. Clients end the number with a line break.
+            let button = std.num.parse_u64(std.text.from_utf8_lossy(r.rest()).trim()) catch { _ => return }
+            if button >= s.buttons { return }
+            s.buttons = 0
+            if s.wishes_for() { Events.picked(s.visitor, button) }
+        }
     } else if id == FROM_SETTINGS {
         let old = s.parts
         s.settings(mut r)?
@@ -313,6 +335,7 @@ fn Session.act(mut s: Session, scene: Scene, move action: Action) {
             gate.proto.wire.put_varint(mut b, WINDOW)
             s.send(b)
         },
+        .Form(form) => if s.visitor.forms { s.ask(form) } else { s.early = .Some(move form) },
         .Sound { name, volume, pitch } => {
             let b = start(SOUND)
             // A sound by its name, without a range of its own.
@@ -329,6 +352,29 @@ fn Session.act(mut s: Session, scene: Scene, move action: Action) {
         .Return => s.send_back(),
         .Kick(_) => {},
     }
+}
+
+/// Shows a form, the way Floodgate does.
+priv fn Session.ask(mut s: Session, form: Form) {
+    s.form = ((s.form.to_u64() + 1) % 65536).to_u16()
+    s.buttons = form.buttons.len()
+    let b = start(PLUGIN)
+    gate.proto.wire.put_str(mut b, FORMS)
+    // The kind that is a list of buttons.
+    b.push_byte(0)
+    b.push_u16_be(s.form)
+    b.push_str("{\"title\":")
+    std.json.push_str(mut b, form.title.to_codes())
+    b.push_str(",\"content\":")
+    std.json.push_str(mut b, form.text.to_codes())
+    b.push_str(",\"buttons\":[")
+    for i in 0..form.buttons.len() {
+        b.push_str(if i == 0 { "{\"text\":" } else { ",{\"text\":" })
+        std.json.push_str(mut b, form.buttons[i].to_codes())
+        b.push_str("}")
+    }
+    b.push_str("]}")
+    s.send(b)
 }
 
 priv fn Session.fill(mut s: Session, scene: Scene, move items: Vec<Item>) {

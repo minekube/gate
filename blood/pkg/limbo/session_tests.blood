@@ -6,6 +6,7 @@ layer Diary: Events needs { Guests } {
     fn joined(v: Visitor) { Guests.act(v.at, .Say(ink.text("joined ${v.name} ${v.id.dashed()} ${v.address}"))) }
     fn used(v: Visitor, slot: u64) { Guests.act(v.at, .Say(ink.text("used $slot"))) }
     fn clicked(v: Visitor, slot: u64) { Guests.act(v.at, .Say(ink.text("clicked $slot"))) }
+    fn picked(v: Visitor, button: u64) { Guests.act(v.at, .Say(ink.text("picked $button"))) }
     fn command(v: Visitor, line: str) { Guests.act(v.at, .Say(ink.text("command ${line.len()} ${line.trim()}"))) }
     fn left(_v: Visitor) {}
 }
@@ -186,6 +187,46 @@ test "what players do in the limbo" {
         assert done() == ["clicked 17", "clicked 0"]
         // Once for all of them, and for both windows.
         assert ids(s.told()) == [WINDOW_ITEMS, WINDOW_ITEMS]
+    }
+}
+
+priv fn plugin(channel: str, data: str) -> std.bytes.Bytes {
+    let b = start(FROM_PLUGIN)
+    gate.proto.wire.put_str(mut b, channel)
+    b.push_str(data)
+    b
+}
+
+priv fn answer(form: u16, button: str) -> std.bytes.Bytes {
+    let b = plugin(FORMS, "")
+    b.push_u16_be(form)
+    b.push_str(button)
+    b
+}
+
+priv fn choice() -> Action { .Form(Form { title: ink.parse("§6A \"menu\""), text: ink.text("x"), buttons: [ink.text("a"), ink.text("b")] }) }
+
+test "clients that show forms get them, and each is answered once" {
+    provide { std.Log.Null, Guests.Live, Diary } {
+        let config = guarded()
+        let scene = Scene.new(config)
+        let s = standing(config, scene)
+        // It waits until the client says that it can.
+        s.act(scene, choice())
+        s.hears(config, scene, [plugin("minecraft:register", "other:form\0floodgate"), answer(0, "0")])
+        assert s.told().is_empty() && !s.visitor.forms
+        s.hears(config, scene, [plugin("minecraft:register", "floodgate:skin\0floodgate:form"), plugin("minecraft:register", "floodgate:form")])
+        assert s.visitor.forms
+        let told = s.told()
+        assert ids(told) == [PLUGIN]
+        let r = gate.proto.wire.Reader.new(told[0].1.view_of())
+        assert r.str(99)? == "floodgate:form" && r.u8()? == 0 && r.u16()? == 1
+        assert std.text.from_utf8_lossy(r.rest()) == r#"{"title":"§6A \"menu\"","content":"x","buttons":[{"text":"a"},{"text":"b"}]}"#
+        // Another form, no button, closed, and then the second button, twice.
+        s.hears(config, scene, [answer(2, "1"), answer(1, "2"), answer(1, ""), answer(1, "1\n"), answer(1, "1\n")])
+        assert done() == ["picked 1"]
+        s.act(scene, choice())
+        assert ids(s.told()) == [PLUGIN]
     }
 }
 
