@@ -127,6 +127,13 @@ type Options struct {
 	Config *config.Config
 	// The event manager to use.
 	// If none is set, no events are sent.
+	//
+	// One that is not from package eventmgr gets wrapped. Subscribe and fire on
+	// Proxy.Event() then, not on the one set here: Shutdown waits only for events
+	// fired there, the priorities of both are not compared, a recovered panic of a
+	// subscriber is not logged, and after UnsubscribeAll on the one set here, new
+	// subscribers of Proxy.Event() get nothing. Set
+	// eventmgr.New(eventmgr.WithLogger(log)) to have a single manager.
 	EventMgr event.Manager
 	// Authenticator to authenticate users in online mode.
 	// If not set, creates a default one.

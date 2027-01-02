@@ -9,7 +9,8 @@ import (
 // shutdownConnectionsTimeout is how long Shutdown waits for client connections to
 // end. Once closed they end at once, so only a transport whose Close hangs or a
 // slow DisconnectEvent handler gets here. It is below the 10 seconds that container
-// runtimes commonly give a process to stop.
+// runtimes commonly give a process to stop. It does not cover disconnecting the
+// players before: that waits for a transport whose Close blocks.
 const shutdownConnectionsTimeout = 5 * time.Second
 
 // openConnections knows the client connections that the proxy handles, so that
