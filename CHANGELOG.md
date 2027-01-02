@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.91.0](https://github.com/minekube/gate/compare/v0.90.1...v0.91.0) (2027-01-02)
+
+
+### Features
+
+* **connect:** tell the tunnel service the newest version that Gate accepts ([#1518](https://github.com/minekube/gate/issues/1518)) ([33695c1](https://github.com/minekube/gate/commit/33695c120c1c4121d019eac67373c52a1dd9627f))
+
 ## [0.90.1](https://github.com/minekube/gate/compare/v0.90.0...v0.90.1) (2027-01-02)
 
 
