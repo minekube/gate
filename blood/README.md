@@ -224,4 +224,6 @@ never tell who a player is. Traces contain names and addresses.
 
 ## License
 
-Apache License 2.0, as Gate. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache License 2.0, as Gate. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The programs also contain parts
+of Blood and AWS-LC. Their licenses are in `gate-blood_VERSION_licenses.txt` of each release, and in the image
+as `/usr/share/doc/gate/licenses.txt`.

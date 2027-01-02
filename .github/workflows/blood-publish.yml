@@ -58,7 +58,7 @@ jobs:
           for file in files/gate-blood_*; do
             name="$(basename "$file")"
             case "$name" in
-              gate-blood_linux_amd64|gate-blood_linux_arm64|gate-blood_darwin_arm64|gate-blood_windows_amd64.exe) ;;
+              gate-blood_linux_amd64|gate-blood_linux_arm64|gate-blood_darwin_arm64|gate-blood_windows_amd64.exe|gate-blood_licenses.txt) ;;
               *) echo "::error::unexpected file $name"; exit 1 ;;
             esac
             name="gate-blood_${version}_${name#gate-blood_}"

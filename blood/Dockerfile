@@ -7,10 +7,12 @@ COPY . .
 # Runs on any CPU. A build for x86-64-v3, Blood's default, is faster but needs AVX2.
 ARG BLOOD_CPU=generic
 RUN BLOOD_CPU=$BLOOD_CPU blood build gate.main -o /gate
+RUN tools/licenses.sh > /licenses.txt
 
 # With Java, which only Geyser's own jar needs.
 FROM eclipse-temurin:25-jre AS jre
 COPY --from=build /gate /usr/local/bin/gate
+COPY --from=build /licenses.txt /usr/share/doc/gate/licenses.txt
 ENV XDG_CACHE_HOME=/var/cache/gate
 VOLUME ["/var/cache/gate"]
 ENTRYPOINT ["gate"]
@@ -19,6 +21,7 @@ ENTRYPOINT ["gate"]
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=build /gate /usr/local/bin/gate
+COPY --from=build /licenses.txt /usr/share/doc/gate/licenses.txt
 ENV XDG_CACHE_HOME=/var/cache/gate
 VOLUME ["/var/cache/gate"]
 ENTRYPOINT ["gate"]
