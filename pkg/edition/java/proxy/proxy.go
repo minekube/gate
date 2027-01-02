@@ -38,6 +38,7 @@ import (
 	"go.minekube.com/gate/pkg/internal/reload"
 	connectiontelemetry "go.minekube.com/gate/pkg/telemetry/connection"
 	"go.minekube.com/gate/pkg/util/errs"
+	"go.minekube.com/gate/pkg/util/eventmgr"
 	"go.minekube.com/gate/pkg/util/netutil"
 	"go.minekube.com/gate/pkg/util/uuid"
 	"go.minekube.com/gate/pkg/util/validation"
@@ -62,6 +63,8 @@ type Proxy struct {
 	startCtx    context.Context
 	cancelStart context.CancelFunc
 	started     bool
+
+	openConns openConnections // client connections being handled
 
 	muS           sync.RWMutex                 // Protects following fields
 	servers       map[string]*registeredServer // registered backend servers: by lower case names
@@ -124,6 +127,13 @@ type Options struct {
 	Config *config.Config
 	// The event manager to use.
 	// If none is set, no events are sent.
+	//
+	// One that is not from package eventmgr gets wrapped. Subscribe and fire on
+	// Proxy.Event() then, not on the one set here: Shutdown waits only for events
+	// fired there, the priorities of both are not compared, a recovered panic of a
+	// subscriber is not logged, and after UnsubscribeAll on the one set here, new
+	// subscribers of Proxy.Event() get nothing. Set
+	// eventmgr.New(eventmgr.WithLogger(log)) to have a single manager.
 	EventMgr event.Manager
 	// Authenticator to authenticate users in online mode.
 	// If not set, creates a default one.
@@ -135,10 +145,9 @@ func New(options Options) (p *Proxy, err error) {
 	if options.Config == nil {
 		return nil, errs.ErrMissingConfig
 	}
-	eventMgr := options.EventMgr
-	if eventMgr == nil {
-		eventMgr = event.Nop
-	}
+	// Shutdown waits for event handlers while first events may still start, which
+	// not every event manager allows.
+	eventMgr := eventmgr.Safe(options.EventMgr)
 	authn := options.Authenticator
 	if authn == nil {
 		opts := auth.Options{
@@ -218,6 +227,7 @@ func (p *Proxy) Start(ctx context.Context) error {
 	defer span.End()
 
 	p.started = true
+	p.openConns.start()
 	now := time.Now()
 	p.startTime.Store(&now)
 	p.log = logr.FromContextOrDiscard(ctx)
@@ -361,7 +371,8 @@ func cloneLiteConfig(cfg liteconfig.Config) (liteconfig.Config, error) {
 //
 // It first stops listening for new connections, disconnects
 // all existing connections with the given reason (nil = blank reason)
-// and waits for all event subscribers to finish.
+// and waits for all event subscribers to finish, including those
+// of players who were already leaving.
 func (p *Proxy) Shutdown(reason component.Component) {
 	p.closeMu.Lock()
 	defer p.closeMu.Unlock()
@@ -370,6 +381,7 @@ func (p *Proxy) Shutdown(reason component.Component) {
 	}
 	p.started = false
 	p.cancelStart()
+	p.openConns.stop()
 
 	p.log.Info("shutting down the proxy...")
 	shutdownTime := time.Now()
@@ -395,6 +407,13 @@ func (p *Proxy) Shutdown(reason component.Component) {
 	disconnectTime := time.Now()
 	p.DisconnectAll(reason)
 	p.log.Info("disconnected all players.", "time", time.Since(disconnectTime).String())
+
+	// What is left are connections without a player and players who were already
+	// leaving. Their last events must start before waiting for the handlers.
+	if left := p.openConns.closeAndWait(shutdownConnectionsTimeout); left != 0 {
+		p.log.Info("some connections did not end in time, going on without them",
+			"connections", left, "timeout", shutdownConnectionsTimeout.String())
+	}
 
 	p.log.Info("waiting for all event handlers to complete...")
 	p.event.Fire(&ShutdownEvent{})
@@ -811,6 +830,13 @@ func (p *Proxy) HandleLoopbackConn(ctx context.Context, raw net.Conn) {
 }
 
 func (p *Proxy) handleConn(ctx context.Context, raw net.Conn) {
+	open := p.openConns.add(raw)
+	if open == nil { // shutting down
+		_ = raw.Close()
+		return
+	}
+	defer open.done()
+
 	ctx, observation := connectiontelemetry.Start(ctx, p.connectionObservations)
 	// Attach before any RemoteAddr call. For PROXY protocol connections that
 	// first address lookup consumes the v1/v2 header, so this is the only point
@@ -861,6 +887,7 @@ func (p *Proxy) handleConn(ctx context.Context, raw net.Conn) {
 		p.config().Compression.Level,
 		limiter,
 	)
+	open.setCloser(conn)
 	conn.SetActiveSessionHandler(state.Handshake, newHandshakeSessionHandler(conn, &sessionHandlerDeps{
 		proxy:          p,
 		registrar:      p,
