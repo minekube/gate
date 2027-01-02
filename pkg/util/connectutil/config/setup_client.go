@@ -18,12 +18,15 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"go.minekube.com/gate/pkg/edition/java/config"
 	"go.minekube.com/gate/pkg/edition/java/profile"
+	"go.minekube.com/gate/pkg/edition/java/proto/version"
 	"go.minekube.com/gate/pkg/edition/java/proxy"
 	"go.minekube.com/gate/pkg/runtime/process"
 	"go.minekube.com/gate/pkg/util/connectutil"
 	"go.minekube.com/gate/pkg/util/connectutil/config/internal/bedrockidentity"
 	"go.minekube.com/gate/pkg/util/uuid"
+	gateversion "go.minekube.com/gate/pkg/version"
 )
 
 const mdOfflineMode = connect.MDEndpoint + "-offline-mode"
@@ -60,6 +63,7 @@ func connectClientWithIdentity(c Config, connHandler ConnHandler, identity *iden
 		ph := proposalHandler{
 			localAddr:          nil,
 			connHandler:        connHandler.HandleConn,
+			isLite:             isLite(connHandler),
 			enforcePassthrough: c.EnforcePassthrough,
 			principal:          principal,
 			identity:           identity,
@@ -142,6 +146,7 @@ func connectClientWithIdentity(c Config, connHandler ConnHandler, identity *iden
 type proposalHandler struct {
 	localAddr          net.Addr
 	connHandler        func(net.Conn) // Called in parallel when a new tunnel connection is successfully established.
+	isLite             func() bool    // Whether connections are only passed on.
 	enforcePassthrough bool
 	principal          *principalVerifier
 	identity           *identityVerifier
@@ -164,6 +169,29 @@ func (h *proposalHandler) handle(ctx context.Context, proposal connect.SessionPr
 		defer cancel()
 		_ = proposal.Reject(rejectCtx, status.FromContextError(err).Proto())
 	}
+}
+
+// versionHeader tells the tunnel service what accepts the players here, with the same
+// headers as the Connect plugin. As for other proxies, the Minecraft version is the newest
+// one that Gate accepts, so that only newer clients have to be translated, and the servers
+// behind Gate can have any version.
+//
+// In Lite mode the version depends on the server that a player is passed on to.
+func (h *proposalHandler) versionHeader() http.Header {
+	header := http.Header{
+		connect.MDPrefix + "version":  {gateversion.String()},
+		connect.MDPrefix + "platform": {"gate"},
+	}
+	if h.isLite == nil || !h.isLite() {
+		header[connect.MDPrefix+"mcversion"] = []string{version.MaximumVersion.LastName()}
+	}
+	return header
+}
+
+// isLite returns whether the proxy that gets the connections is in Lite mode at the moment.
+func isLite(connHandler ConnHandler) func() bool {
+	p, ok := connHandler.(interface{ Config() config.Config })
+	return func() bool { return ok && p.Config().Lite.Enabled }
 }
 
 type tunnelCreator struct {
@@ -259,7 +287,7 @@ func (t *tunnelCreator) handle(ctx context.Context, proposal connect.SessionProp
 	tunnel, err := ws.ClientOptions{
 		URL:         tunnelSvcAddr,
 		DialContext: dialCtx,
-		DialOptions: websocket.DialOptions{},
+		DialOptions: websocket.DialOptions{HTTPHeader: t.versionHeader()},
 		Handshake: func(ctx context.Context, res *http.Response) (context.Context, error) {
 			log.Info("tunnel connected")
 			return ctx, nil
