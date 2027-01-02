@@ -1,7 +1,7 @@
 FROM debian:bookworm-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang-19 curl git
 ENV PATH=/usr/lib/llvm-19/bin:/root/.blood/bin:$PATH
-RUN curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+RUN curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.30
 WORKDIR /src
 COPY . .
 # Runs on any CPU. A build for x86-64-v3, Blood's default, is faster but needs AVX2.

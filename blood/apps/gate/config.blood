@@ -161,7 +161,7 @@ priv fn document(text: str) -> yaml.Doc fails { BadConfig } {
     // JSON is read as JSON first, since YAML reads some of its escapes in another way.
     let json: Option<std.json.Value> = try std.json.Value.parse(text)
     let source = if json is .Some(v) { v.encode() } else { text.clone() }
-    let doc = yaml.Doc.parse_all_with(source, yaml.Options { allow_duplicate_keys: false }) catch { e => fail BadConfig { why: "line ${e.line}: ${e.msg}" } }
+    let doc = yaml.Doc.parse(source, yaml.Options { allow_duplicate_keys: false, documents: .Stream }) catch { e => fail BadConfig { why: "line ${e.line}: ${e.msg}" } }
     if yaml.Doc.root_id(doc) is .Some(root) { if !yaml.Doc.is_null(doc, root) { return doc } }
     document("{}")?
 }
