@@ -124,7 +124,7 @@ jobs:
       - run: blood build gate.main -o gate-blood_windows_amd64.exe
       - run: blood build lobby.main -o lobby.exe
       - run: ./gate-blood_windows_amd64.exe --version
-      # Without the suites ext, which builds in Bash, and download, whose made-up program is a shell script.
+      # Without the suites ext and limbo, which build in Bash, and download, whose made-up program is a shell script.
       - shell: bash
         env:
           LIMIT: 400

@@ -144,6 +144,7 @@ The proxy refuses a config for the same mistakes as Gate. Two things differ: `ve
 | `gate.via` | Runs Vivianite or vialite in front of the servers, to translate versions |
 | `gate.native` | Finds, downloads and runs native programs next to the proxy |
 | `gate.connect` | Players through the tunnels of a Connect network, or such a network of your own |
+| `gate.limbo` | A small server without a world, where players wait or choose where to go. Works without the proxy |
 
 `apps/gate` puts them together into the stock proxy. `apps/lobby` is an example of your own: about
 90 lines with a greeting, a boss bar, commands, resource packs, transfers and a cookie. It listens on
@@ -188,6 +189,48 @@ not block. A parameter marked `mut` is yours to change.
 `tests/ext` uses nearly all of them in one small proxy. Code before `Players.stop()` and after `run` runs
 at shutdown.
 
+### A limbo of your own
+
+A limbo is a server on which nothing happens. Players stand on an invisible floor, and you can give them
+items to use, chest windows to click in, forms on Bedrock, messages and sounds. It is made for waiting
+rooms and menus: with 100 waiting players it takes about 5 MB of memory on Linux and hardly any CPU.
+Only this Gate has it, the one in Go does not.
+
+`apps/limbo` is an example. Together with `apps/lobby` it is a network with a waiting room:
+
+```sh
+blood build limbo.main -o limbo
+./limbo &
+./lobby
+```
+
+A limbo of your own is a `gate.limbo.Config` and a layer with the hooks `ready`, `joined`, `used`,
+`clicked`, `picked`, `command` and `left`. `gate.limbo.Guests` acts on players from hooks and from your own tasks:
+
+```blood
+layer Room: gate.limbo.Events needs { gate.limbo.Guests } {
+    fn ready() {}
+    fn joined(visitor: gate.limbo.Visitor) {
+        gate.limbo.Guests.act(visitor.at, .Hotbar([gate.limbo.Item { name: "compass", title: .Some(ink.text("Menu")) }]))
+    }
+    fn used(visitor: gate.limbo.Visitor, _slot: u64) { gate.limbo.Guests.act(visitor.at, .Open(menu())) }
+    fn clicked(visitor: gate.limbo.Visitor, _slot: u64) { gate.limbo.Guests.act(visitor.at, .Close) }
+    fn picked(_visitor: gate.limbo.Visitor, _button: u64) {}
+    fn command(_visitor: gate.limbo.Visitor, _line: str) {}
+    fn left(_visitor: gate.limbo.Visitor) {}
+}
+```
+
+- `gate.limbo.run` serves until `Guests.stop`. Run it in a program of its own, or in a task next to
+  `gate.proxy.run`.
+- It speaks Minecraft 1.21.11 only. Turn on `via` in the proxy for players with other versions.
+- **Only the proxy may reach it**, because it asks nobody who a player is. Let it listen on `127.0.0.1`,
+  and on a machine with other users set `secret`, too, and `bungeeguard` forwarding in the proxy.
+- A player with `visitor.forms` can get an `Action.Form`, a list of buttons. On a touch screen it takes one
+  tap where a window takes two. Geyser and Geyserite with Floodgate show them to players from Bedrock. It is
+  no proof that somebody comes from Bedrock, as a modified Java client can say that it shows forms, too.
+- Players do not see each other, and what they write in chat is ignored.
+
 ## Watch it from outside
 
 The API and the health check take calls over gRPC, gRPC-Web and Connect, also compressed with gzip, so
@@ -215,6 +258,9 @@ never tell who a player is. Traces contain names and addresses.
 
 - **A new Minecraft version:** add it to [`tools/protocol.txt`](tools/protocol.txt), which explains its
   format, and run `python3 tools/gen_protocol.py`. Packets whose content changed are in `pkg/proto`.
+- **The version of a limbo:** `pkg/limbo/data.blood` comes from Mojang's server of that version.
+  [`tools/limbo/gen.mjs`](tools/limbo/gen.mjs) makes it from the reports that the server writes and from
+  the registries that it sends, which `tools/limbo/record.mjs` records.
 - **The API:** `pkg/api/gate_service.proto` describes it, for making clients. The server side is
   written by hand in `pkg/api`, so change both.
 - **End-to-end tests:** `tests/e2e/run.sh` plays whole sessions with bots, also on real Paper servers.

@@ -6,3 +6,11 @@ derivative work: its source was rewritten in Blood and modified from
 upstream commit 06a12ca27e2c0e1d061e6280f470f8154d3f9d64. config.yml,
 pkg/api/gate_service.proto and the packet ids in tools/protocol.txt were taken
 from it and modified.
+
+pkg/limbo/data.blood contains packet ids, item names and the registries and
+tags that Mojang's Minecraft server 1.21.11 reports and sends to every client,
+which clients need to join. tools/limbo makes the file from an unmodified
+server. No code of Minecraft is part of this project, which is not affiliated
+with Mojang or Microsoft. Formats of packets in pkg/limbo were read from
+Minestom (https://github.com/Minestom/Minestom), licensed under the Apache
+License 2.0.

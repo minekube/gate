@@ -1,0 +1,432 @@
+/// One player: what they send, and what they get for it.
+namespace gate.limbo
+
+priv const SECOND: u64 = 1_000_000_000
+priv const ASK_EVERY: u64 = 10 * SECOND
+/// How long a client may take to answer that it is there. One that does not read never answers, no matter
+/// what it sends, and until then its data waits in the system, which may take megabytes.
+priv const ANSWER_IN: u64 = 20 * SECOND
+/// How long a client may take to join or to ask for the status.
+priv const PATIENCE: u64 = 30 * SECOND
+/// How many seconds a client has to take its last packets.
+priv const FAREWELL: u64 = 5
+/// What a client may send before it is a whole packet, and what may wait for a slow one. The most a
+/// client gets at once is the registries, half of that.
+priv const MAX_WAITING: u64 = 65536
+const MAX_QUEUED: u64 = 262144
+/// Packets a client may send between two ticks. One that catches up after a pause sends hundreds.
+priv const MAX_HEARD: u64 = 1000
+/// How many of them may ask for something, such as a window, which costs far more than it takes to ask.
+priv const MAX_WISHES: u64 = 20
+/// Where Floodgate shows forms, and how clients tell which channels they know.
+priv const FORMS: str = "floodgate:form"
+priv const KNOWN_CHANNELS: str = "minecraft:register"
+/// As long as a command can be.
+priv const MAX_COMMAND: u64 = 32767
+priv const HOTBAR: u64 = 36
+priv const INVENTORY: u64 = 46
+
+@derive(Copy, Eq)
+enum Stage { Handshake, Status, Login, LoginEnd, Packs, ConfigEnd, Play }
+
+struct Session {
+    visitor: Visitor = Visitor {},
+    stage: Stage = Stage.Handshake,
+    rx: gate.proto.frame.Decoder = gate.proto.frame.Decoder.new(MAX_WAITING),
+    tx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    sent: u64 = 0,
+    /// Nothing more is read, and the socket closes once `tx` is out.
+    closing: bool = false,
+    /// Ticks since then.
+    closed: u64 = 0,
+    /// When the client came, and when it was last asked whether it is there.
+    since: u64 = 0,
+    asked: u64 = 0,
+    /// What it has to answer, or `0` once it did.
+    question: i64 = 0,
+    /// Packets since the last tick.
+    heard: u64 = 0,
+    wishes: u64 = 0,
+    /// The player's skin as the proxy tells it, and which parts of it the client wants to see.
+    skin: Option<Skin> = .None,
+    parts: u8 = 0,
+    hotbar: Vec<Item> = [],
+    held: u64 = 0,
+    /// The open window, or `0` rows.
+    rows: u64 = 0,
+    items: Vec<Item> = [],
+    /// The last form: its number, and how many buttons it has until one of them was chosen.
+    form: Option<u16> = .None,
+    buttons: u64 = 0,
+    /// A form for a client that did not say yet that it shows some.
+    early: Option<Form> = .None,
+    /// Numbers what the client is told about windows, and its ways back.
+    turn: i32 = 1,
+    place: i32 = 1,
+    /// The client was sent back and has not answered yet.
+    returning: bool = true,
+    /// The client has the floor.
+    standing: bool = false,
+    /// The client moved items, which it has to be told did not happen.
+    stale: bool = false,
+}
+
+struct Skin { value: str, signature: Option<str> = .None }
+
+fn Session.playing(s: Session) -> bool { s.stage == .Play }
+fn Session.queued(s: Session) -> u64 { s.tx.len() - s.sent }
+
+priv fn Session.send(mut s: Session, packet: std.bytes.Bytes) { finish(mut s.tx, packet) }
+
+/// Handles everything that has arrived.
+fn Session.hear(mut s: Session, config: Config, scene: Scene, now: u64) needs { Events, Guests, std.Log } {
+    while !s.closing {
+        match (try s.rx.next()) {
+            .Ok(.Some(packet)) => {
+                s.heard += 1
+                if s.heard > MAX_HEARD {
+                    std.Log.info("a client sent more than $MAX_HEARD packets in a second")
+                    s.kick(ink.text("Too many packets"))
+                    break
+                }
+                let r = gate.proto.wire.Reader.new(packet.view_of())
+                if (try s.packet(config, scene, mut r, now)) is .Err(e) {
+                    std.Log.info("a client sent a broken packet: $e")
+                    s.closing = true
+                }
+            },
+            .Ok(.None) => break,
+            .Err(e) => {
+                std.Log.info("a client sent a broken frame: $e")
+                s.closing = true
+            },
+        }
+    }
+    if s.rx.pending().len() > MAX_WAITING { s.closing = true }
+    // What is left over waits for the next second, when clients say something again.
+    if s.stale && !s.closing && s.wishes_for() {
+        s.stale = false
+        s.show(scene)
+    }
+}
+
+priv fn Session.packet(mut s: Session, config: Config, scene: Scene, mut r: gate.proto.wire.Reader, now: u64) needs { Events, Guests } fails { gate.proto.wire.Error } {
+    let id = r.varint()?
+    match s.stage {
+        .Handshake => {
+            if id != 0 { fail .BadLength }
+            let h = gate.proto.login.Handshake.decode(mut r)?
+            if h.next == 1 { s.stage = .Status; return }
+            if h.protocol != PROTOCOL {
+                s.stage = .Login
+                s.kick(ink.text("This server speaks Minecraft $VERSION."))
+                return
+            }
+            s.stage = .Login
+            if config.forwarding && !s.forwarded(h.host, config.secret) { s.kick(ink.text("Join through the proxy.")) }
+        },
+        .Status => s.status(config, mut r, id)?,
+        .Login => {
+            if id != ON_START { return }
+            let hello = gate.proto.login.Start.decode(mut r, PROTOCOL)?
+            s.visitor.name = hello.name.clone()
+            if s.visitor.id.is_nil() { s.visitor.id = if hello.id.is_nil() { gate.proto.wire.Uuid.offline(hello.name) } else { hello.id } }
+            if Guests.count() >= config.max_players {
+                s.kick(ink.text("The server is full."))
+                return
+            }
+            let b = start(LOGIN_FINISHED)
+            gate.proto.wire.put_uuid(mut b, s.visitor.id)
+            gate.proto.wire.put_str(mut b, s.visitor.name)
+            gate.proto.wire.put_len(mut b, 0)
+            s.send(b)
+            s.stage = .LoginEnd
+        },
+        .LoginEnd => {
+            if id != ON_ACKNOWLEDGED { return }
+            s.tx.push_bytes(scene.hello.view_of())
+            s.stage = .Packs
+        },
+        .Packs => {
+            if id == ON_SETTINGS { s.settings(mut r)? }
+            if id != ON_PACKS { return }
+            s.tx.push_bytes((if knows(mut r)? { scene.known } else { scene.registries }).view_of())
+            s.send(start(CONFIG_FINISH))
+            s.stage = .ConfigEnd
+        },
+        .ConfigEnd => {
+            if id == ON_SETTINGS { s.settings(mut r)? }
+            if id != ON_FINISHED { return }
+            s.stage = .Play
+            s.asked = now
+            s.tx.push_bytes(scene.world.view_of())
+            s.send(listed(s.visitor, s.skin))
+            s.send(body(s.parts))
+            Events.joined(s.visitor)
+        },
+        .Play => s.play(scene, mut r, id)?,
+    }
+}
+
+/// Whether the client has the data of this version.
+priv fn knows(mut r: gate.proto.wire.Reader) -> bool fails { gate.proto.wire.Error } {
+    let n = r.varint()?
+    if n < 0 || n > 64 { fail .BadLength }
+    let found = false
+    for _ in 0..n {
+        let pack = [r.str(MAX_COMMAND)?, r.str(MAX_COMMAND)?, r.str(MAX_COMMAND)?]
+        found = found || (pack[0] == "minecraft" && pack[1] == "core" && pack[2] == VERSION)
+    }
+    found
+}
+
+/// Takes over what BungeeCord's forwarding adds to the host: the player's address, id and skin.
+/// Answers whether the `secret` is there, too, if there is one.
+priv fn Session.forwarded(mut s: Session, host: str, secret: str) -> bool {
+    let parts = host.split("\0")
+    if parts.len() < 3 { return secret.is_empty() }
+    s.visitor.address = parts[1].clone()
+    s.visitor.id = gate.proto.wire.Uuid.parse(parts[2]) ?? gate.proto.wire.Uuid {}
+    let known = secret.is_empty()
+    if parts.len() < 4 { return known }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(parts[3])
+    let .Some(properties) = parsed else { return known }
+    for i in 0..properties.len() {
+        let .Some(p) = properties.at_view(i) else { break }
+        let .Some(value) = text(p, "value") else { continue }
+        match text(p, "name") ?? "" {
+            "bungeeguard-token" => if std.crypto.ct_eq(std.bytes.of_str(value).view_of(), std.bytes.of_str(secret).view_of()) { known = true },
+            "textures" => s.skin = .Some(Skin { value: move value, signature: text(p, "signature") }),
+            _ => {},
+        }
+    }
+    known
+}
+
+priv fn text(v: std.json.Value, name: str) -> Option<str> { if v.get_view(name) is .Some(x) { x.as_str() } else { .None } }
+
+/// The client's settings, of which only the parts of the skin matter.
+priv fn Session.settings(mut s: Session, mut r: gate.proto.wire.Reader) fails { gate.proto.wire.Error } {
+    let _ = r.str(16)?
+    let _ = r.u8()?
+    let _ = r.varint()?
+    let _ = r.bool()?
+    s.parts = r.u8()?
+}
+
+priv fn Session.status(mut s: Session, config: Config, mut r: gate.proto.wire.Reader, id: i32) needs { Guests } fails { gate.proto.wire.Error } {
+    let b = start(id)
+    if id == 0 {
+        gate.proto.wire.put_str(mut b, "{\"version\":{\"name\":\"$VERSION\",\"protocol\":$PROTOCOL},\"players\":{\"max\":${config.max_players},\"online\":${Guests.count()}},\"description\":{\"text\":\"\"}}")
+    } else if id == 1 { b.push_u64_be(r.i64()?.to_u64()) } else { return }
+    s.send(b)
+}
+
+/// Whether the client may still ask for something in this second. The rest of a flood is dropped.
+priv fn Session.wishes_for(mut s: Session) -> bool {
+    s.wishes += 1
+    s.wishes <= MAX_WISHES
+}
+
+priv fn Session.play(mut s: Session, scene: Scene, mut r: gate.proto.wire.Reader, id: i32) needs { Events } fails { gate.proto.wire.Error } {
+    if id == FROM_MOVE || id == FROM_MOVE_LOOK {
+        let x = std.f64.from_bits(r.i64()?.to_u64())
+        let y = std.f64.from_bits(r.i64()?.to_u64())
+        let z = std.f64.from_bits(r.i64()?.to_u64())
+        let near = (x - X).abs() < LEASH && (z - Z).abs() < LEASH && (y - (FLOOR + 1).to_f64()).abs() < LEASH
+        if !near && !s.returning { s.send_back() }
+    } else if id == FROM_TELEPORT {
+        if !s.standing {
+            // Clients answer a batch of chunks at once, from another thread than the one that
+            // takes them into the world. Sent before they are there, it makes them disconnect.
+            s.standing = true
+            s.tx.push_bytes(scene.floor.view_of())
+        }
+        if r.varint()? == s.place { s.returning = false }
+    } else if id == FROM_HELD {
+        s.held = r.u16()?.to_u64() % 9
+    } else if id == FROM_USE {
+        // The other hand is always empty.
+        if r.varint()? == 0 && s.held < s.hotbar.len() && s.wishes_for() { Events.used(s.visitor, s.held) }
+    } else if id == FROM_CLICK {
+        let window = r.varint()?
+        let _ = r.varint()?
+        let slot = r.u16()?.to_u64()
+        let _ = r.u8()?
+        let mode = r.varint()?
+        s.stale = true
+        // Single clicks and those with shift. Dragging and the keys for other slots do nothing.
+        if window == WINDOW && slot < s.rows * 9 && mode <= 1 && s.wishes_for() { Events.clicked(s.visitor, slot) }
+    } else if id == FROM_CLOSE {
+        s.rows = 0
+        s.items = []
+    } else if id == FROM_ACTION {
+        // Dropped items and those put into the other hand come back.
+        if r.varint()? >= 3 { s.stale = true }
+    } else if id == FROM_COMMAND || id == FROM_SIGNED_COMMAND {
+        let line = r.str(MAX_COMMAND)?
+        if s.wishes_for() { Events.command(s.visitor, line) }
+    } else if id == FROM_PLUGIN {
+        let channel = r.str(MAX_COMMAND)?
+        if channel == KNOWN_CHANNELS {
+            if s.visitor.forms || !std.text.from_utf8_lossy(r.rest()).split("\0").contains(FORMS) { return }
+            s.visitor.forms = true
+            let early = std.mem.replace<Option<Form>>(mut s.early, .None)
+            if move early is .Some(form) { s.ask(form) }
+        } else if channel == FORMS && s.form == .Some(r.u16()?) {
+            // Nothing if the player closed it. Clients end the number with a line break.
+            let button = std.num.parse_u64(std.text.from_utf8_lossy(r.rest()).trim()) catch { _ => return }
+            if button >= s.buttons { return }
+            s.buttons = 0
+            if s.wishes_for() { Events.picked(s.visitor, button) }
+        }
+    } else if id == FROM_KEEP_ALIVE {
+        if r.i64()? == s.question { s.question = 0 }
+    } else if id == FROM_SETTINGS {
+        let old = s.parts
+        s.settings(mut r)?
+        if s.parts != old { s.send(body(s.parts)) }
+    }
+}
+
+priv fn Session.send_back(mut s: Session) {
+    s.place += 1
+    s.returning = true
+    s.send(position(s.place))
+}
+
+/// Tells the client what is in its windows.
+priv fn Session.show(mut s: Session, scene: Scene) {
+    s.turn += 1
+    s.send(scene.contents(0, s.turn, INVENTORY, [], HOTBAR, s.hotbar))
+    if s.rows > 0 { s.show_window(scene) }
+}
+
+/// A window has its own slots, then 27 of the player's, then the hotbar.
+priv fn Session.show_window(mut s: Session, scene: Scene) {
+    let own = s.rows * 9
+    s.send(scene.contents(WINDOW, s.turn, own + HOTBAR, s.items, own + 27, s.hotbar))
+}
+
+fn Session.act(mut s: Session, scene: Scene, move action: Action) {
+    if s.closing { return }
+    if action is .Kick(reason) { s.kick(reason); return }
+    if !s.playing() { return }
+    match move action {
+        .Say(text) => {
+            let b = start(SYSTEM_CHAT)
+            text.encode(mut b, PROTOCOL)
+            gate.proto.wire.put_bool(mut b, false)
+            s.send(b)
+        },
+        .Hotbar(items) => {
+            s.hotbar = move items
+            s.show(scene)
+        },
+        .Open(window) => {
+            s.rows = std.num.clamp(window.rows, 1, 6)
+            let b = start(OPEN_WINDOW)
+            gate.proto.wire.put_varint(mut b, WINDOW)
+            gate.proto.wire.put_varint(mut b, ROWS_1 + s.rows.to_i32() - 1)
+            window.title.encode(mut b, PROTOCOL)
+            s.send(b)
+            s.fill(scene, window.items.clone())
+        },
+        .Fill(items) => if s.rows > 0 { s.fill(scene, move items) },
+        .Close => if s.rows > 0 {
+            s.rows = 0
+            s.items = []
+            let b = start(CLOSE_WINDOW)
+            gate.proto.wire.put_varint(mut b, WINDOW)
+            s.send(b)
+        },
+        .Form(form) => if s.visitor.forms { s.ask(form) } else { s.early = .Some(move form) },
+        .Sound { name, volume, pitch } => {
+            let b = start(SOUND)
+            // A sound by its name, without a range of its own.
+            gate.proto.wire.put_varint(mut b, 0)
+            gate.proto.wire.put_str(mut b, "minecraft:$name")
+            gate.proto.wire.put_bool(mut b, false)
+            gate.proto.wire.put_varint(mut b, 0)
+            for x in [X.to_i32(), FLOOR + 1, Z.to_i32()] { b.push_u32_be((x * 8).to_u32()) }
+            put_f32(mut b, volume)
+            put_f32(mut b, pitch)
+            b.push_u64_be(0)
+            s.send(b)
+        },
+        .Return => s.send_back(),
+        .Kick(_) => {},
+    }
+}
+
+/// Shows a form, the way Floodgate does.
+priv fn Session.ask(mut s: Session, form: Form) {
+    // The player may still have a form of the server before open, and servers with Floodgate count from 0.
+    // So that an answer to it is not taken for one to this form, the first number is from the nanoseconds
+    // of a clock. Numbers from 0x8000 are for Floodgate on a proxy.
+    let id = ((if s.form is .Some(last) { last.to_u64() } else { s.since }) + 1) % 0x8000
+    s.form = .Some(id.to_u16())
+    s.buttons = form.buttons.len()
+    let b = start(PLUGIN)
+    gate.proto.wire.put_str(mut b, FORMS)
+    // The kind that is a list of buttons.
+    b.push_byte(0)
+    b.push_u16_be(id.to_u16())
+    b.push_str("{\"title\":")
+    std.json.push_str(mut b, form.title.to_codes())
+    b.push_str(",\"content\":")
+    std.json.push_str(mut b, form.text.to_codes())
+    b.push_str(",\"buttons\":[")
+    for i in 0..form.buttons.len() {
+        b.push_str(if i == 0 { "{\"text\":" } else { ",{\"text\":" })
+        std.json.push_str(mut b, form.buttons[i].to_codes())
+        b.push_str("}")
+    }
+    b.push_str("]}")
+    s.send(b)
+}
+
+priv fn Session.fill(mut s: Session, scene: Scene, move items: Vec<Item>) {
+    s.items = move items
+    s.turn += 1
+    s.show_window(scene)
+}
+
+fn Session.kick(mut s: Session, reason: ink.Text) {
+    if s.closing { return }
+    match s.stage {
+        .Login | .LoginEnd => {
+            let b = start(LOGIN_DISCONNECT)
+            // Before the configuration, texts are JSON.
+            reason.encode(mut b, gate.proto.ids.MIN)
+            s.send(b)
+        },
+        .Packs | .ConfigEnd | .Play => {
+            let b = start(if s.playing() { DISCONNECT } else { CONFIG_DISCONNECT })
+            reason.encode(mut b, PROTOCOL)
+            s.send(b)
+        },
+        _ => {},
+    }
+    s.closing = true
+}
+
+/// Once a second: asks clients whether they are still there. Answers whether to give up on this one.
+fn Session.tick(mut s: Session, now: u64) -> bool {
+    if s.closing {
+        s.closed += 1
+        return s.closed > FAREWELL
+    }
+    s.heard = 0
+    s.wishes = 0
+    if (if s.playing() { s.question != 0 && now - s.asked >= ANSWER_IN } else { now - s.since >= PATIENCE }) { s.kick(ink.text("Timed out")) }
+    if s.playing() && s.question == 0 && now - s.asked >= ASK_EVERY {
+        s.asked = now
+        // Hard to guess, and it fits into 32 bits in case something on the way has no more.
+        s.question = (now % 0x7fff_ffff).to_i64() + 1
+        let b = start(KEEP_ALIVE)
+        b.push_u64_be(s.question.to_u64())
+        s.send(b)
+    }
+    false
+}

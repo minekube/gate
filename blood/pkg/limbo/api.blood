@@ -1,0 +1,150 @@
+/// What a limbo shows its players, and what they do.
+namespace gate.limbo
+
+pub struct Config {
+    /// Only a proxy may reach this address: the limbo asks nobody who a player is.
+    pub bind: str = "127.0.0.1:25570",
+    /// Believes the addresses and ids of BungeeCord's forwarding. Without it, a player's id is the
+    /// one in the login packet.
+    pub forwarding: bool = false,
+    /// With `forwarding`, lets only those in whom the proxy sends with this BungeeGuard token.
+    pub secret: str = "",
+    pub brand: str = "limbo",
+    /// The time of day, which stands still.
+    pub time: i64 = 6000,
+    /// The commands clients suggest. They arrive at `Events.command`.
+    pub commands: Vec<str> = [],
+    pub max_players: u64 = 2000,
+}
+
+/// Names a visit. A player who comes again has another one.
+@derive(Copy, Eq, Hash)
+pub struct Visit { priv slot: u64 = 0, priv turn: u64 = 0 }
+
+pub struct Visitor {
+    pub at: Visit = Visit {},
+    pub id: gate.proto.wire.Uuid = gate.proto.wire.Uuid {},
+    pub name: str = "",
+    pub address: str = "",
+    /// Whether the client shows an `Action.Form`. It says so a moment after the player joined, and a
+    /// modified client can say so, too: this is no proof that the player comes from Bedrock.
+    pub forms: bool = false,
+}
+
+/// Some of one item. `name` is the item's, such as `ender_pearl`.
+@derive(Eq)
+pub struct Item {
+    pub name: str = "air",
+    pub count: i32 = 1,
+    pub title: Option<ink.Text> = .None,
+    pub lore: Vec<ink.Text> = [],
+    pub shiny: bool = false,
+}
+
+/// A chest with one to six rows of nine items. Missing items are empty.
+pub struct Window { pub title: ink.Text, pub rows: u64 = 6, pub items: Vec<Item> = [] }
+
+/// A list of buttons, which clients of the Bedrock edition show over everything else.
+pub struct Form { pub title: ink.Text, pub text: ink.Text = ink.text(""), pub buttons: Vec<ink.Text> = [] }
+
+pub enum Action {
+    Say(ink.Text),
+    /// Puts items into the hotbar, from the left.
+    Hotbar(Vec<Item>),
+    /// Opens a window in place of the one that is open.
+    Open(Window),
+    /// Changes the items of the open window. Does nothing when the player closed it.
+    Fill(Vec<Item>),
+    Close,
+    /// Shows a form in place of the one before, to a player whose client has `forms`: those who come
+    /// from Bedrock through Geyser or Geyserite, with Floodgate. For others it does nothing.
+    Form(Form),
+    /// Plays a sound, such as `ui.button.click`, at the player.
+    Sound { name: str, volume: f32, pitch: f32 },
+    /// Back to where players arrive.
+    Return,
+    Kick(ink.Text),
+}
+
+/// What players do. Hooks run on the event loop, so they must not wait for anything.
+/// A player can make `used`, `clicked`, `picked` and `command` come 20 times in a second, not more often.
+pub shareable service Events {
+    /// The limbo listens.
+    fn ready()
+    fn joined(visitor: Visitor)
+    /// The player used the item in the hotbar's `slot`.
+    fn used(visitor: Visitor, slot: u64)
+    /// The player clicked a slot of the open window.
+    fn clicked(visitor: Visitor, slot: u64)
+    /// The player chose a button of the last form, where the first one is 0. A form that is closed
+    /// says nothing.
+    fn picked(visitor: Visitor, button: u64)
+    /// The player wrote a command, which comes without its slash.
+    fn command(visitor: Visitor, line: str)
+    fn left(visitor: Visitor)
+}
+
+/// Acts on players from hooks and from your own tasks.
+pub shareable service Guests {
+    fn act(at: Visit, move action: Action)
+    fn count() -> u64
+    /// Disconnects everybody and makes `run` return.
+    fn stop()
+}
+
+pub struct Letter { to: Visit, action: Action }
+
+priv struct Desk {
+    letters: Vec<Letter> = [],
+    /// Holds a linear value, as it has to be released.
+    waker: Option<std.sys.Waker> = .None,
+    count: u64 = 0,
+    stopping: bool = false,
+}
+
+/// The other end of `Guests`, which only `run` uses.
+pub shareable service Post {
+    fn open(move waker: std.sys.Waker)
+    fn collect() -> Vec<Letter>
+    fn counted(n: u64)
+    fn stopping() -> bool
+}
+
+// A layer's steps must be plain calls.
+priv fn open_desk() -> std.sync.Shared<std.sync.Mutex<Desk>> { std.sync.Shared.new_mutex<Desk>(Desk {}) }
+priv fn close_desk(move s: std.sync.Shared<std.sync.Mutex<Desk>>) {
+    std.sync.Shared.release_mutex_with<Desk>(move s) { move d =>
+        let Desk { waker, .. } = move d
+        drop_waker(move waker)
+    }
+}
+priv fn drop_waker(move w: Option<std.sys.Waker>) { if move w is .Some(held) { std.sys.Waker.release(move held) } }
+
+pub layer gate.limbo.Guests.Live: Guests, Post {
+    let desk: std.sync.Shared<std.sync.Mutex<Desk>> = open_desk()
+    defer close_desk(move desk)
+
+    fn act(at: Visit, move action: Action) {
+        desk.with_mutex { mut d =>
+            d.letters.push(Letter { to: at, action: move action })
+            // Whoever finds letters waiting was told about the first of them.
+            if d.letters.len() == 1 { if d.waker is .Some(w) { w.wake() } }
+        }
+    }
+    fn count() -> u64 { desk.with_mutex { mut d => d.count } }
+    fn stop() {
+        desk.with_mutex { mut d =>
+            d.stopping = true
+            if d.waker is .Some(w) { w.wake() }
+        }
+    }
+    fn open(move waker: std.sys.Waker) {
+        desk.with_mutex { mut d =>
+            let old = std.mem.replace<Option<std.sys.Waker>>(mut d.waker, .Some(move waker))
+            drop_waker(move old)
+        }
+    }
+    fn collect() -> Vec<Letter> { desk.with_mutex { mut d => std.mem.replace<Vec<Letter>>(mut d.letters, []) } }
+    fn counted(n: u64) { desk.with_mutex { mut d => d.count = n } }
+    fn stopping() -> bool { desk.with_mutex { mut d => d.stopping } }
+}

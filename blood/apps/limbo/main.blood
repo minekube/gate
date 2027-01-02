@@ -1,0 +1,87 @@
+/// `limbo [PORT] [SECRET]`: players wait in an empty world and may open a menu. It listens on port 25566
+/// of this machine, where `apps/lobby` looks for its server `lobby`. With a secret, the proxy has to use
+/// BungeeGuard forwarding.
+namespace limbo
+
+priv const SECOND: u64 = 1_000_000_000
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.Log.Null } {
+        // Comes before the first thread, so that all of them leave the signals to it.
+        let signals: Option<std.sys.SignalWatcher> = try std.sys.Signals.open([.Int, .Term])
+        defer close_signals(move signals)
+        let config = gate.limbo.Config {
+            bind: "127.0.0.1:${std.sys.Env.arg(0) ?? "25566"}",
+            forwarding: true,
+            secret: std.sys.Env.arg(1) ?? "",
+            brand: "Waiting room",
+            commands: ["spawn", "close", "leave"],
+        }
+        provide { std.tasks.PoolTasks, log.Stderr(log.Stderr.Config {}) } {
+            provide { gate.limbo.Guests.Live, Room } {
+                scope {
+                    let limbo = fork { gate.limbo.run(config)? }
+                    while !std.tasks.Task.is_finished(limbo) { if asked_to_stop(signals) { gate.limbo.Guests.stop(); break } }
+                    match std.tasks.Task.join(move limbo) {
+                        .Ok(_) => 0,
+                        .Err(.BadAddress { bind }) => { std.Log.error("$bind is no address"); 1 },
+                        .Err(.Io { error }) => { std.Log.error("the limbo stopped: $error"); 1 },
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn close_signals(move watcher: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+    if move watcher is .Some(w) { let _ = try std.sys.Signals.close(move w) }
+}
+
+/// Waits a moment for a signal.
+priv fn asked_to_stop(signals: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals, std.tasks.Tasks } {
+    if signals is .Some(w) {
+        if (try std.sys.Signals.wait(w, .Some(SECOND))) is .Ok(got) { return got.is_some() }
+    }
+    let _ = try std.tasks.sleep(std.time.seconds(1))
+    false
+}
+
+layer Room: gate.limbo.Events needs { gate.limbo.Guests, std.Log } {
+    fn ready() {}
+    fn joined(visitor: gate.limbo.Visitor) {
+        std.Log.info("${visitor.name} joined, now ${gate.limbo.Guests.count() + 1}")
+        gate.limbo.Guests.act(visitor.at, .Hotbar([gate.limbo.Item { name: "compass", title: .Some(ink.parse("§6Menu")), lore: [ink.parse("§7Use it to open the menu")], shiny: true }]))
+        gate.limbo.Guests.act(visitor.at, .Say(ink.parse("§aWelcome, ${visitor.name}. Your game starts soon.")))
+    }
+    // A window takes two taps on a touch screen, a form takes one.
+    fn used(visitor: gate.limbo.Visitor, _slot: u64) { gate.limbo.Guests.act(visitor.at, if visitor.forms { .Form(form()) } else { .Open(menu()) }) }
+    fn clicked(visitor: gate.limbo.Visitor, slot: u64) {
+        gate.limbo.Guests.act(visitor.at, .Sound { name: "ui.button.click", volume: 1.0, pitch: 1.0 })
+        if slot == 0 { gate.limbo.Guests.act(visitor.at, .Say(ink.parse("§7Still waiting..."))) } else if slot == 1 {
+            gate.limbo.Guests.act(visitor.at, .Fill([gate.limbo.Item { name: "barrier", title: .Some(ink.text("Empty")) }]))
+        }
+    }
+    fn picked(visitor: gate.limbo.Visitor, button: u64) { if button == 0 { gate.limbo.Guests.act(visitor.at, .Say(ink.parse("§7Still waiting..."))) } }
+    fn command(visitor: gate.limbo.Visitor, line: str) {
+        gate.limbo.Guests.act(visitor.at, match line.trim() {
+            "spawn" => .Return,
+            "close" => .Close,
+            "leave" => .Kick(ink.text("Bye")),
+            _ => .Say(ink.parse("§cThere is no such command here.")),
+        })
+    }
+    fn left(visitor: gate.limbo.Visitor) { std.Log.info("${visitor.name} left") }
+}
+
+priv fn form() -> gate.limbo.Form { gate.limbo.Form { title: ink.text("Menu"), buttons: [ink.text("How long?"), ink.text("Close")] } }
+
+priv fn menu() -> gate.limbo.Window {
+    gate.limbo.Window {
+        title: ink.text("Menu"),
+        rows: 1,
+        items: [
+            gate.limbo.Item { name: "clock", title: .Some(ink.parse("§eHow long?")) },
+            gate.limbo.Item { name: "paper", count: 3, title: .Some(ink.parse("§eClear")) },
+        ],
+    }
+}

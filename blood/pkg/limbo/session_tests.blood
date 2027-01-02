@@ -1,0 +1,357 @@
+namespace gate.limbo
+
+/// Writes down what players did, as messages to them.
+layer Diary: Events needs { Guests } {
+    fn ready() {}
+    fn joined(v: Visitor) { Guests.act(v.at, .Say(ink.text("joined ${v.name} ${v.id.dashed()} ${v.address}"))) }
+    fn used(v: Visitor, slot: u64) { Guests.act(v.at, .Say(ink.text("used $slot"))) }
+    fn clicked(v: Visitor, slot: u64) { Guests.act(v.at, .Say(ink.text("clicked $slot"))) }
+    fn picked(v: Visitor, button: u64) { Guests.act(v.at, .Say(ink.text("picked $button"))) }
+    fn command(v: Visitor, line: str) { Guests.act(v.at, .Say(ink.text("command ${line.len()} ${line.trim()}"))) }
+    fn left(_v: Visitor) {}
+}
+
+priv fn done() -> Vec<str> needs { Post } {
+    let out: Vec<str> = []
+    for l in Post.collect() { if l.action is .Say(t) { out.push(t.plain()) } }
+    out
+}
+
+priv const TOKEN: str = r#"{"name":"bungeeguard-token","value":"hush"}"#
+priv const SKIN: str = r#"{"name":"textures","value":"face","signature":"signed"}"#
+
+priv fn handshake(protocol: i32, next: i32, properties: str) -> std.bytes.Bytes {
+    let b = start(0)
+    gate.proto.login.Handshake { protocol, host: "play.example.org\0192.0.2.7\000000000000000000000000000000abc\0[$properties]", port: 25565, next }.encode(mut b)
+    b
+}
+
+priv fn packs(names: Vec<str>) -> std.bytes.Bytes {
+    let b = start(ON_PACKS)
+    gate.proto.wire.put_len(mut b, names.len())
+    for n in names {
+        gate.proto.wire.put_str(mut b, "minecraft")
+        gate.proto.wire.put_str(mut b, n)
+        gate.proto.wire.put_str(mut b, VERSION)
+    }
+    b
+}
+
+priv fn settings(id: i32, parts: u8) -> std.bytes.Bytes {
+    let b = start(id)
+    gate.proto.wire.put_str(mut b, "en_us")
+    b.push_byte(8)
+    gate.proto.wire.put_varint(mut b, 0)
+    gate.proto.wire.put_bool(mut b, true)
+    b.push_byte(parts)
+    b
+}
+
+priv fn click(slot: u16, mode: i32) -> std.bytes.Bytes {
+    let b = start(FROM_CLICK)
+    gate.proto.wire.put_varint(mut b, WINDOW)
+    gate.proto.wire.put_varint(mut b, 1)
+    b.push_u16_be(slot)
+    b.push_byte(0)
+    gate.proto.wire.put_varint(mut b, mode)
+    b
+}
+
+priv fn Session.hears(mut s: Session, config: Config, scene: Scene, packets: Vec<std.bytes.Bytes>) needs { Events, Guests, std.Log } {
+    let raw = std.bytes.Bytes.new()
+    for p in packets { finish(mut raw, p) }
+    s.rx.feed(raw.view_of())
+    s.hear(config, scene, SECOND)
+}
+
+/// The packets that wait for the client, which are then gone.
+priv fn Session.told(mut s: Session) -> Vec<(i32, Vec<u8>)> {
+    let d = gate.proto.frame.Decoder.new(MAX_QUEUED)
+    d.feed(s.tx.view_of())
+    s.tx = std.bytes.Bytes.new()
+    let out: Vec<(i32, Vec<u8>)> = []
+    while (try d.next()) is .Ok(.Some(p)) {
+        let r = gate.proto.wire.Reader.new(p.view_of())
+        let id = r.varint() catch { _ => break }
+        out.push((id, r.rest()))
+    }
+    out
+}
+
+priv fn ids(packets: Vec<(i32, Vec<u8>)>) -> Vec<i32> { [p.0 for p in packets] }
+
+/// The content of the first packet `id`.
+priv fn content(packets: Vec<(i32, Vec<u8>)>, id: i32) -> Vec<u8> {
+    for p in packets { if p.0 == id { return p.1.clone() } }
+    []
+}
+
+priv fn hello() -> std.bytes.Bytes {
+    let b = start(ON_START)
+    gate.proto.login.Start { name: "Alex" }.encode(mut b, PROTOCOL)
+    b
+}
+
+priv fn guarded() -> Config { Config { forwarding: true, secret: "hush" } }
+
+/// A player who stands in the limbo, and has been told everything.
+priv fn standing(config: Config, scene: Scene) -> Session needs { Events, Guests, Post, std.Log } {
+    let s = Session { visitor: Visitor { at: Visit { slot: 3, turn: 4 } } }
+    let move_in = start(FROM_TELEPORT)
+    gate.proto.wire.put_varint(mut move_in, 1)
+    s.hears(config, scene, [handshake(PROTOCOL, 2, "$SKIN,$TOKEN"), hello(), start(ON_ACKNOWLEDGED), packs(["core"]), start(ON_FINISHED), move move_in])
+    let _ = s.told()
+    let _ = done()
+    s
+}
+
+test "a player joins with the address, id and skin that the proxy tells" {
+    provide { std.Log.Null, Guests.Live, Diary } {
+        let config = guarded()
+        let scene = Scene.new(config)
+        let s = Session {}
+        s.hears(config, scene, [handshake(PROTOCOL, 2, "$SKIN,$TOKEN"), hello()])
+        assert ids(s.told()) == [LOGIN_FINISHED]
+        s.hears(config, scene, [start(ON_ACKNOWLEDGED), settings(ON_SETTINGS, 0x7f)])
+        assert ids(s.told())[0] == CONFIG_PLUGIN
+        // Packs of others do not hide the one that counts.
+        s.hears(config, scene, [packs(["other", "core"])])
+        let known = s.told()
+        assert known[known.len() - 1].0 == CONFIG_FINISH
+        assert done() == []
+        s.hears(config, scene, [start(ON_FINISHED)])
+        assert done() == ["joined Alex 00000000-0000-0000-0000-000000000abc 192.0.2.7"]
+        let world = s.told()
+        assert world[0].0 == JOIN
+        assert !ids(world).contains(CHUNK)
+        let signed = gate.proto.wire.Reader.new(content(world, PLAYER_LIST).view_of())
+        signed.skip(2 + 16 + 5 + 1 + 9)?
+        assert signed.str(9)? == "face" && signed.bool()? && signed.str(9)? == "signed"
+        assert content(world, ENTITY_DATA) == [1, SKIN_PARTS, 0, 0x7f, 0xff]
+        // The floor comes once the client is there.
+        let there = start(FROM_TELEPORT)
+        gate.proto.wire.put_varint(mut there, 1)
+        s.hears(config, scene, [move there])
+        assert ids(s.told()).contains(CHUNK)
+        s.hears(config, scene, [settings(FROM_SETTINGS, 0x7f), settings(FROM_SETTINGS, 1)])
+        assert ids(s.told()) == [ENTITY_DATA]
+    }
+}
+
+test "nobody joins without the secret, or with another version" {
+    provide { std.Log.Null, Guests.Live, Diary } {
+        let config = guarded()
+        let scene = Scene.new(config)
+        for properties in [SKIN.clone(), r#"{"name":"bungeeguard-token","value":"hus"}"#, "no json"] {
+            let s = Session {}
+            s.hears(config, scene, [handshake(PROTOCOL, 2, properties), hello()])
+            assert s.closing
+            assert ids(s.told()) == [LOGIN_DISCONNECT]
+        }
+        let old = Session {}
+        old.hears(config, scene, [handshake(PROTOCOL - 1, 2, TOKEN)])
+        assert old.closing
+        // Without a secret, the forwarding alone is enough.
+        let open = Session {}
+        open.hears(Config { forwarding: true }, scene, [handshake(PROTOCOL, 2, ""), hello()])
+        assert !open.closing
+    }
+}
+
+test "what players do in the limbo" {
+    provide { std.Log.Null, Guests.Live, Diary } {
+        let config = guarded()
+        let scene = Scene.new(config)
+        let s = standing(config, scene)
+        let line = start(FROM_COMMAND)
+        gate.proto.wire.put_str(mut line, "spawn${" ".repeat(5000)}")
+        s.hears(config, scene, [move line])
+        assert done() == ["command 5005 spawn"]
+
+        let used = start(FROM_USE)
+        gate.proto.wire.put_varint(mut used, 0)
+        s.hears(config, scene, [used.clone()])
+        // There is nothing in the hand.
+        assert done() == []
+        s.act(scene, .Hotbar([Item { name: "chest" }]))
+        s.hears(config, scene, [move used])
+        assert done() == ["used 0"]
+
+        // No window is open.
+        s.hears(config, scene, [click(0, 0)])
+        assert done() == []
+        s.act(scene, .Open(Window { title: ink.text("x"), rows: 2, items: [Item { name: "chest" }] }))
+        let _ = s.told()
+        // The player's own slots, dragging, and no slot at all.
+        s.hears(config, scene, [click(17, 0), click(18, 0), click(3, 5), click(0xfc19, 0), click(0, 1)])
+        assert done() == ["clicked 17", "clicked 0"]
+        // Once for all of them, and for both windows.
+        assert ids(s.told()) == [WINDOW_ITEMS, WINDOW_ITEMS]
+    }
+}
+
+priv fn plugin(channel: str, data: str) -> std.bytes.Bytes {
+    let b = start(FROM_PLUGIN)
+    gate.proto.wire.put_str(mut b, channel)
+    b.push_str(data)
+    b
+}
+
+priv fn answer(form: u16, button: str) -> std.bytes.Bytes {
+    let b = plugin(FORMS, "")
+    b.push_u16_be(form)
+    b.push_str(button)
+    b
+}
+
+priv fn choice() -> Action { .Form(Form { title: ink.parse("§6A \"menu\""), text: ink.text("x"), buttons: [ink.text("a"), ink.text("b")] }) }
+
+test "clients that show forms get them, and each is answered once" {
+    provide { std.Log.Null, Guests.Live, Diary } {
+        let config = guarded()
+        let scene = Scene.new(config)
+        let s = standing(config, scene)
+        // Numbers stay below 32768, and the first one is different each time.
+        s.since = 3 * 0x8000 + 0x7ffe
+        // It waits until the client says that it can.
+        s.act(scene, choice())
+        s.hears(config, scene, [plugin("minecraft:register", "other:form\0floodgate"), answer(0, "0")])
+        assert s.told().is_empty() && !s.visitor.forms
+        s.hears(config, scene, [plugin("minecraft:register", "floodgate:skin\0floodgate:form"), plugin("minecraft:register", "floodgate:form")])
+        assert s.visitor.forms
+        let told = s.told()
+        assert ids(told) == [PLUGIN]
+        let r = gate.proto.wire.Reader.new(told[0].1.view_of())
+        assert r.str(99)? == "floodgate:form" && r.u8()? == 0 && r.u16()? == 0x7fff
+        assert std.text.from_utf8_lossy(r.rest()) == r#"{"title":"§6A \"menu\"","content":"x","buttons":[{"text":"a"},{"text":"b"}]}"#
+        // Forms of another server, no button, closed, and then the second button, twice.
+        let it = 0x7fffu16
+        s.hears(config, scene, [answer(0, "1"), answer(1, "1"), answer(it, "2"), answer(it, ""), answer(it, "1\n"), answer(it, "1\n")])
+        assert done() == ["picked 1"]
+        s.act(scene, choice())
+        assert ids(s.told()) == [PLUGIN]
+        s.hears(config, scene, [answer(it, "1"), answer(0, "0")])
+        assert done() == ["picked 0"]
+    }
+}
+
+test "a flood of wishes is not fulfilled" {
+    provide { std.Log.Null, Guests.Live, Diary } {
+        let config = guarded()
+        let scene = Scene.new(config)
+        let s = standing(config, scene)
+        s.act(scene, .Hotbar([Item { name: "chest" }]))
+        s.act(scene, .Open(Window { title: ink.text("x"), rows: 6 }))
+        let _ = s.told()
+        let wish = start(FROM_USE)
+        gate.proto.wire.put_varint(mut wish, 0)
+        let line = start(FROM_COMMAND)
+        gate.proto.wire.put_str(mut line, "spawn")
+        for second in 0..2u64 {
+            let refreshed = 0u64
+            for _ in 0..30u64 {
+                s.hears(config, scene, [click(0, 0), wish.clone(), line.clone()])
+                refreshed += s.told().len() / 2
+            }
+            let heard = done().len()
+            assert heard <= MAX_WISHES && heard + refreshed == MAX_WISHES
+            assert !s.closing
+            assert !s.tick(SECOND)
+        }
+    }
+}
+
+priv fn walk(y: f64) -> std.bytes.Bytes {
+    let b = start(FROM_MOVE)
+    for x in [X, y, Z] { put_f64(mut b, x) }
+    b.push_byte(0)
+    b
+}
+
+test "players who walk or fall too far come back" {
+    provide { std.Log.Null, Guests.Live, Diary } {
+        let scene = Scene.new(guarded())
+        let s = standing(guarded(), scene)
+        s.act(scene, .Hotbar([Item { name: "chest" }]))
+        let _ = s.told()
+        s.hears(guarded(), scene, [walk(190.0)])
+        assert s.told().is_empty()
+        // Once, until it answers.
+        s.hears(guarded(), scene, [walk(170.0), walk(169.0)])
+        assert ids(s.told()) == [POSITION]
+        let back = start(FROM_TELEPORT)
+        gate.proto.wire.put_varint(mut back, 2)
+        s.hears(guarded(), scene, [move back, walk(std.f64.NAN)])
+        assert ids(s.told()) == [POSITION]
+    }
+}
+
+test "broken and endless input ends the connection" {
+    provide { std.Log.Null, Guests.Live, Diary } {
+        let config = guarded()
+        let scene = Scene.new(config)
+        let s = standing(config, scene)
+        s.hears(config, scene, [start(FROM_MOVE)])
+        assert s.closing
+
+        // A frame that claims to be larger than anything a client sends.
+        let s = standing(config, scene)
+        s.rx.feed([0xff, 0xff, 0x7f])
+        let part = std.bytes.Bytes.new()
+        for _ in 0..8192u64 { part.push_u64_be(0) }
+        s.rx.feed(part.view_of())
+        s.hear(config, scene, SECOND)
+        assert s.closing
+
+        let s = standing(config, scene)
+        let many: Vec<std.bytes.Bytes> = []
+        for _ in 0..MAX_HEARD + 1 { many.push(click(0, 0)) }
+        s.hears(config, scene, many)
+        assert s.closing
+        assert ids(s.told()) == [DISCONNECT]
+    }
+}
+
+priv fn here(question: i64) -> std.bytes.Bytes {
+    let b = start(FROM_KEEP_ALIVE)
+    b.push_u64_be(question.to_u64())
+    b
+}
+
+test "clients are asked whether they are there, and then left" {
+    provide { std.Log.Null, Guests.Live, Diary } {
+        let config = guarded()
+        let scene = Scene.new(config)
+        let s = standing(config, scene)
+        assert !s.tick(2 * SECOND)
+        assert ids(s.told()) == []
+        let at = SECOND + ASK_EVERY
+        assert !s.tick(at)
+        let asked = s.told()
+        assert ids(asked) == [KEEP_ALIVE]
+        let r = gate.proto.wire.Reader.new(asked[0].1.view_of())
+        s.hears(config, scene, [here(r.i64()?)])
+        at += ASK_EVERY
+        assert !s.tick(at)
+        assert ids(s.told()) == [KEEP_ALIVE]
+        // It sends a lot, but not what it can only know if it reads.
+        s.hears(config, scene, [here(0), here(SECOND.to_i64()), walk(200.0)])
+        assert !s.tick(at + ASK_EVERY)
+        assert ids(s.told()) == [] && !s.closing
+        at += ANSWER_IN
+        assert !s.tick(at)
+        assert s.closing
+        // It does not take its last packets either.
+        for _ in 0..FAREWELL { assert !s.tick(at) }
+        assert s.tick(at)
+
+        // Asking for the status again and again does not keep a connection.
+        let s = Session {}
+        let ping = start(1)
+        ping.push_u64_be(7)
+        s.hears(config, scene, [handshake(PROTOCOL, 1, ""), start(0), move ping])
+        assert ids(s.told()) == [0, 1]
+        let _ = s.tick(PATIENCE)
+        assert s.closing
+    }
+}

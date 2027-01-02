@@ -1,0 +1,8 @@
+/// Lets other repositories depend on the packages of `blood/pkg`, for which Blood looks here. To work
+/// on them, go to `blood`, which has a workspace of its own.
+Workspace {
+    members: ["blood/pkg/*"]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+    ]
+}
