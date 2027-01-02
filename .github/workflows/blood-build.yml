@@ -64,7 +64,7 @@ jobs:
       - name: Save the images
         if: inputs.release_tag
         run: docker save gate-blood:${{ matrix.arch }} gate-blood:${{ matrix.arch }}-jre | gzip > image_${{ matrix.arch }}.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: inputs.release_tag
         with:
           name: gate-blood-linux-${{ matrix.arch }}
@@ -94,7 +94,7 @@ jobs:
       - name: Give macOS the local addresses that the tests connect from
         run: for i in 0.2 0.8 0.9 5.1 5.77 6.1; do sudo ifconfig lo0 alias "127.0.$i"; done
       - run: tests/e2e/run.sh gate-blood_darwin_arm64 lobby
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: inputs.release_tag
         with:
           name: gate-blood-macos
@@ -129,7 +129,7 @@ jobs:
         env:
           LIMIT: 400
         run: tests/e2e/run.sh gate-blood_windows_amd64.exe lobby.exe versions online lite commands forge bungee api player stock stop cli patience telemetry connect floodgate abuse
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: inputs.release_tag
         with:
           name: gate-blood-windows
