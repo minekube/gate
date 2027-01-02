@@ -3,14 +3,14 @@
 //   node scripts/check-redirects.mjs                                 asks https://connect.minekube.com
 //   node scripts/check-redirects.mjs https://connect-docs-canary...  asks another deployment of it
 //   node scripts/check-redirects.mjs ../../connect/.web/dist         looks into a build of it
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { redirects } from '../redirects.mjs';
 
 const where = process.argv[2] ?? 'https://connect.minekube.com';
 const inBuild = (path) =>
   [path, `${path}.html`, `${path}index.html`].some(
-    (file) => !file.endsWith('/') && existsSync(join(where, file))
+    (file) => !file.endsWith('/') && statSync(join(where, file), { throwIfNoEntry: false })?.isFile()
   );
 // a page that only redirects again is a mistake too, one step should be enough
 const onServer = async (path) =>
