@@ -1,5 +1,5 @@
 {
-  "name": "gate-docs",
+  "name": "gate-minekube-worker",
   "type": "module",
   "version": "1.0.0",
   "author": "Minekube",
@@ -8,46 +8,29 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "dev": "pnpm exec vitepress dev docs",
-    "build": "node scripts/build-with-community-stats.mjs",
-    "build:worker": "pnpm run build && wrangler pages functions build --outdir .worker-dist",
+    "build": "wrangler pages functions build --outdir .worker-dist",
+    "dev": "pnpm run build && wrangler dev",
+    "check:redirects": "node scripts/check-redirects.mjs",
     "deploy:worker": "node scripts/deploy-worker.mjs",
     "deploy:worker:canary": "node scripts/deploy-worker.mjs --canary",
     "lint": "biome lint --error-on-warnings .",
-    "serve": "pnpm exec vitepress serve docs",
     "test": "node --test scripts/*.test.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@cloudflare/workers-types": "5.20260919.1",
     "@types/node": "^20.14.0",
-    "autoprefixer": "^10.4.13",
-    "postcss": "^8.4.20",
-    "tailwindcss": "^3.2.4",
     "typescript": "^5.9.3",
-    "vitepress": "^1.6.4",
-    "vue": "^3.2.45",
     "wrangler": "4.135.0"
-  },
-  "postcss": {
-    "plugins": {
-      "tailwindcss": {},
-      "autoprefixer": {}
-    }
   },
   "dependencies": {
     "@octokit/auth-app": "^8.1.2",
-    "@octokit/core": "^7.0.6",
-    "posthog-js": "^1.93.3"
+    "@octokit/core": "^7.0.6"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
-      "core-js",
       "esbuild",
       "workerd"
-    ],
-    "overrides": {
-      "vite": "^6.4.3"
-    }
+    ]
   }
 }

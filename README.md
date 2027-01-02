@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://gate.minekube.com">
+  <a href="https://connect.minekube.com/gate/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset=".github/assets/header-dark.svg">
       <img src=".github/assets/header-light.svg" alt="Gate: the lightweight Minecraft proxy. Java and Bedrock players on one network." width="960">
@@ -28,15 +28,17 @@ _written in Go and ready for the cloud!_
   <a href="https://github.com/minekube/gate/pkgs/container/gate"><img src=".github/assets/get-container.svg" alt="The container of Gate" width="142"></a>
 </p>
 
-## [Website & Documentation](https://gate.minekube.com)
+https://github.com/user-attachments/assets/8eda9d36-1efa-4225-b94b-e9101a5886a7
+
+## [Website & Documentation](https://connect.minekube.com/gate/)
 
 **There is a lot to discover on Gate's website.**
-Please refer to the website for the [documentation](https://gate.minekube.com),
+Please refer to the website for the [documentation](https://connect.minekube.com/gate/),
 guides and any more information needed!
 
 ## Quick Start
 
-Follow our [quick start guide](https://gate.minekube.com/guide/quick-start/) on creating a simple Minecraft network!
+Follow our [quick start guide](https://connect.minekube.com/gate/quick-start) on creating a simple Minecraft network!
 
 | Platform    | Installation Command                                               |
 | ----------- | ------------------------------------------------------------------ |
@@ -44,7 +46,7 @@ Follow our [quick start guide](https://gate.minekube.com/guide/quick-start/) on 
 | Linux/macOS | `curl -fsSL https://gate.minekube.com/install \| bash`             |
 | Windows     | `powershell -c "irm https://gate.minekube.com/install.ps1 \| iex"` |
 
-[![Server list](.web/docs/images/server-list.png)](https://gate.minekube.com)
+[![Server list](.web/docs/images/server-list.png)](https://connect.minekube.com/gate/)
 
 ## Bedrock Cross-Play Support
 
@@ -59,7 +61,7 @@ Enable managed Bedrock support with one config line:
 bedrock: true
 ```
 
-See the [Bedrock Guide](https://gate.minekube.com/guide/bedrock/) for setup instructions.
+See the [Bedrock Guide](https://connect.minekube.com/gate/bedrock) for setup instructions.
 
 ```mermaid
 graph LR
@@ -93,7 +95,7 @@ config:
 Gate downloads the newest release, checks its checksum, keeps it for starts without the
 internet, and starts it again if it ever ends. That also covers servers that are
 registered through Gate's API while it runs. See the
-[multi-version guide](https://gate.minekube.com/guide/multi-version) for all options.
+[multi-version guide](https://connect.minekube.com/gate/multi-version) for all options.
 
 ## Gate Lite Mode
 
@@ -101,7 +103,7 @@ Gate has a Lite Mode which is a lightweight version of Gate that can expose
 multiple Minecraft servers through a single port and IP address and reverse proxy
 players to backend servers based on the hostname/subdomain they join with.
 
-See the [Lite Mode](https://gate.minekube.com/guide/lite/) guide for more information.
+See the [Lite Mode](https://connect.minekube.com/gate/lite) guide for more information.
 
 ```mermaid
 graph LR

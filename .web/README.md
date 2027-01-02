@@ -1,78 +1,44 @@
-# Documentation Website
+# gate.minekube.com
 
-This website is built using [Vitepress](https://vitepress.vuejs.org/),
-a modern static website generator for documentation.
+The docs of Gate have moved to <https://connect.minekube.com/gate/>. Their source is in the
+[Connect repository](https://github.com/minekube/connect) under `.web/src/content/docs/gate`.
 
-## Setup
+This folder has the Cloudflare Worker that still answers on `gate.minekube.com`:
 
-> You must have Node.js 22+ and pnpm 10.34.5 installed.
-> You may use [Volta](https://github.com/volta-cli/volta), a Node version manager,
-> to install Node.js and `pnpm`.
+| Path | What it is |
+| --- | --- |
+| `docs/public/` | Files that stay where they are: the install scripts `/install` and `/install.ps1`, logos and pictures |
+| `functions/api/` | `/api/extensions` and `/api/go-modules`, which the page [Extensions](https://connect.minekube.com/gate/extensions) shows |
+| `redirects.mjs` | The new place of every page of the former docs, answered with a 301 |
 
-```sh console
-$ curl https://get.volta.sh | bash
-$ volta install node@22 pnpm@10.34.5
+The other files in `docs/` are examples and generated API files that the docs show and that links on GitHub lead to. The
+Connect repository fetches them with `bun run sync:gate`.
+
+## Work on it
+
+You need Node.js 22+ and pnpm 10.34.5.
+
+```sh
+pnpm install
+pnpm run dev              # the Worker on your machine
+pnpm run lint             # Biome
+pnpm run test
+pnpm run build            # only functions/, for the Worker
+pnpm run check:redirects  # does every target exist on connect.minekube.com?
 ```
 
-### Installation
+The `web` workflow runs lint, test and build for every change under `.web/`.
 
-Finally, you will need to install the Node.js dependencies for this project
-using pnpm:
+## Deployment
 
-```sh console
-$ pnpm install
-```
+The isolated canary uses `wrangler.canary.jsonc` and answers on `gate-docs-canary.minekube.com`, production uses
+`wrangler.jsonc` and answers on `gate.minekube.com`. These custom domains are set up in the Cloudflare dashboard. They
+are not in the configuration, as Wrangler would need more permissions then, and a deployment without them leaves them as
+they are.
 
-### Local Development
-
-```sh console
-$ pnpm run dev
-```
-
-This command starts a local development server and opens up a browser window.
-Most changes are reflected live without having to restart the server.
-
-### Lint
-
-```sh console
-$ pnpm run lint
-```
-
-The docs site source, the build/deploy scripts and the Worker
-(`worker.mjs`, `worker-response.mjs`, `functions/**`) are linted with
-[Biome](https://biomejs.dev). `biome.jsonc` holds the rule set and the analysed
-scope. Generated mermaid exports under `docs/`, the standalone example projects
-in `docs/developers/` and the static assets in `docs/public/` are excluded
-there, each with the reason why. The `web` workflow runs this check - together
-with `pnpm run test` and `pnpm run build` - for every change under `.web/`.
-
-### Build
-
-```sh console
-$ pnpm run build
-```
-
-This command generates static content into `docs/.vitepress/dist` and can be
-served using any static content hosting service.
-
-### Deployment
-
-Our docs are deployed as Cloudflare Workers Static Assets. The isolated canary
-uses `wrangler.canary.jsonc` and answers on `gate-docs-canary.minekube.com`,
-production uses `wrangler.jsonc` and answers on `gate.minekube.com`. These
-custom domains are set up in the Cloudflare dashboard. They are not in the
-configuration, as Wrangler would need more permissions then, and a deployment
-without them leaves them as they are.
-
-`.github/workflows/web-deploy.yml` deploys production after each change of
-`.web` on master. Run it by hand to deploy a branch to the canary first. It
-needs the secret `CLOUDFLARE_API_TOKEN`, an account token with "Individual
-Workers: Editor" for only these two Workers, and the variable
-`CLOUDFLARE_ACCOUNT_ID`.
-
-The Worker marks HTML and custom 404 responses `no-store` so a deployment
-cannot leave an old HTML shell pointing at retired content-hashed assets.
-Hashed static assets retain the cache policy supplied by Workers Static Assets.
+`.github/workflows/web-deploy.yml` deploys production after each change of `.web` on master. Run it by hand to deploy a
+branch to the canary first. It needs the secret `CLOUDFLARE_API_TOKEN`, an account token with "Individual Workers: Editor"
+for only these two Workers, and the variable `CLOUDFLARE_ACCOUNT_ID`.
 
 To deploy from your machine instead, use the pinned Wrangler toolchain. Set
 `GITHUB_CACHE_KV_NAMESPACE_ID` to the existing `GITHUB_CACHE` Workers KV
@@ -90,6 +56,6 @@ $ pnpm exec wrangler secret put GITHUB_APP_PRIVATE_KEY --config wrangler.canary.
 $ pnpm exec wrangler secret put GITHUB_APP_PRIVATE_KEY --config wrangler.jsonc < github-app-key-pkcs8.pem
 ```
 
-Then run `pnpm run build:worker` followed by
+Then run `pnpm run build` followed by
 `pnpm run deploy:worker:canary`.
 The production command is `pnpm run deploy:worker`.

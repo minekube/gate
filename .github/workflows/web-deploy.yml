@@ -1,7 +1,7 @@
-# Deploys the docs in `.web` as a Cloudflare Worker: https://gate.minekube.com after each change on
-# master, and by hand also the canary at https://gate-docs-canary.minekube.com. `.web/README.md`
-# describes the setup. web.yml has the checks for pull requests; the green "Cloudflare Pages" check on
-# them is about the former site and publishes nothing.
+# Deploys the Cloudflare Worker in `.web`: https://gate.minekube.com after each change on master, and
+# by hand also the canary at https://gate-docs-canary.minekube.com. It serves the install scripts and
+# leads to the docs, which are in the Connect repository. `.web/README.md` describes the setup, and
+# web.yml has the checks for pull requests.
 name: web-deploy
 
 on:
@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   deploy:
-    name: deploy docs
+    name: deploy the Worker
     if: github.ref == 'refs/heads/master' || inputs.target == 'canary'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -58,8 +58,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build the docs and the Worker
-        run: pnpm run build:worker
+      - name: Build the Worker
+        run: pnpm run build
 
       # The namespaces of GITHUB_CACHE are not secret, and differ so that the canary can't fill the
       # cache of the real site.

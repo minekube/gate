@@ -98,6 +98,6 @@ For production use:
 
 ## Support
 
-- [Gate Documentation](https://gate.minekube.com/)
+- [Gate Documentation](https://connect.minekube.com/gate/)
 - [Geyser Wiki](https://wiki.geysermc.org/)
 - [Gate Discord](https://minekube.com/discord)

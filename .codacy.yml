@@ -1,14 +1,10 @@
 ---
 # Codacy analyses the code this repository owns and ships. Everything excluded
 # below is generated or vendored material nobody edits by hand - the bulk of
-# what a generic JS/CSS analyser reports on the docs tree:
+# what a generic JS/CSS analyser reports on `.web`:
 #
-#   * the mermaid diagram exports under `.web/docs/**` (aria-roledescription
-#     "flowchart-v2"; the mermaid sources live in the `.md` files beside them).
-#     Analysers parse the CSS mermaid inlines - fix the diagram source, not the
-#     export;
-#   * `.web/docs/developers/**`: standalone example projects shipped as
-#     documentation content (go, java, kotlin, rust, python, typescript), each
+#   * `.web/docs/developers/**`: standalone example projects shown in
+#     the docs (connect.minekube.com/gate) (go, java, kotlin, rust, python, typescript), each
 #     with its own toolchain, build files and lockfiles (Cargo.lock, uv.lock,
 #     go.sum, bun.lockb);
 #   * `.web/docs/public/**`: static assets served verbatim by the Worker's

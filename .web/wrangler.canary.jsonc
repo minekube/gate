@@ -14,7 +14,7 @@
     }
   ],
   "assets": {
-    "directory": "docs/.vitepress/dist",
+    "directory": "docs/public",
     "binding": "ASSETS",
     "not_found_handling": "404-page",
     "run_worker_first": true
