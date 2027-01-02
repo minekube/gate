@@ -7,11 +7,14 @@ priv const ASK_EVERY: u64 = 10 * SECOND
 priv const PATIENCE: u64 = 30 * SECOND
 /// How many seconds a client has to take its last packets.
 priv const FAREWELL: u64 = 5
-/// What a client may send before it is a whole packet, and what may wait for a slow one.
+/// What a client may send before it is a whole packet, and what may wait for a slow one. The most a
+/// client gets at once is the registries, half of that.
 priv const MAX_WAITING: u64 = 65536
-const MAX_QUEUED: u64 = 1048576
+const MAX_QUEUED: u64 = 262144
 /// Packets a client may send between two ticks. One that catches up after a pause sends hundreds.
 priv const MAX_HEARD: u64 = 1000
+/// How many of them may ask for something, such as a window, which costs far more than it takes to ask.
+priv const MAX_WISHES: u64 = 20
 /// As long as a command can be.
 priv const MAX_COMMAND: u64 = 32767
 priv const HOTBAR: u64 = 36
@@ -36,6 +39,7 @@ struct Session {
     asked: u64 = 0,
     /// Packets since the last tick.
     heard: u64 = 0,
+    wishes: u64 = 0,
     /// The player's skin as the proxy tells it, and which parts of it the client wants to see.
     skin: Option<Skin> = .None,
     parts: u8 = 0,
@@ -88,7 +92,8 @@ fn Session.hear(mut s: Session, config: Config, scene: Scene, now: u64) needs { 
         }
     }
     if s.rx.pending().len() > MAX_WAITING { s.closing = true }
-    if s.stale && !s.closing {
+    // What is left over waits for the next second, when clients say something again.
+    if s.stale && !s.closing && s.wishes_for() {
         s.stale = false
         s.show(scene)
     }
@@ -206,6 +211,12 @@ priv fn Session.status(mut s: Session, config: Config, mut r: gate.proto.wire.Re
     s.send(b)
 }
 
+/// Whether the client may still ask for something in this second. The rest of a flood is dropped.
+priv fn Session.wishes_for(mut s: Session) -> bool {
+    s.wishes += 1
+    s.wishes <= MAX_WISHES
+}
+
 priv fn Session.play(mut s: Session, scene: Scene, mut r: gate.proto.wire.Reader, id: i32) needs { Events } fails { gate.proto.wire.Error } {
     if id == FROM_MOVE || id == FROM_MOVE_LOOK {
         let x = std.f64.from_bits(r.i64()?.to_u64())
@@ -225,7 +236,7 @@ priv fn Session.play(mut s: Session, scene: Scene, mut r: gate.proto.wire.Reader
         s.held = r.u16()?.to_u64() % 9
     } else if id == FROM_USE {
         // The other hand is always empty.
-        if r.varint()? == 0 && s.held < s.hotbar.len() { Events.used(s.visitor, s.held) }
+        if r.varint()? == 0 && s.held < s.hotbar.len() && s.wishes_for() { Events.used(s.visitor, s.held) }
     } else if id == FROM_CLICK {
         let window = r.varint()?
         let _ = r.varint()?
@@ -234,7 +245,7 @@ priv fn Session.play(mut s: Session, scene: Scene, mut r: gate.proto.wire.Reader
         let mode = r.varint()?
         s.stale = true
         // Single clicks and those with shift. Dragging and the keys for other slots do nothing.
-        if window == WINDOW && slot < s.rows * 9 && mode <= 1 { Events.clicked(s.visitor, slot) }
+        if window == WINDOW && slot < s.rows * 9 && mode <= 1 && s.wishes_for() { Events.clicked(s.visitor, slot) }
     } else if id == FROM_CLOSE {
         s.rows = 0
         s.items = []
@@ -242,7 +253,8 @@ priv fn Session.play(mut s: Session, scene: Scene, mut r: gate.proto.wire.Reader
         // Dropped items and those put into the other hand come back.
         if r.varint()? >= 3 { s.stale = true }
     } else if id == FROM_COMMAND || id == FROM_SIGNED_COMMAND {
-        Events.command(s.visitor, r.str(MAX_COMMAND)?)
+        let line = r.str(MAX_COMMAND)?
+        if s.wishes_for() { Events.command(s.visitor, line) }
     } else if id == FROM_SETTINGS {
         let old = s.parts
         s.settings(mut r)?
@@ -351,6 +363,7 @@ fn Session.tick(mut s: Session, now: u64) -> bool {
         return s.closed > FAREWELL
     }
     s.heard = 0
+    s.wishes = 0
     if now - (if s.playing() { s.seen } else { s.since }) >= PATIENCE { s.kick(ink.text("Timed out")) }
     if s.playing() && now - s.asked >= ASK_EVERY {
         s.asked = now

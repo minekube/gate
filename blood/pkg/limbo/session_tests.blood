@@ -189,6 +189,32 @@ test "what players do in the limbo" {
     }
 }
 
+test "a flood of wishes is not fulfilled" {
+    provide { std.Log.Null, Guests.Live, Diary } {
+        let config = guarded()
+        let scene = Scene.new(config)
+        let s = standing(config, scene)
+        s.act(scene, .Hotbar([Item { name: "chest" }]))
+        s.act(scene, .Open(Window { title: ink.text("x"), rows: 6 }))
+        let _ = s.told()
+        let wish = start(FROM_USE)
+        gate.proto.wire.put_varint(mut wish, 0)
+        let line = start(FROM_COMMAND)
+        gate.proto.wire.put_str(mut line, "spawn")
+        for second in 0..2u64 {
+            let refreshed = 0u64
+            for _ in 0..30u64 {
+                s.hears(config, scene, [click(0, 0), wish.clone(), line.clone()])
+                refreshed += s.told().len() / 2
+            }
+            let heard = done().len()
+            assert heard <= MAX_WISHES && heard + refreshed == MAX_WISHES
+            assert !s.closing
+            assert !s.tick(SECOND)
+        }
+    }
+}
+
 priv fn walk(y: f64) -> std.bytes.Bytes {
     let b = start(FROM_MOVE)
     for x in [X, y, Z] { put_f64(mut b, x) }

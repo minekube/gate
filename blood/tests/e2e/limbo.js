@@ -43,6 +43,7 @@ async function main () {
     await until('closes the menu', () => a.seen('close_window').length === 1)
     // The last slots of every window are the hotbar, which a client empties if they are.
     await until('keeps the item', () => a.seen('window_items').length > 2 && a.seen('window_items').every(d => JSON.stringify(d.items.at(d.windowId === 0 ? 36 : -9)).includes('Menu')))
+
     a.write('position', { x: 90, y: 200, z: 5, flags: { onGround: true, hasHorizontalCollision: false } })
     await until('comes back from far away', () => a.seen('position').length === 2)
     if (await online() !== 1) throw new Error('the status does not count the player')
@@ -59,14 +60,27 @@ async function main () {
     const large = into(); large.resume(); large.write(Buffer.concat([varint(2097151), Buffer.alloc(200000)]))
     const flood = into(); flood.resume(); for (let i = 0; i < 20; i++) flood.write(Buffer.concat(Array(200).fill(frame(varint(27), Buffer.alloc(8)))))
     await until('ends oversized frames and floods', () => large.over && flood.over)
-    // It opens windows, as fast as allowed, without ever reading them.
-    const deaf = into(); deaf.pause()
-    await until('ends those who do not read', () => { if (!deaf.errored) deaf.write(Buffer.concat(Array(15).fill(frame(varint(64), varint(0), varint(1), Buffer.alloc(8))))); return deaf.errored }, 60000)
+    // It asks for the status, as fast as allowed, without ever reading it. After 30 seconds it would end anyway.
+    const deaf = raw(); deaf.pause(); deaf.write(frame(varint(0), varint(774), str('x'), Buffer.from([1, 1]), varint(1)))
+    await until('ends those who do not read', () => { if (!deaf.errored) deaf.write(Buffer.concat(Array(15).fill(frame(varint(0))))); return deaf.errored || deaf.over }, 25000)
+
     noise.forEach(s => s.destroy())
     await until('forgets them', async () => await online() === 1)
     if (a.over) throw new Error('Alex is gone: ' + a.why)
 
+    // Players who open windows all the time get a few of them, and nobody else notices.
     const rss = () => +execFileSync('ps', ['-o', 'rss=', '-p', String(proc.pid)]).toString()
+    const greedy = Array.from({ length: 50 }, () => { const s = into(); s.got = 0; s.on('data', d => { s.got += d.length }); return s })
+    await until('has guests with many wishes', async () => await online() === 51 && greedy.every(s => s.got > 50000))
+    const calm = rss(), had = greedy.map(s => s.got), use = Buffer.concat(Array(8).fill(frame(varint(64), varint(0), varint(1), Buffer.alloc(8))))
+    for (let i = 0; i < 180; i++) { greedy.forEach(s => s.write(use)); await sleep(15) }
+    const grown = rss() - calm, most = Math.max(...greedy.map((s, i) => s.got - had[i]))
+    if (greedy.some(s => s.over) || most > 40000 || grown > 15000) throw new Error(`a flood of wishes: ${most} bytes for one, ${grown} KB more memory`)
+    log.push('has enough of wishes')
+    a.write('use_item', { hand: 0, sequence: 2, rotation: { x: 0, y: 0 } })
+    await until('still listens to Alex', () => a.seen('open_window').length === 2)
+    greedy.forEach(s => s.destroy())
+
     const crowd = async n => { const all = Array.from({ length: n }, () => { const s = into(); s.resume(); return s }); await until(`${n} at once`, async () => await online() === n + 1); all.forEach(s => s.destroy()); await until('all gone', async () => await online() === 1) }
     await crowd(300); const before = rss()
     for (let i = 0; i < 5; i++) await crowd(300)

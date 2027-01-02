@@ -71,16 +71,24 @@ priv fn serve(config: Config, listener: std.os.Fd) needs { Events, Guests, Post,
                     std.sys.Poll.deregister_fd(mut net.poller, listener.borrow())?
                     open = false
                 }
-            } else if e.token.raw != WAKE { room.ready(e.token.raw, e, config, scene, now, mut net) }
+            } else if e.token.raw != WAKE {
+                room.ready(e.token.raw, e, config, scene, now, mut net)
+                // What hooks answer is large, so it must not pile up until everybody was heard.
+                room.deliver(scene, mut net)
+            }
         }
-        // Hooks may have left letters, too.
-        let letters = Post.collect()
-        for letter in move letters {
-            let Letter { to, action } = move letter
-            if to.slot >= room.seats.len() || !room.seats[to.slot].used || room.seats[to.slot].turn != to.turn { continue }
-            room.seats[to.slot].s.act(scene, move action)
-            room.settle(to.slot, mut net)
-        }
+        room.deliver(scene, mut net)
+    }
+}
+
+/// Does what `Guests` was asked to do.
+priv fn Room.deliver(mut r: Room, scene: Scene, mut net: Sockets) needs { Events, Post, std.sys.Net, std.sys.Poll } {
+    let letters = Post.collect()
+    for letter in move letters {
+        let Letter { to, action } = move letter
+        if to.slot >= r.seats.len() || !r.seats[to.slot].used || r.seats[to.slot].turn != to.turn { continue }
+        r.seats[to.slot].s.act(scene, move action)
+        r.settle(to.slot, mut net)
     }
 }
 

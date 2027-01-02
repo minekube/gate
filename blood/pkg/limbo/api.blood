@@ -58,7 +58,7 @@ pub enum Action {
 }
 
 /// What players do. Hooks run on the event loop, so they must not wait for anything.
-/// Their `clicked` and `command` come as often as the player likes.
+/// A player can make `used`, `clicked` and `command` come 20 times in a second, not more often.
 pub shareable service Events {
     /// The limbo listens.
     fn ready()
