@@ -1,7 +1,18 @@
-# gate-blood
+# Gate in Blood
 
-A Minecraft proxy written in [Blood](https://github.com/anomalyco/blood). It is a port of
-[Gate](https://github.com/minekube/gate), which is written in Go.
+Gate, written in [Blood](https://github.com/anomalyco/blood) instead of Go. It is a **beta**: try it, but do
+not run a production network on it yet. [State](#state) says why.
+
+It comes with every [release of Gate](https://github.com/minekube/gate/releases), under the same version
+and with the same config. What changes in the Go Gate changes here, too.
+
+| | |
+| --- | --- |
+| Programs | `gate-blood_VERSION_linux_amd64`, `linux_arm64`, `darwin_arm64` and `windows_amd64.exe` |
+| Image | `ghcr.io/minekube/gate/blood`, and with Java `ghcr.io/minekube/gate/blood/jre` |
+
+[FllipEis](https://github.com/FllipEis) wrote it as
+[gate-blood](https://github.com/simplecloudapp/gate-blood), which is also its name below.
 
 Players connect to the proxy, and the proxy puts them on your servers and moves them between those
 without a new login. You can run it as it is, or use it as a library and build your own proxy.
@@ -59,7 +70,7 @@ which Blood's own docs call early pre-alpha and unaudited, not for production.
 
 ## Build and run
 
-You need Blood 0.0.28 and Clang 19 or newer.
+You need Blood 0.0.30 and Clang 19 or newer.
 
 ```sh
 blood build gate.main -o gate
@@ -76,8 +87,8 @@ The binary needs a CPU with AVX2. With `BLOOD_CPU=generic` before `blood build` 
 [`Dockerfile`](Dockerfile) builds it that way:
 
 ```sh
-docker build -t gate .
-docker run -p 25565:25565 -v ./config.yml:/config.yml gate
+docker build -t gate-blood .
+docker run -p 25565:25565 -v ./config.yml:/config.yml gate-blood
 ```
 
 ## Config
@@ -98,8 +109,9 @@ config:
 ```
 
 With `via: {enabled: true}` players may join servers of other versions than their own. The proxy
-downloads [vialite](https://github.com/minekube/vialite) for that and runs it next to itself, always as
-a process of its own, also with `mode: embedded`. How well versions go together is up to vialite.
+downloads [Vivianite](https://github.com/minekube/vivianite) for that and runs it next to itself. With
+`engine: vialite` it takes [vialite](https://github.com/minekube/vialite), which can also translate to
+servers older than 1.8. That always is a process of its own, too, also with `mode: embedded`.
 
 With `bedrock: true` players of Bedrock Edition may join, too. The proxy downloads
 [Geyserite](https://github.com/minekube/geyserite) and runs it next to itself. Geyserlite, Geyser's own
@@ -129,7 +141,7 @@ The proxy refuses a config for the same mistakes as Gate. Two things differ: `ve
 | `gate.mojang` | Asks Mojang's session server about players |
 | `gate.bedrock` | Bedrock players: Floodgate, the listener for Geyser, and running Geyser |
 | `gate.query`, `gate.api`, `gate.health` | Server query, Gate's API, gRPC health check |
-| `gate.via` | Runs vialite in front of the servers, to translate versions |
+| `gate.via` | Runs Vivianite or vialite in front of the servers, to translate versions |
 | `gate.native` | Finds, downloads and runs native programs next to the proxy |
 | `gate.connect` | Players through the tunnels of a Connect network, or such a network of your own |
 

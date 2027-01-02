@@ -1,8 +1,8 @@
 /// The command line: options, their environment variables, and `gate config`.
 namespace gate.cli
 
-/// The version of this program.
-pub const VERSION: str = "0.1.0"
+/// The version of this program, which is that of the Go Gate. Release Please writes it.
+pub const VERSION: str = "0.89.0" // x-release-please-version
 
 pub const USAGE: str = "NAME:
    gate - Gate is an extensible Minecraft proxy.

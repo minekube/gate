@@ -1,0 +1,27 @@
+# Checks the Blood Gate (blood/). ci.yml has the Go Gate.
+name: blood
+
+on:
+  push:
+    branches: [master]
+    paths: [blood/**, .github/actions/blood/**, .github/workflows/blood*.yml]
+  pull_request:
+    paths: [blood/**, .github/actions/blood/**, .github/workflows/blood*.yml]
+
+permissions: {}
+
+concurrency:
+  group: blood-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [linux, macos, windows]
+    uses: ./.github/workflows/blood-build.yml
+    permissions:
+      contents: read
+    with:
+      system: ${{ matrix.system }}

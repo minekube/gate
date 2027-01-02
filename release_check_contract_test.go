@@ -80,6 +80,7 @@ const (
 var releaseCheckReleasePRFiles = []string{
 	".release-please-manifest.json",
 	"CHANGELOG.md",
+	"blood/apps/gate/cli.blood",
 }
 
 // releaseCheckNoteAnchors are the load-bearing phrases of the acceptance note in

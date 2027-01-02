@@ -1,0 +1,129 @@
+# Builds and tests the Blood Gate (blood/) on one system. ci runs it through blood.yml, a release
+# through blood-publish.yml, so a release ships what the same steps have tested. It only reads.
+name: blood-build
+
+on:
+  workflow_call:
+    inputs:
+      system:
+        description: linux, macos or windows.
+        required: true
+        type: string
+      release_tag:
+        description: The release tag to build. Empty builds the commit of the run.
+        required: false
+        default: ""
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    working-directory: blood
+
+jobs:
+  linux:
+    if: inputs.system == 'linux'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      FILE: gate-blood_linux_${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
+      - uses: ./.github/actions/blood
+      - run: blood check
+      - run: blood test
+      - run: docker build -t gate-blood:${{ matrix.arch }} .
+      - run: docker build -t gate-blood:${{ matrix.arch }}-jre --target jre .
+      - name: Take the program out of the image
+        run: |
+          docker cp "$(docker create "gate-blood:${{ matrix.arch }}")":/usr/local/bin/gate "$FILE"
+          "./$FILE" --version
+          # Ubuntu 22.04 has glibc 2.35.
+          newest=$(objdump -T "$FILE" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+          test "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -1)" = GLIBC_2.35
+          docker run --rm "gate-blood:${{ matrix.arch }}-jre" --version
+      - run: blood build lobby.main -o lobby
+      - run: tests/e2e/run.sh "$FILE" lobby
+      - name: Save the images
+        if: inputs.release_tag
+        run: docker save gate-blood:${{ matrix.arch }} gate-blood:${{ matrix.arch }}-jre | gzip > image_${{ matrix.arch }}.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: inputs.release_tag
+        with:
+          name: gate-blood-linux-${{ matrix.arch }}
+          path: |
+            blood/gate-blood_linux_${{ matrix.arch }}
+            blood/image_${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  macos:
+    if: inputs.system == 'macos'
+    runs-on: macos-15
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
+      - uses: ./.github/actions/blood
+      - run: blood test
+      - run: blood build gate.main -o gate-blood_darwin_arm64
+      - run: blood build lobby.main -o lobby
+      - run: ./gate-blood_darwin_arm64 --version
+      - name: Give macOS the local addresses that the tests connect from
+        run: for i in 0.2 0.8 0.9 5.1 5.77 6.1; do sudo ifconfig lo0 alias "127.0.$i"; done
+      - run: tests/e2e/run.sh gate-blood_darwin_arm64 lobby
+      - uses: actions/upload-artifact@v4
+        if: inputs.release_tag
+        with:
+          name: gate-blood-macos
+          path: blood/gate-blood_darwin_arm64
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    if: inputs.system == 'windows'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
+      - uses: ./.github/actions/blood
+      - run: blood test
+      # In PowerShell, because Blood unpacks libraries with the tar of Windows.
+      - run: blood build gate.main -o gate-blood_windows_amd64.exe
+      - run: blood build lobby.main -o lobby.exe
+      - run: ./gate-blood_windows_amd64.exe --version
+      # Without the suites ext, which builds in Bash, and download, whose made-up program is a shell script.
+      - shell: bash
+        env:
+          LIMIT: 400
+        run: tests/e2e/run.sh gate-blood_windows_amd64.exe lobby.exe versions online lite commands forge bungee api player stock stop cli patience telemetry connect floodgate abuse
+      - uses: actions/upload-artifact@v4
+        if: inputs.release_tag
+        with:
+          name: gate-blood-windows
+          path: blood/gate-blood_windows_amd64.exe
+          if-no-files-found: error
+          retention-days: 1

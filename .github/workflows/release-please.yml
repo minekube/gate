@@ -116,3 +116,20 @@ jobs:
       packages: write
     with:
       release_tag: ${{ needs.release-please.outputs.tag_name }}
+
+  # The same release also carries the Blood Gate. The Go Gate doesn't wait for it.
+  trigger-blood-release:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [linux, macos, windows]
+    uses: ./.github/workflows/blood-publish.yml
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    with:
+      system: ${{ matrix.system }}
+      release_tag: ${{ needs.release-please.outputs.tag_name }}

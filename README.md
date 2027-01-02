@@ -48,6 +48,12 @@ Follow our [quick start guide](https://connect.minekube.com/gate/quick-start) on
 
 [![Server list](.web/docs/images/server-list.png)](https://connect.minekube.com/gate/)
 
+## Gate in Blood (beta)
+
+Every release also has Gate written in [Blood](https://github.com/anomalyco/blood), which needs a fraction
+of the memory and CPU. It takes the same config, but Go plugins do not run in it. It is not ready for
+production yet: see [`blood/`](blood/README.md).
+
 ## Bedrock Cross-Play Support
 
 Gate has **Bedrock Edition support** built in, so that players of Java Edition (PC) and
