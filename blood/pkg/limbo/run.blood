@@ -111,7 +111,7 @@ priv fn Room.accept(mut r: Room, listener: std.os.Fd, config: Config, now: u64, 
             continue
         }
         r.turn += 1
-        let s = Session { visitor: Visitor { at: Visit { slot, turn: r.turn } }, since: now, seen: now }
+        let s = Session { visitor: Visitor { at: Visit { slot, turn: r.turn } }, since: now }
         if slot == r.seats.len() {
             r.seats.push(Seat { used: true, turn: r.turn, s: move s })
             net.reserve(slot + 1)

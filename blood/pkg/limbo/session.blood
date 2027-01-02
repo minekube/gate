@@ -3,7 +3,10 @@ namespace gate.limbo
 
 priv const SECOND: u64 = 1_000_000_000
 priv const ASK_EVERY: u64 = 10 * SECOND
-/// How long a client may say nothing, and how long it may take to join or to ask for the status.
+/// How long a client may take to answer that it is there. One that does not read never answers, no matter
+/// what it sends, and until then its data waits in the system, which may take megabytes.
+priv const ANSWER_IN: u64 = 20 * SECOND
+/// How long a client may take to join or to ask for the status.
 priv const PATIENCE: u64 = 30 * SECOND
 /// How many seconds a client has to take its last packets.
 priv const FAREWELL: u64 = 5
@@ -36,10 +39,11 @@ struct Session {
     closing: bool = false,
     /// Ticks since then.
     closed: u64 = 0,
-    /// When the client came, last said something, and was last asked whether it is there.
+    /// When the client came, and when it was last asked whether it is there.
     since: u64 = 0,
-    seen: u64 = 0,
     asked: u64 = 0,
+    /// What it has to answer, or `0` once it did.
+    question: i64 = 0,
     /// Packets since the last tick.
     heard: u64 = 0,
     wishes: u64 = 0,
@@ -52,7 +56,7 @@ struct Session {
     rows: u64 = 0,
     items: Vec<Item> = [],
     /// The last form: its number, and how many buttons it has until one of them was chosen.
-    form: u16 = 0,
+    form: Option<u16> = .None,
     buttons: u64 = 0,
     /// A form for a client that did not say yet that it shows some.
     early: Option<Form> = .None,
@@ -79,7 +83,6 @@ fn Session.hear(mut s: Session, config: Config, scene: Scene, now: u64) needs { 
     while !s.closing {
         match (try s.rx.next()) {
             .Ok(.Some(packet)) => {
-                s.seen = now
                 s.heard += 1
                 if s.heard > MAX_HEARD {
                     std.Log.info("a client sent more than $MAX_HEARD packets in a second")
@@ -270,13 +273,15 @@ priv fn Session.play(mut s: Session, scene: Scene, mut r: gate.proto.wire.Reader
             s.visitor.forms = true
             let early = std.mem.replace<Option<Form>>(mut s.early, .None)
             if move early is .Some(form) { s.ask(form) }
-        } else if channel == FORMS && r.u16()? == s.form {
+        } else if channel == FORMS && s.form == .Some(r.u16()?) {
             // Nothing if the player closed it. Clients end the number with a line break.
             let button = std.num.parse_u64(std.text.from_utf8_lossy(r.rest()).trim()) catch { _ => return }
             if button >= s.buttons { return }
             s.buttons = 0
             if s.wishes_for() { Events.picked(s.visitor, button) }
         }
+    } else if id == FROM_KEEP_ALIVE {
+        if r.i64()? == s.question { s.question = 0 }
     } else if id == FROM_SETTINGS {
         let old = s.parts
         s.settings(mut r)?
@@ -356,13 +361,17 @@ fn Session.act(mut s: Session, scene: Scene, move action: Action) {
 
 /// Shows a form, the way Floodgate does.
 priv fn Session.ask(mut s: Session, form: Form) {
-    s.form = ((s.form.to_u64() + 1) % 65536).to_u16()
+    // The player may still have a form of the server before open, and servers with Floodgate count from 0.
+    // So that an answer to it is not taken for one to this form, the first number is from the nanoseconds
+    // of a clock. Numbers from 0x8000 are for Floodgate on a proxy.
+    let id = ((if s.form is .Some(last) { last.to_u64() } else { s.since }) + 1) % 0x8000
+    s.form = .Some(id.to_u16())
     s.buttons = form.buttons.len()
     let b = start(PLUGIN)
     gate.proto.wire.put_str(mut b, FORMS)
     // The kind that is a list of buttons.
     b.push_byte(0)
-    b.push_u16_be(s.form)
+    b.push_u16_be(id.to_u16())
     b.push_str("{\"title\":")
     std.json.push_str(mut b, form.title.to_codes())
     b.push_str(",\"content\":")
@@ -410,11 +419,13 @@ fn Session.tick(mut s: Session, now: u64) -> bool {
     }
     s.heard = 0
     s.wishes = 0
-    if now - (if s.playing() { s.seen } else { s.since }) >= PATIENCE { s.kick(ink.text("Timed out")) }
-    if s.playing() && now - s.asked >= ASK_EVERY {
+    if (if s.playing() { s.question != 0 && now - s.asked >= ANSWER_IN } else { now - s.since >= PATIENCE }) { s.kick(ink.text("Timed out")) }
+    if s.playing() && s.question == 0 && now - s.asked >= ASK_EVERY {
         s.asked = now
+        // Hard to guess, and it fits into 32 bits in case something on the way has no more.
+        s.question = (now % 0x7fff_ffff).to_i64() + 1
         let b = start(KEEP_ALIVE)
-        b.push_u64_be(now)
+        b.push_u64_be(s.question.to_u64())
         s.send(b)
     }
     false

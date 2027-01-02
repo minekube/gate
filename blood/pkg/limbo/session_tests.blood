@@ -211,6 +211,8 @@ test "clients that show forms get them, and each is answered once" {
         let config = guarded()
         let scene = Scene.new(config)
         let s = standing(config, scene)
+        // Numbers stay below 32768, and the first one is different each time.
+        s.since = 3 * 0x8000 + 0x7ffe
         // It waits until the client says that it can.
         s.act(scene, choice())
         s.hears(config, scene, [plugin("minecraft:register", "other:form\0floodgate"), answer(0, "0")])
@@ -220,13 +222,16 @@ test "clients that show forms get them, and each is answered once" {
         let told = s.told()
         assert ids(told) == [PLUGIN]
         let r = gate.proto.wire.Reader.new(told[0].1.view_of())
-        assert r.str(99)? == "floodgate:form" && r.u8()? == 0 && r.u16()? == 1
+        assert r.str(99)? == "floodgate:form" && r.u8()? == 0 && r.u16()? == 0x7fff
         assert std.text.from_utf8_lossy(r.rest()) == r#"{"title":"§6A \"menu\"","content":"x","buttons":[{"text":"a"},{"text":"b"}]}"#
-        // Another form, no button, closed, and then the second button, twice.
-        s.hears(config, scene, [answer(2, "1"), answer(1, "2"), answer(1, ""), answer(1, "1\n"), answer(1, "1\n")])
+        // Forms of another server, no button, closed, and then the second button, twice.
+        let it = 0x7fffu16
+        s.hears(config, scene, [answer(0, "1"), answer(1, "1"), answer(it, "2"), answer(it, ""), answer(it, "1\n"), answer(it, "1\n")])
         assert done() == ["picked 1"]
         s.act(scene, choice())
         assert ids(s.told()) == [PLUGIN]
+        s.hears(config, scene, [answer(it, "1"), answer(0, "0")])
+        assert done() == ["picked 0"]
     }
 }
 
@@ -307,20 +312,38 @@ test "broken and endless input ends the connection" {
     }
 }
 
-test "clients that say nothing are asked and then left" {
+priv fn here(question: i64) -> std.bytes.Bytes {
+    let b = start(FROM_KEEP_ALIVE)
+    b.push_u64_be(question.to_u64())
+    b
+}
+
+test "clients are asked whether they are there, and then left" {
     provide { std.Log.Null, Guests.Live, Diary } {
         let config = guarded()
         let scene = Scene.new(config)
         let s = standing(config, scene)
         assert !s.tick(2 * SECOND)
         assert ids(s.told()) == []
-        assert !s.tick(SECOND + ASK_EVERY)
+        let at = SECOND + ASK_EVERY
+        assert !s.tick(at)
+        let asked = s.told()
+        assert ids(asked) == [KEEP_ALIVE]
+        let r = gate.proto.wire.Reader.new(asked[0].1.view_of())
+        s.hears(config, scene, [here(r.i64()?)])
+        at += ASK_EVERY
+        assert !s.tick(at)
         assert ids(s.told()) == [KEEP_ALIVE]
-        assert !s.tick(SECOND + PATIENCE)
+        // It sends a lot, but not what it can only know if it reads.
+        s.hears(config, scene, [here(0), here(SECOND.to_i64()), walk(200.0)])
+        assert !s.tick(at + ASK_EVERY)
+        assert ids(s.told()) == [] && !s.closing
+        at += ANSWER_IN
+        assert !s.tick(at)
         assert s.closing
         // It does not take its last packets either.
-        for _ in 0..FAREWELL { assert !s.tick(SECOND + PATIENCE) }
-        assert s.tick(SECOND + PATIENCE)
+        for _ in 0..FAREWELL { assert !s.tick(at) }
+        assert s.tick(at)
 
         // Asking for the status again and again does not keep a connection.
         let s = Session {}
@@ -328,7 +351,6 @@ test "clients that say nothing are asked and then left" {
         ping.push_u64_be(7)
         s.hears(config, scene, [handshake(PROTOCOL, 1, ""), start(0), move ping])
         assert ids(s.told()) == [0, 1]
-        s.seen = PATIENCE
         let _ = s.tick(PATIENCE)
         assert s.closing
     }

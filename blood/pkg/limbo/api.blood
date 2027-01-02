@@ -26,7 +26,8 @@ pub struct Visitor {
     pub id: gate.proto.wire.Uuid = gate.proto.wire.Uuid {},
     pub name: str = "",
     pub address: str = "",
-    /// Whether the client shows an `Action.Form`. It says so a moment after the player joined.
+    /// Whether the client shows an `Action.Form`. It says so a moment after the player joined, and a
+    /// modified client can say so, too: this is no proof that the player comes from Bedrock.
     pub forms: bool = false,
 }
 

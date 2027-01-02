@@ -226,8 +226,9 @@ layer Room: gate.limbo.Events needs { gate.limbo.Guests } {
 - It speaks Minecraft 1.21.11 only. Turn on `via` in the proxy for players with other versions.
 - **Only the proxy may reach it**, because it asks nobody who a player is. Let it listen on `127.0.0.1`,
   and on a machine with other users set `secret`, too, and `bungeeguard` forwarding in the proxy.
-- A player with `visitor.forms` comes from Bedrock and can get an `Action.Form`, a list of buttons. On a
-  touch screen it takes one tap where a window takes two. Needs Geyser or Geyserite with Floodgate.
+- A player with `visitor.forms` can get an `Action.Form`, a list of buttons. On a touch screen it takes one
+  tap where a window takes two. Geyser and Geyserite with Floodgate show them to players from Bedrock. It is
+  no proof that somebody comes from Bedrock, as a modified Java client can say that it shows forms, too.
 - Players do not see each other, and what they write in chat is ignored.
 
 ## Watch it from outside
