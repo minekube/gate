@@ -176,6 +176,7 @@ func NewMinecraftConn(
 		c:             base,
 		ctx:           ctx,
 		cancelCtx:     cancel,
+		closeDone:     make(chan struct{}),
 		readTimeout:   readTimeout,
 		writeTimeout:  writeTimeout,
 		rd:            NewReaderWithContext(ctx, base, in, readTimeout, log),
@@ -219,7 +220,8 @@ type minecraftConn struct {
 	// callers: re-entrant Close from Disconnected must return ErrClosedConn
 	// instead of deadlocking on sync.Once.
 	closeState      atomic.Int32
-	knownDisconnect atomic.Bool // Silences disconnect (any error is known)
+	closeDone       chan struct{} // closed when the teardown is over
+	knownDisconnect atomic.Bool   // Silences disconnect (any error is known)
 	// closed is set at the top of closeKnown and checked under codecMu by
 	// write paths so a buffered write cannot succeed after teardown starts.
 	closed atomic.Bool
@@ -255,7 +257,8 @@ var tracer = otel.Tracer("netmc")
 
 // StartReadLoop is the main goroutine of this connection and
 // reads packets to pass them further to the current SessionHandler.
-// Close will be called on method return.
+// Close will be called on method return. If another goroutine closes the
+// connection, it returns after the SessionHandler was told about it, too.
 func (c *minecraftConn) startReadLoop() {
 	ctx, span := tracer.Start(c.ctx, "startReadLoop", trace.WithAttributes(
 		attribute.String("net.peer.ip", c.RemoteAddr().String()),
@@ -267,7 +270,10 @@ func (c *minecraftConn) startReadLoop() {
 	defer func() { span.SetAttributes(attribute.Int64("net.bytes_read", bytesRead)) }()
 
 	// Make sure to close connection on return, if not already closed
-	defer func() { _ = c.closeKnown(false) }()
+	defer func() {
+		_ = c.closeKnown(false)
+		<-c.closeDone
+	}()
 
 	debug := c.log.V(1)
 
@@ -650,6 +656,7 @@ func (c *minecraftConn) closeKnown(markKnown bool) (err error) {
 	if !c.closeState.CompareAndSwap(connOpen, connClosing) {
 		return ErrClosedConn
 	}
+	defer close(c.closeDone)
 	// Set the teardown flag before doing anything else: a write that
 	// starts after this point must fail instead of buffering into a
 	// connection that is about to close.
